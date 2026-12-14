@@ -48,6 +48,7 @@ export default function TrackWaveformCanvas({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     registerScroller?.(track.key, scrollerRef.current);
@@ -346,20 +347,40 @@ export default function TrackWaveformCanvas({
         <div style={{ width: `${zoom * 100}%`, minWidth: "100%" }}>
           <canvas
             ref={canvasRef}
-            onMouseDown={(e) => {
+            onPointerDown={(e) => {
+              if (e.pointerType === "touch" && zoom > 1) {
+                touchStartRef.current = { x: e.clientX, y: e.clientY };
+                return;
+              }
               draggingRef.current = true;
+              try {
+                e.currentTarget.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
               scrubFromClientX(e.clientX);
             }}
-            onMouseMove={(e) => {
+            onPointerMove={(e) => {
               if (draggingRef.current) scrubFromClientX(e.clientX);
             }}
-            onMouseUp={() => {
+            onPointerUp={(e) => {
+              if (touchStartRef.current) {
+                const dx = Math.abs(e.clientX - touchStartRef.current.x);
+                const dy = Math.abs(e.clientY - touchStartRef.current.y);
+                touchStartRef.current = null;
+                if (dx < 10 && dy < 10) {
+                  scrubFromClientX(e.clientX);
+                }
+              }
               draggingRef.current = false;
             }}
-            onMouseLeave={() => {
+            onPointerCancel={() => {
+              touchStartRef.current = null;
               draggingRef.current = false;
             }}
-            className="block h-[84px] w-full cursor-pointer select-none"
+            className={`block h-[84px] w-full cursor-pointer select-none ${
+              zoom === 1 ? "touch-pan-y" : "touch-pan-x touch-pan-y"
+            }`}
           />
         </div>
       </div>

@@ -54,6 +54,14 @@ import {
   isBrowserModelCached,
   separateInBrowserWithDemucs,
 } from "@/lib/browserAi";
+import {
+  clearLocalHistory,
+  deleteLocalHistorySession,
+  listLocalHistoryMeta,
+  restoreLocalHistorySession,
+  saveLocalHistorySession,
+  type LocalHistoryMeta,
+} from "@/lib/localHistory";
 import SpectrumVisualizer from "@/components/SpectrumVisualizer";
 import TrackWaveformCanvas from "@/components/TrackWaveformCanvas";
 import EqPanel from "@/components/EqPanel";
@@ -159,12 +167,12 @@ export default function UraiNadaPage() {
   const [serverInfo, setServerInfo] = useState<HealthPayload | null>(null);
 
   // Audio Project State
-  const [projectTitle, setProjectTitle] = useState("Memuat lagu contoh...");
-  const [projectSource, setProjectSource] = useState<"CONTOH" | "LOKAL" | "TERPISAH">("CONTOH");
+  const [projectTitle, setProjectTitle] = useState("Belum ada lagu");
+  const [projectSource, setProjectSource] = useState<"CONTOH" | "LOKAL" | "TERPISAH">("LOKAL");
   const [tracks, setTracks] = useState<StemTrack[]>([]);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [isDraggingGlobal, setIsDraggingGlobal] = useState(false);
-  const [isLoadingAudio, setIsLoadingAudio] = useState(true);
+  const [isLoadingAudio, setIsLoadingAudio] = useState(false);
 
   // Telemetry & Metronome
   const [metrics, setMetrics] = useState<AudioMetrics>({
@@ -206,6 +214,8 @@ export default function UraiNadaPage() {
   const [isExporting, setIsExporting] = useState(false);
 
   const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [localHistory, setLocalHistory] = useState<LocalHistoryMeta[]>([]);
+  const [restoringHistoryId, setRestoringHistoryId] = useState<string | null>(null);
 
   const normalizedBaseUrl = useMemo(() => apiBaseUrl.trim().replace(/\/+$/, ""), [apiBaseUrl]);
 
@@ -235,13 +245,14 @@ export default function UraiNadaPage() {
     }
   }, [theme]);
 
-  useEffect(() => {
+  const handleViewModeChange = useCallback((next: ViewMode) => {
+    setViewMode(next);
     try {
-      localStorage.setItem(VIEW_KEY, viewMode);
+      localStorage.setItem(VIEW_KEY, next);
     } catch {
       // ignore
     }
-  }, [viewMode]);
+  }, []);
 
   const loadDemoSession = useCallback(async () => {
     setIsLoadingAudio(true);
@@ -283,7 +294,11 @@ export default function UraiNadaPage() {
       const savedTheme = localStorage.getItem(THEME_KEY) as ThemeMode | null;
       if (savedTheme === "light" || savedTheme === "dark") setTheme(savedTheme);
       const savedView = localStorage.getItem(VIEW_KEY) as ViewMode | null;
-      if (savedView === "simple" || savedView === "pro") setViewMode(savedView);
+      if (savedView === "simple" || savedView === "pro") {
+        setViewMode(savedView);
+      } else if (typeof window !== "undefined" && window.innerWidth < 768) {
+        setViewMode("simple");
+      }
       const savedEngine = localStorage.getItem(ENGINE_KEY) as EngineSource | null;
       if (savedEngine === "browser" || savedEngine === "server") setEngineSource(savedEngine);
       const rawHistory = localStorage.getItem(HISTORY_KEY);
@@ -295,14 +310,14 @@ export default function UraiNadaPage() {
     }
 
     isBrowserModelCached().then(setModelCached);
+    listLocalHistoryMeta().then(setLocalHistory);
     engineRef.current = new StudioAudioEngine();
-    loadDemoSession();
 
     return () => {
       stopTimers();
       engineRef.current?.destroy();
     };
-  }, [loadDemoSession, stopTimers]);
+  }, [stopTimers]);
 
   const checkHealth = useCallback(async () => {
     setServerHealth("checking");
@@ -753,6 +768,22 @@ export default function UraiNadaPage() {
         setJobStatus("done");
         setProgressPercent(100);
         setStatusMessage(`Selesai dipisahkan di browser (${result.provider}).`);
+
+        const refBuf =
+          result.tracks4.find((t) => t.key === "drums")?.buffer ?? result.tracks4[0].buffer;
+        const detectedMeta = analyzeAudioMetrics(refBuf);
+        setMetrics(detectedMeta);
+        setCustomBpm(detectedMeta.bpm);
+
+        void saveLocalHistorySession({
+          fileName: targetFile.name,
+          fileKey,
+          preferredMode: separationModeRef.current === "2stems" ? "2stems" : "4stems",
+          duration: maxDur,
+          bpm: detectedMeta.bpm,
+          musicalKey: detectedMeta.musicalKey,
+          tracks4: result.tracks4,
+        }).then((updatedList) => setLocalHistory(updatedList));
       } catch (err) {
         stopTimers();
         setJobStatus("error");
@@ -883,6 +914,84 @@ export default function UraiNadaPage() {
       return;
     }
     await executeSeparation(uploadedFile, sourceBufferRef.current, separationModeRef.current);
+  };
+
+  const handleOpenLocalHistory = async (id: string) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    setRestoringHistoryId(id);
+    setIsLoadingAudio(true);
+    setErrorMessage(null);
+    try {
+      const restored = await restoreLocalHistorySession(id, eng.ensureContext(), (raw) =>
+        eng.decodeArrayBuffer(raw)
+      );
+      if (!restored) {
+        setErrorMessage("Data riwayat tidak ditemukan atau sudah terhapus.");
+        listLocalHistoryMeta().then(setLocalHistory);
+        return;
+      }
+
+      separatedCacheRef.current = {
+        fileKey: restored.meta.fileKey,
+        tracks2: restored.tracks2,
+        tracks4: restored.tracks4,
+      };
+      const targetMode = restored.meta.preferredMode;
+      setSeparationMode(targetMode);
+      separationModeRef.current = targetMode;
+
+      const activeTracks = (
+        targetMode === "2stems" ? restored.tracks2 : restored.tracks4
+      ).map((t) => ({ ...t }));
+      const maxDur = activeTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
+
+      eng.setTracks(activeTracks);
+      setTracks(activeTracks);
+      setDuration(maxDur);
+      setCurrentTime(0);
+      setTrimStart(0);
+      setTrimEnd(maxDur);
+      setIsPlaying(false);
+      setUploadedFile(null);
+      sourceBufferRef.current = null;
+      setProjectTitle(restored.meta.fileName);
+      setProjectSource("TERPISAH");
+      setMetrics({
+        bpm: restored.meta.bpm,
+        musicalKey: restored.meta.musicalKey,
+        peakDb: -1.5,
+        rmsDb: -12.0,
+        sampleRate: 44100,
+      });
+      setCustomBpm(restored.meta.bpm);
+      setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
+      setWorkspaceView("mixer");
+      setJobStatus("done");
+      setProgressPercent(100);
+      setStatusMessage("Dimuat instan dari Riwayat browser.");
+    } catch {
+      setErrorMessage("Gagal membuka riwayat dari browser.");
+    } finally {
+      setIsLoadingAudio(false);
+      setRestoringHistoryId(null);
+    }
+  };
+
+  const handleDeleteLocalHistoryItem = async (id: string) => {
+    const next = await deleteLocalHistorySession(id);
+    setLocalHistory(next);
+  };
+
+  const handleClearAllHistory = async () => {
+    await clearLocalHistory();
+    setLocalHistory([]);
+    setHistory([]);
+    try {
+      localStorage.removeItem(HISTORY_KEY);
+    } catch {
+      // ignore
+    }
   };
 
   const handleExportCustomMix = async () => {
@@ -1020,16 +1129,16 @@ export default function UraiNadaPage() {
           borderColor: "var(--border-subtle)",
         }}
       >
-        <div className="flex h-[52px] items-center justify-between gap-3 px-4">
+        <div className="flex h-[52px] items-center justify-between gap-2 px-2.5 sm:gap-3 sm:px-4">
           {/* Left: Brand + View Switcher */}
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2.5">
-              <UraiNadaLogo className="h-8 w-8 shrink-0" />
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <div className="flex items-center gap-2">
+              <UraiNadaLogo className="h-7 w-7 shrink-0 sm:h-8 sm:w-8" />
               <span className="text-sm font-extrabold tracking-tight sm:text-base">UraiNada</span>
             </div>
 
             <div
-              className="inline-flex rounded-lg border p-0.5"
+              className="inline-flex shrink-0 rounded-lg border p-0.5"
               style={{
                 backgroundColor: "var(--bg-subtle)",
                 borderColor: "var(--border-subtle)",
@@ -1037,8 +1146,8 @@ export default function UraiNadaPage() {
             >
               <button
                 type="button"
-                onClick={() => setViewMode("simple")}
-                className="rounded-md px-3 py-1 text-xs font-bold transition"
+                onClick={() => handleViewModeChange("simple")}
+                className="rounded-md px-2 py-1 text-[11px] font-bold transition sm:px-3 sm:text-xs"
                 style={{
                   backgroundColor: viewMode === "simple" ? "var(--bg-panel)" : "transparent",
                   color: viewMode === "simple" ? "var(--text-main)" : "var(--text-muted)",
@@ -1049,8 +1158,8 @@ export default function UraiNadaPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setViewMode("pro")}
-                className="rounded-md px-3 py-1 text-xs font-bold transition"
+                onClick={() => handleViewModeChange("pro")}
+                className="rounded-md px-2 py-1 text-[11px] font-bold transition sm:px-3 sm:text-xs"
                 style={{
                   backgroundColor: viewMode === "pro" ? "var(--bg-panel)" : "transparent",
                   color: viewMode === "pro" ? "var(--text-main)" : "var(--text-muted)",
@@ -1063,12 +1172,12 @@ export default function UraiNadaPage() {
           </div>
 
           {/* Right: Theme + Settings + Export */}
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
               title={theme === "light" ? "Ubah ke tema gelap" : "Ubah ke tema terang"}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition sm:px-2.5"
               style={{
                 backgroundColor: "var(--bg-subtle)",
                 borderColor: "var(--border-subtle)",
@@ -1108,7 +1217,7 @@ export default function UraiNadaPage() {
               type="button"
               onClick={handleExportCustomMix}
               disabled={tracks.length === 0 || isExporting}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-bold transition disabled:opacity-40"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-bold transition disabled:opacity-40 sm:px-3"
               style={{
                 backgroundColor: "var(--ink-bg)",
                 color: "var(--ink-fg)",
@@ -1119,7 +1228,8 @@ export default function UraiNadaPage() {
               ) : (
                 <Download className="h-3.5 w-3.5" />
               )}
-              <span>Simpan WAV</span>
+              <span className="sm:hidden">WAV</span>
+              <span className="hidden sm:inline">Simpan WAV</span>
             </button>
           </div>
         </div>
@@ -1139,14 +1249,34 @@ export default function UraiNadaPage() {
                 Unggah lagu di sebelah kiri, lalu langsung putar, atur suara, dan unduh hasilnya di sebelah kanan.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setViewMode("pro")}
-              className="self-start text-xs font-bold underline underline-offset-4 sm:self-auto sm:text-sm"
-              style={{ color: "var(--accent)" }}
-            >
-              Buka Mode Studio (EQ, Reverb, Potong)
-            </button>
+            <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
+              {localHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleViewModeChange("pro");
+                    setWorkspaceView("library");
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition"
+                  style={{
+                    backgroundColor: "var(--bg-panel)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-main)",
+                  }}
+                >
+                  <History className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                  <span>Riwayat ({localHistory.length})</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleViewModeChange("pro")}
+                className="text-xs font-bold underline underline-offset-4 sm:text-sm"
+                style={{ color: "var(--accent)" }}
+              >
+                Buka Mode Studio (EQ, Reverb, Potong)
+              </button>
+            </div>
           </section>
 
           <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
@@ -1377,198 +1507,270 @@ export default function UraiNadaPage() {
                 <span className="font-mono text-[11px] font-bold uppercase tracking-wider" style={{ color: "var(--text-faint)" }}>
                   2. Putar, Atur Suara & Unduh
                 </span>
-                <span className="font-mono text-xs font-semibold" style={{ color: "var(--text-muted)" }}>
-                  {metrics.bpm} BPM · {metrics.musicalKey}
-                </span>
+                {tracks.length > 0 && (
+                  <span className="font-mono text-xs font-semibold" style={{ color: "var(--text-muted)" }}>
+                    {metrics.bpm} BPM · {metrics.musicalKey}
+                  </span>
+                )}
               </div>
 
-              <div
-                className="flex flex-col justify-between gap-4 border-b pb-4 sm:flex-row sm:items-center"
-                style={{ borderColor: "var(--border-subtle)" }}
-              >
-                <div className="flex items-center gap-3.5">
-                  <button
-                    type="button"
-                    onClick={togglePlay}
-                    disabled={tracks.length === 0 || isLoadingAudio}
-                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl transition hover:opacity-90 disabled:opacity-40"
-                    style={{ backgroundColor: "var(--ink-bg)", color: "var(--ink-fg)" }}
-                    aria-label={isPlaying ? "Jeda lagu" : "Putar lagu"}
-                  >
-                    {isPlaying ? (
-                      <Pause className="h-5 w-5 fill-current" />
-                    ) : (
-                      <Play className="ml-0.5 h-5 w-5 fill-current" />
-                    )}
-                  </button>
-                  <div className="min-w-0">
-                    <span
-                      className="rounded-md px-2 py-0.5 font-mono text-[10px] font-bold"
-                      style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)" }}
-                    >
-                      {projectSource}
-                    </span>
-                    <h2 className="mt-1 truncate text-base font-extrabold sm:text-lg">{projectTitle}</h2>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => handleSeek(0)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold"
+              {tracks.length === 0 && !isLoadingAudio ? (
+                <div className="space-y-4 py-4">
+                  <div
+                    className="flex flex-col items-center rounded-2xl border border-dashed px-5 py-8 text-center"
                     style={{
-                      backgroundColor: "var(--bg-subtle)",
-                      borderColor: "var(--border-subtle)",
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-strong)",
                     }}
                   >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Ulang
-                  </button>
-                  <span className="font-mono text-sm font-bold tabular-nums">
-                    {formatClock(currentTime)}{" "}
-                    <span style={{ color: "var(--text-faint)" }}>/ {formatClock(duration)}</span>
-                  </span>
-                </div>
-              </div>
+                    <Music className="mb-2.5 h-8 w-8" style={{ color: "var(--text-faint)" }} />
+                    <p className="text-sm font-bold sm:text-base">
+                      Hasil pemisahan akan muncul di sini
+                    </p>
+                    <p className="mt-1 max-w-md text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                      Unggah lagu di kolom kiri untuk mulai memisahkan vokal dan musik, atau coba langsung menggunakan lagu contoh interaktif.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={loadDemoSession}
+                      className="mt-4 inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-bold transition hover:opacity-85"
+                      style={{
+                        backgroundColor: "var(--bg-panel)",
+                        borderColor: "var(--border-strong)",
+                        color: "var(--text-main)",
+                      }}
+                    >
+                      <Play className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                      Coba Lagu Contoh (4 Track)
+                    </button>
+                  </div>
 
-              <input
-                type="range"
-                min="0"
-                max={Math.max(0.1, duration)}
-                step="0.05"
-                value={currentTime}
-                onChange={(e) => handleSeek(parseFloat(e.target.value))}
-                className="h-2 w-full cursor-pointer"
-                aria-label="Posisi waktu lagu"
-              />
-
-              {tracks.length > 1 && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="mr-1 text-xs font-semibold" style={{ color: "var(--text-muted)" }}>
-                    Pilihan Cepat:
-                  </span>
-                  {[
-                    { id: "full" as const, label: "Lagu Penuh" },
-                    { id: "karaoke" as const, label: "Karaoke (Tanpa Vokal)" },
-                    { id: "acapella" as const, label: "Suara Penyanyi Saja" },
-                  ].map((btn) => {
-                    const isActive = activeMixPreset === btn.id;
-                    return (
-                      <button
-                        key={btn.id}
-                        type="button"
-                        onClick={() => applyMixPreset(btn.id)}
-                        className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition"
-                        style={{
-                          backgroundColor: isActive ? "var(--ink-bg)" : "var(--bg-subtle)",
-                          borderColor: isActive ? "var(--ink-bg)" : "var(--border-subtle)",
-                          color: isActive ? "var(--ink-fg)" : "var(--text-main)",
-                        }}
-                      >
-                        {isActive && (
-                          <span
-                            className="h-1.5 w-1.5 rounded-full"
-                            style={{ backgroundColor: "var(--accent)" }}
-                          />
-                        )}
-                        {btn.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {isLoadingAudio ? (
-                <div className="flex h-36 items-center justify-center text-sm" style={{ color: "var(--text-muted)" }}>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Menyiapkan audio...
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {tracks.map((track) => {
-                    const isAudible = anySolo ? track.solo : !track.muted;
-                    return (
-                      <div
-                        key={track.key}
-                        className="flex flex-col gap-3 rounded-2xl border px-4 py-3 sm:flex-row sm:items-center"
-                        style={{
-                          backgroundColor: "var(--bg-canvas)",
-                          borderColor: "var(--border-subtle)",
-                          opacity: isAudible ? 1 : 0.65,
-                        }}
-                      >
-                        <div className="flex min-w-[165px] items-center gap-2.5">
-                          <span
-                            className="h-3 w-3 shrink-0 rounded-full"
-                            style={{ backgroundColor: track.color }}
-                          />
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-bold">{track.label}</p>
-                            <p className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
-                              {track.subtitle}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div className="flex flex-1 items-center gap-2.5">
+                  {localHistory.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="font-mono text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--text-faint)" }}>
+                        Lanjutkan dari Riwayat Browser
+                      </p>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {localHistory.slice(0, 4).map((item) => (
                           <button
+                            key={item.id}
                             type="button"
-                            onClick={() =>
-                              updateTracks((prev) =>
-                                prev.map((t) =>
-                                  t.key === track.key ? { ...t, muted: !t.muted, solo: false } : t
-                                )
-                              )
-                            }
-                            className="rounded-lg border p-1.5"
+                            onClick={() => handleOpenLocalHistory(item.id)}
+                            disabled={restoringHistoryId === item.id}
+                            className="flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left transition hover:opacity-85 disabled:opacity-50"
                             style={{
-                              backgroundColor: "var(--bg-panel)",
+                              backgroundColor: "var(--bg-canvas)",
                               borderColor: "var(--border-subtle)",
-                              color: isAudible ? "var(--text-main)" : "var(--accent)",
                             }}
                           >
-                            {isAudible ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-bold">{item.fileName}</p>
+                              <p className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
+                                {item.preferredMode === "2stems" ? "2 Track" : "4 Track"} · {formatClock(item.duration)} · {item.createdAt}
+                              </p>
+                            </div>
+                            {restoringHistoryId === item.id ? (
+                              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
+                            ) : (
+                              <Play className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+                            )}
                           </button>
-
-                          <input
-                            type="range"
-                            min="0"
-                            max="1.25"
-                            step="0.01"
-                            value={track.muted ? 0 : track.volume}
-                            onChange={(e) => {
-                              const val = parseFloat(e.target.value);
-                              updateTracks((prev) =>
-                                prev.map((t) =>
-                                  t.key === track.key ? { ...t, volume: val, muted: val === 0 } : t
-                                )
-                              );
-                            }}
-                            className="h-2 flex-1 cursor-pointer"
-                          />
-
-                          <span className="w-10 text-right font-mono text-xs font-bold tabular-nums">
-                            {!isAudible ? "0%" : `${Math.round(track.volume * 100)}%`}
-                          </span>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadSingleStem(track)}
-                          className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition"
-                          style={{
-                            backgroundColor: "var(--bg-panel)",
-                            borderColor: "var(--border-subtle)",
-                          }}
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          WAV
-                        </button>
+                        ))}
                       </div>
-                    );
-                  })}
+                    </div>
+                  )}
                 </div>
+              ) : (
+                <>
+                  <div
+                    className="flex flex-col justify-between gap-4 border-b pb-4 sm:flex-row sm:items-center"
+                    style={{ borderColor: "var(--border-subtle)" }}
+                  >
+                    <div className="flex items-center gap-3.5">
+                      <button
+                        type="button"
+                        onClick={togglePlay}
+                        disabled={tracks.length === 0 || isLoadingAudio}
+                        className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl transition hover:opacity-90 disabled:opacity-40"
+                        style={{ backgroundColor: "var(--ink-bg)", color: "var(--ink-fg)" }}
+                        aria-label={isPlaying ? "Jeda lagu" : "Putar lagu"}
+                      >
+                        {isPlaying ? (
+                          <Pause className="h-5 w-5 fill-current" />
+                        ) : (
+                          <Play className="ml-0.5 h-5 w-5 fill-current" />
+                        )}
+                      </button>
+                      <div className="min-w-0">
+                        <span
+                          className="rounded-md px-2 py-0.5 font-mono text-[10px] font-bold"
+                          style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)" }}
+                        >
+                          {projectSource}
+                        </span>
+                        <h2 className="mt-1 truncate text-base font-extrabold sm:text-lg">{projectTitle}</h2>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSeek(0)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold"
+                        style={{
+                          backgroundColor: "var(--bg-subtle)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Ulang
+                      </button>
+                      <span className="font-mono text-sm font-bold tabular-nums">
+                        {formatClock(currentTime)}{" "}
+                        <span style={{ color: "var(--text-faint)" }}>/ {formatClock(duration)}</span>
+                      </span>
+                    </div>
+                  </div>
+
+                  <input
+                    type="range"
+                    min="0"
+                    max={Math.max(0.1, duration)}
+                    step="0.05"
+                    value={currentTime}
+                    onChange={(e) => handleSeek(parseFloat(e.target.value))}
+                    className="h-2 w-full cursor-pointer"
+                    aria-label="Posisi waktu lagu"
+                  />
+
+                  {tracks.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="mr-1 text-xs font-semibold" style={{ color: "var(--text-muted)" }}>
+                        Pilihan Cepat:
+                      </span>
+                      {[
+                        { id: "full" as const, label: "Lagu Penuh" },
+                        { id: "karaoke" as const, label: "Karaoke (Tanpa Vokal)" },
+                        { id: "acapella" as const, label: "Suara Penyanyi Saja" },
+                      ].map((btn) => {
+                        const isActive = activeMixPreset === btn.id;
+                        return (
+                          <button
+                            key={btn.id}
+                            type="button"
+                            onClick={() => applyMixPreset(btn.id)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition"
+                            style={{
+                              backgroundColor: isActive ? "var(--ink-bg)" : "var(--bg-subtle)",
+                              borderColor: isActive ? "var(--ink-bg)" : "var(--border-subtle)",
+                              color: isActive ? "var(--ink-fg)" : "var(--text-main)",
+                            }}
+                          >
+                            {isActive && (
+                              <span
+                                className="h-1.5 w-1.5 rounded-full"
+                                style={{ backgroundColor: "var(--accent)" }}
+                              />
+                            )}
+                            {btn.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {isLoadingAudio ? (
+                    <div className="flex h-36 items-center justify-center text-sm" style={{ color: "var(--text-muted)" }}>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      Menyiapkan audio...
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {tracks.map((track) => {
+                        const isAudible = anySolo ? track.solo : !track.muted;
+                        return (
+                          <div
+                            key={track.key}
+                            className="flex flex-col gap-3 rounded-2xl border px-4 py-3 sm:flex-row sm:items-center"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-subtle)",
+                              opacity: isAudible ? 1 : 0.65,
+                            }}
+                          >
+                            <div className="flex min-w-[165px] items-center gap-2.5">
+                              <span
+                                className="h-3 w-3 shrink-0 rounded-full"
+                                style={{ backgroundColor: track.color }}
+                              />
+                              <div className="min-w-0">
+                                <p className="truncate text-sm font-bold">{track.label}</p>
+                                <p className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                                  {track.subtitle}
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex flex-1 items-center gap-2.5">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateTracks((prev) =>
+                                    prev.map((t) =>
+                                      t.key === track.key ? { ...t, muted: !t.muted, solo: false } : t
+                                    )
+                                  )
+                                }
+                                className="rounded-lg border p-1.5"
+                                style={{
+                                  backgroundColor: "var(--bg-panel)",
+                                  borderColor: "var(--border-subtle)",
+                                  color: isAudible ? "var(--text-main)" : "var(--accent)",
+                                }}
+                              >
+                                {isAudible ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                              </button>
+
+                              <input
+                                type="range"
+                                min="0"
+                                max="1.25"
+                                step="0.01"
+                                value={track.muted ? 0 : track.volume}
+                                onChange={(e) => {
+                                  const val = parseFloat(e.target.value);
+                                  updateTracks((prev) =>
+                                    prev.map((t) =>
+                                      t.key === track.key ? { ...t, volume: val, muted: val === 0 } : t
+                                    )
+                                  );
+                                }}
+                                className="h-2 flex-1 cursor-pointer"
+                              />
+
+                              <span className="w-10 text-right font-mono text-xs font-bold tabular-nums">
+                                {!isAudible ? "0%" : `${Math.round(track.volume * 100)}%`}
+                              </span>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadSingleStem(track)}
+                              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition"
+                              style={{
+                                backgroundColor: "var(--bg-panel)",
+                                borderColor: "var(--border-subtle)",
+                              }}
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              WAV
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
               )}
             </section>
           </div>
@@ -1649,12 +1851,12 @@ export default function UraiNadaPage() {
                     />
                     <span>Riwayat</span>
                   </span>
-                  {history.length > 0 && (
+                  {localHistory.length + history.length > 0 && (
                     <span
                       className="rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold"
                       style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)" }}
                     >
-                      {history.length}
+                      {localHistory.length + history.length}
                     </span>
                   )}
                 </button>
@@ -1970,38 +2172,40 @@ export default function UraiNadaPage() {
                     }}
                   >
                     {/* Sticky Timecode Ruler */}
-                    <div
-                      className="hidden items-center border-b lg:flex"
-                      style={{
-                        backgroundColor: "var(--bg-subtle)",
-                        borderColor: "var(--border-subtle)",
-                      }}
-                    >
+                    {tracks.length > 0 && (
                       <div
-                        className="w-64 shrink-0 border-r px-4 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider"
-                        style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
-                      >
-                        Track ({tracks.length})
-                      </div>
-                      <div
-                        ref={registerRulerScroller}
-                        onScroll={(e) => handleTimelineScroll(e.currentTarget.scrollLeft, e.currentTarget)}
-                        className="min-w-0 flex-1 overflow-x-hidden px-2"
+                        className="hidden items-center border-b lg:flex"
+                        style={{
+                          backgroundColor: "var(--bg-subtle)",
+                          borderColor: "var(--border-subtle)",
+                        }}
                       >
                         <div
-                          className="flex justify-between py-1.5 font-mono text-[10px]"
-                          style={{
-                            width: `${zoom * 100}%`,
-                            minWidth: "100%",
-                            color: "var(--text-faint)",
-                          }}
+                          className="w-64 shrink-0 border-r px-4 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider"
+                          style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
                         >
-                          {rulerTicks.map((t, i) => (
-                            <span key={i}>{t}</span>
-                          ))}
+                          Track ({tracks.length})
+                        </div>
+                        <div
+                          ref={registerRulerScroller}
+                          onScroll={(e) => handleTimelineScroll(e.currentTarget.scrollLeft, e.currentTarget)}
+                          className="min-w-0 flex-1 overflow-x-hidden px-2"
+                        >
+                          <div
+                            className="flex justify-between py-1.5 font-mono text-[10px]"
+                            style={{
+                              width: `${zoom * 100}%`,
+                              minWidth: "100%",
+                              color: "var(--text-faint)",
+                            }}
+                          >
+                            {rulerTicks.map((t, i) => (
+                              <span key={i}>{t}</span>
+                            ))}
+                          </div>
                         </div>
                       </div>
-                    </div>
+                    )}
 
                     {isLoadingAudio ? (
                       <div
@@ -2010,6 +2214,98 @@ export default function UraiNadaPage() {
                       >
                         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                         Memuat gelombang suara...
+                      </div>
+                    ) : tracks.length === 0 ? (
+                      <div className="flex flex-col items-center justify-center px-6 py-12 text-center sm:py-16">
+                        <div
+                          className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl"
+                          style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                        >
+                          <Upload className="h-7 w-7" />
+                        </div>
+                        <h2 className="text-lg font-extrabold tracking-tight sm:text-xl">
+                          Mulai Pisahkan Lagu di Studio
+                        </h2>
+                        <p
+                          className="mt-1.5 max-w-md text-xs leading-relaxed sm:text-sm"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          Seret file lagu ke sini atau klik tombol di bawah. Mendukung MP3, WAV, FLAC, OGG, dan M4A hingga 50 MB — 100% diproses di perangkat Anda.
+                        </p>
+
+                        <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={startSeparation}
+                            disabled={isBusy}
+                            className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-bold text-white transition hover:opacity-90 disabled:opacity-45 sm:text-sm"
+                            style={{ backgroundColor: "var(--accent)" }}
+                          >
+                            <Upload className="h-4 w-4" />
+                            Unggah & Pisahkan Lagu
+                          </button>
+                          <button
+                            type="button"
+                            onClick={loadDemoSession}
+                            className="inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold transition hover:opacity-85 sm:text-sm"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-strong)",
+                              color: "var(--text-main)",
+                            }}
+                          >
+                            <Music className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                            Coba Lagu Contoh (4 Track)
+                          </button>
+                        </div>
+
+                        {localHistory.length > 0 && (
+                          <div className="mt-8 w-full max-w-2xl space-y-2.5 border-t pt-6 text-left" style={{ borderColor: "var(--border-subtle)" }}>
+                            <div className="flex items-center justify-between">
+                              <span
+                                className="font-mono text-[10px] font-bold uppercase tracking-wider"
+                                style={{ color: "var(--text-faint)" }}
+                              >
+                                Lanjutkan Lagu Sebelumnya
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setWorkspaceView("library")}
+                                className="text-xs font-bold underline underline-offset-4"
+                                style={{ color: "var(--accent)" }}
+                              >
+                                Lihat Semua ({localHistory.length})
+                              </button>
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              {localHistory.slice(0, 4).map((item) => (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  onClick={() => handleOpenLocalHistory(item.id)}
+                                  disabled={restoringHistoryId === item.id}
+                                  className="flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition hover:opacity-85 disabled:opacity-50"
+                                  style={{
+                                    backgroundColor: "var(--bg-canvas)",
+                                    borderColor: "var(--border-subtle)",
+                                  }}
+                                >
+                                  <div className="min-w-0">
+                                    <p className="truncate text-xs font-bold">{item.fileName}</p>
+                                    <p className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
+                                      {item.preferredMode === "2stems" ? "2 Track" : "4 Track"} · {item.bpm} BPM · {formatClock(item.duration)}
+                                    </p>
+                                  </div>
+                                  {restoringHistoryId === item.id ? (
+                                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
+                                  ) : (
+                                    <Play className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                                  )}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div>
@@ -2155,7 +2451,10 @@ export default function UraiNadaPage() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => fileInputRef.current?.click()}
+                        onClick={() => {
+                          autoSeparateAfterImportRef.current = false;
+                          fileInputRef.current?.click();
+                        }}
                         className="w-full rounded-xl py-2 text-xs font-bold text-white transition"
                         style={{ backgroundColor: "var(--accent)" }}
                       >
@@ -2174,15 +2473,17 @@ export default function UraiNadaPage() {
                     }}
                   >
                     <div className="flex items-center justify-between">
-                      <h2 className="text-sm font-bold">Riwayat Pemisahan di Browser Ini</h2>
-                      {history.length > 0 && (
+                      <div>
+                        <h2 className="text-sm font-bold">Riwayat Pemisahan di Browser Ini</h2>
+                        <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          Tersimpan permanen di perangkat (maks. 5 lagu terakhir) — tetap aman meski halaman di-refresh.
+                        </p>
+                      </div>
+                      {localHistory.length + history.length > 0 && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setHistory([]);
-                            localStorage.removeItem(HISTORY_KEY);
-                          }}
-                          className="inline-flex items-center gap-1 text-xs font-semibold"
+                          onClick={handleClearAllHistory}
+                          className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold"
                           style={{ color: "var(--accent)" }}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
@@ -2191,7 +2492,7 @@ export default function UraiNadaPage() {
                       )}
                     </div>
 
-                    {history.length === 0 ? (
+                    {localHistory.length === 0 && history.length === 0 ? (
                       <div
                         className="rounded-xl border border-dashed px-6 py-10 text-center"
                         style={{
@@ -2205,11 +2506,66 @@ export default function UraiNadaPage() {
                         />
                         <p className="text-sm font-bold">Belum ada riwayat pemisahan</p>
                         <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
-                          Setiap lagu yang berhasil dipisahkan lewat server akan otomatis muncul di sini supaya bisa dibuka ulang tanpa upload lagi.
+                          Setiap lagu yang berhasil dipisahkan akan otomatis tersimpan di browser ini supaya bisa dibuka ulang tanpa proses AI lagi.
                         </p>
                       </div>
                     ) : (
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        {localHistory.map((item) => (
+                          <div
+                            key={item.id}
+                            className="flex items-center justify-between gap-2 rounded-xl border px-3.5 py-3 transition"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleOpenLocalHistory(item.id)}
+                              disabled={restoringHistoryId === item.id}
+                              className="min-w-0 flex-1 text-left transition hover:opacity-80 disabled:opacity-50"
+                            >
+                              <p className="truncate text-sm font-bold">{item.fileName}</p>
+                              <p className="mt-0.5 font-mono text-[11px]" style={{ color: "var(--text-faint)" }}>
+                                {item.preferredMode === "2stems" ? "2/4 Track" : "4/2 Track"} · {item.bpm} BPM · {formatClock(item.duration)} · {(item.sizeBytes / (1024 * 1024)).toFixed(1)} MB
+                              </p>
+                              <p className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
+                                Disimpan {item.createdAt}
+                              </p>
+                            </button>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenLocalHistory(item.id)}
+                                disabled={restoringHistoryId === item.id}
+                                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:opacity-90 disabled:opacity-50"
+                                style={{ backgroundColor: "var(--accent)" }}
+                              >
+                                {restoringHistoryId === item.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Play className="h-3 w-3 fill-current" />
+                                )}
+                                <span>Buka</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteLocalHistoryItem(item.id)}
+                                title="Hapus dari riwayat"
+                                className="flex h-7 w-7 items-center justify-center rounded-lg border transition hover:opacity-75"
+                                style={{
+                                  backgroundColor: "var(--bg-panel)",
+                                  borderColor: "var(--border-subtle)",
+                                  color: "var(--text-muted)",
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+
                         {history.map((item) => (
                           <button
                             key={item.id}
@@ -2224,7 +2580,7 @@ export default function UraiNadaPage() {
                             <div className="min-w-0">
                               <p className="truncate text-sm font-bold">{item.fileName}</p>
                               <p className="font-mono text-[11px]" style={{ color: "var(--text-faint)" }}>
-                                {item.mode.toUpperCase()} · {item.createdAt}
+                                SERVER · {item.mode.toUpperCase()} · {item.createdAt}
                               </p>
                             </div>
                             <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
@@ -2238,15 +2594,21 @@ export default function UraiNadaPage() {
             )}
           </main>
 
-          {/* PANE 3: MACOS RIGHT INSPECTOR DRAWER (Slides Open Right Beside Tracks!) */}
+          {/* PANE 3: MACOS RIGHT INSPECTOR (Desktop Side Drawer + Mobile Bottom Sheet) */}
           {workspaceView === "mixer" && inspector !== null && (
-            <aside
-              className="flex w-full shrink-0 flex-col border-t md:w-[320px] md:border-t-0 md:border-l xl:w-[340px]"
-              style={{
-                backgroundColor: "var(--bg-panel)",
-                borderColor: "var(--border-subtle)",
-              }}
-            >
+            <>
+              <div
+                className="fixed inset-0 z-40 bg-black/45 backdrop-blur-[1px] md:hidden"
+                onClick={() => setInspector(null)}
+              />
+              <aside
+                className="fixed inset-x-0 bottom-0 z-50 flex max-h-[78vh] w-full shrink-0 flex-col rounded-t-3xl border-t shadow-2xl md:static md:inset-auto md:z-auto md:max-h-none md:w-[320px] md:rounded-none md:border-t-0 md:border-l md:shadow-none xl:w-[340px]"
+                style={{
+                  backgroundColor: "var(--bg-panel)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div className="mx-auto mt-2 h-1 w-10 rounded-full md:hidden" style={{ backgroundColor: "var(--border-strong)" }} />
               <div
                 className="flex items-center justify-between border-b px-4 py-3"
                 style={{ borderColor: "var(--border-subtle)" }}
@@ -2536,31 +2898,32 @@ export default function UraiNadaPage() {
                 )}
               </div>
             </aside>
+            </>
           )}
         </div>
       )}
 
       {/* ===================================================================== */}
-      {/* UNIVERSAL BOTTOM PLAYER DOCK (60px — Spotify / Moises Style)          */}
+      {/* UNIVERSAL BOTTOM PLAYER DOCK (60px — Sticky on Mobile, Fixed on Mac)  */}
       {/* ===================================================================== */}
       {viewMode === "pro" && (
         <footer
-          className="z-30 shrink-0 border-t backdrop-blur-md"
+          className="sticky bottom-0 z-30 shrink-0 border-t backdrop-blur-md md:static"
           style={{
             backgroundColor: theme === "light" ? "rgba(255,255,255,0.95)" : "rgba(25,26,29,0.95)",
             borderColor: "var(--border-subtle)",
           }}
         >
-          <div className="flex h-[60px] items-center justify-between gap-3 px-4">
+          <div className="flex h-[60px] items-center justify-center gap-3 px-3 sm:px-4 md:justify-between">
             {/* Left: Active Track + BPM Metronome + Musical Key */}
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div className="hidden min-w-0 items-center gap-2.5 md:flex">
               <span
                 className="h-2.5 w-2.5 shrink-0 rounded-full"
                 style={{
                   backgroundColor: isPlaying ? "var(--accent)" : "var(--border-strong)",
                 }}
               />
-              <div className="hidden min-w-0 md:block">
+              <div className="min-w-0">
                 <p className="max-w-[190px] truncate text-xs font-bold">{projectTitle}</p>
                 <div className="flex items-center gap-2 font-mono text-[10px]" style={{ color: "var(--text-muted)" }}>
                   <button
