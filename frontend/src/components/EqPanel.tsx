@@ -8,6 +8,9 @@ interface EqPanelProps {
   fx: StudioFxSettings;
   theme: "light" | "dark";
   hasOriginalTrack: boolean;
+  hasVocalsTrack: boolean;
+  isStemKaraokeOn: boolean;
+  onToggleStemKaraoke: () => void;
   onChangeEq: (next: EqSettings) => void;
   onChangeFx: (next: StudioFxSettings) => void;
 }
@@ -25,9 +28,14 @@ export default function EqPanel({
   fx,
   theme,
   hasOriginalTrack,
+  hasVocalsTrack,
+  isStemKaraokeOn,
+  onToggleStemKaraoke,
   onChangeEq,
   onChangeFx,
 }: EqPanelProps) {
+  const canToggleKaraoke = hasOriginalTrack || hasVocalsTrack;
+  const isKaraokeActive = hasOriginalTrack ? fx.karaokeCenterCut : isStemKaraokeOn;
   const mapY = (db: number) => 50 - (db / 12) * 35;
   const yBass = mapY(eq.bass);
   const yMid = mapY(eq.mid);
@@ -206,34 +214,48 @@ export default function EqPanel({
 
         <button
           type="button"
-          onClick={() => onChangeFx({ ...fx, karaokeCenterCut: !fx.karaokeCenterCut })}
-          disabled={!hasOriginalTrack}
+          onClick={() => {
+            if (hasOriginalTrack) {
+              onChangeFx({ ...fx, karaokeCenterCut: !fx.karaokeCenterCut });
+            } else if (hasVocalsTrack) {
+              onToggleStemKaraoke();
+            }
+          }}
+          disabled={!canToggleKaraoke}
           className="flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition disabled:cursor-not-allowed disabled:opacity-45"
           style={{
-            backgroundColor: fx.karaokeCenterCut ? "var(--accent-soft)" : "var(--bg-canvas)",
-            borderColor: fx.karaokeCenterCut ? "var(--accent)" : "var(--border-subtle)",
+            backgroundColor: isKaraokeActive ? "var(--accent-soft)" : "var(--bg-canvas)",
+            borderColor: isKaraokeActive ? "var(--accent)" : "var(--border-subtle)",
           }}
         >
           <div className="flex items-center gap-2">
             <MicOff
               className="h-4 w-4"
-              style={{ color: fx.karaokeCenterCut ? "var(--accent)" : "var(--text-faint)" }}
+              style={{ color: isKaraokeActive ? "var(--accent)" : "var(--text-faint)" }}
             />
             <div>
-              <p className="text-xs font-bold">Karaoke Cepat Lokal</p>
+              <p className="text-xs font-bold">
+                {hasOriginalTrack ? "Karaoke Cepat Lokal" : "Mode Karaoke (Hapus Vokal)"}
+              </p>
               <p className="text-[10px]" style={{ color: "var(--text-muted)" }}>
-                {hasOriginalTrack ? "Reduksi vokal di browser" : "Unggah lagu dulu"}
+                {hasOriginalTrack
+                  ? "Reduksi vokal instan sebelum pisah AI"
+                  : hasVocalsTrack
+                  ? isKaraokeActive
+                    ? "Track suara penyanyi sedang dibisukan"
+                    : "Bisukan track suara penyanyi secara bersih"
+                  : "Unggah atau muat lagu dulu"}
               </p>
             </div>
           </div>
           <span
             className="rounded px-2 py-0.5 font-mono text-[10px] font-bold"
             style={{
-              backgroundColor: fx.karaokeCenterCut ? "var(--accent)" : "var(--bg-subtle)",
-              color: fx.karaokeCenterCut ? "#ffffff" : "var(--text-muted)",
+              backgroundColor: isKaraokeActive ? "var(--accent)" : "var(--bg-subtle)",
+              color: isKaraokeActive ? "#ffffff" : "var(--text-muted)",
             }}
           >
-            {fx.karaokeCenterCut ? "ON" : "OFF"}
+            {isKaraokeActive ? "ON" : "OFF"}
           </span>
         </button>
       </div>

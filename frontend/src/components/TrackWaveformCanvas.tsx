@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { Download, Volume2, VolumeX } from "lucide-react";
 import type { StemTrack } from "@/lib/audioEngine";
 
@@ -15,6 +15,8 @@ interface TrackWaveformCanvasProps {
   trimStart: number;
   trimEnd: number;
   showTrimRegion: boolean;
+  registerScroller?: (id: string, el: HTMLDivElement | null) => void;
+  onTimelineScroll?: (scrollLeft: number, source: HTMLDivElement) => void;
   onSeek: (time: number) => void;
   onToggleMute: () => void;
   onToggleSolo: () => void;
@@ -34,6 +36,8 @@ export default function TrackWaveformCanvas({
   trimStart,
   trimEnd,
   showTrimRegion,
+  registerScroller,
+  onTimelineScroll,
   onSeek,
   onToggleMute,
   onToggleSolo,
@@ -42,9 +46,17 @@ export default function TrackWaveformCanvas({
   onDownloadStem,
 }: TrackWaveformCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
 
   useEffect(() => {
+    registerScroller?.(track.key, scrollerRef.current);
+    return () => {
+      registerScroller?.(track.key, null);
+    };
+  }, [registerScroller, track.key]);
+
+  const drawWaveform = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -102,19 +114,27 @@ export default function TrackWaveformCanvas({
       ctx.stroke();
     }
 
-    // Mirrored High-DPI Waveform Bars
+    // Mirrored High-DPI Waveform Bars (Adapts Density Cleanly to Zoom Width)
     const peaks = track.peaks;
     const count = peaks.length;
     const progressRatio = duration > 0 ? currentTime / duration : 0;
     const playheadX = progressRatio * width;
 
-    const step = width / count;
-    const barW = Math.max(1.5, step - 1.15);
+    const targetBars = Math.max(120, Math.min(count, Math.floor(width / 2.8)));
+    const step = width / targetBars;
+    const barW = Math.max(1.2, step - 1.1);
     const maxAmp = (height / 2) * 0.84;
 
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < targetBars; i++) {
+      const pStart = Math.floor((i * count) / targetBars);
+      const pEnd = Math.max(pStart + 1, Math.floor(((i + 1) * count) / targetBars));
+      let peakVal = 0;
+      for (let p = pStart; p < pEnd && p < count; p++) {
+        if (peaks[p] > peakVal) peakVal = peaks[p];
+      }
+
       const x = i * step;
-      const amp = Math.max(1.5, peaks[i] * maxAmp * (isAudible ? Math.max(0.25, track.volume) : 0.2));
+      const amp = Math.max(1.5, peakVal * maxAmp * (isAudible ? Math.max(0.25, track.volume) : 0.2));
       const isPlayed = x <= playheadX;
 
       if (!isAudible) {
@@ -143,6 +163,20 @@ export default function TrackWaveformCanvas({
 
     ctx.restore();
   }, [track, theme, isAudible, zoom, currentTime, duration, trimStart, trimEnd, showTrimRegion]);
+
+  useEffect(() => {
+    drawWaveform();
+  }, [drawWaveform]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      drawWaveform();
+    });
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [drawWaveform]);
 
   const scrubFromClientX = (clientX: number) => {
     const canvas = canvasRef.current;
@@ -304,7 +338,9 @@ export default function TrackWaveformCanvas({
 
       {/* Right Timeline Waveform Canvas */}
       <div
-        className="relative flex min-h-[96px] flex-1 items-center overflow-x-auto px-2 py-1.5"
+        ref={scrollerRef}
+        onScroll={(e) => onTimelineScroll?.(e.currentTarget.scrollLeft, e.currentTarget)}
+        className="relative min-h-[96px] min-w-0 flex-1 overflow-x-auto px-2 py-1.5"
         style={{ backgroundColor: "var(--bg-canvas)" }}
       >
         <div style={{ width: `${zoom * 100}%`, minWidth: "100%" }}>
@@ -323,7 +359,7 @@ export default function TrackWaveformCanvas({
             onMouseLeave={() => {
               draggingRef.current = false;
             }}
-            className="h-[84px] w-full cursor-pointer select-none"
+            className="block h-[84px] w-full cursor-pointer select-none"
           />
         </div>
       </div>

@@ -133,6 +133,14 @@ export default function UraiNadaPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const separatedCacheRef = useRef<{
+    fileKey: string;
+    tracks2: StemTrack[];
+    tracks4: StemTrack[];
+  } | null>(null);
+  const autoSeparateAfterImportRef = useRef(false);
+  const separationModeRef = useRef<SeparationMode>("2stems");
+  const timelineScrollersRef = useRef<Map<string, HTMLDivElement>>(new Map());
 
   // Universal UX Preferences
   const [theme, setTheme] = useState<ThemeMode>("light");
@@ -140,6 +148,7 @@ export default function UraiNadaPage() {
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("mixer");
   const [inspector, setInspector] = useState<InspectorPanel>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showAdvancedServer, setShowAdvancedServer] = useState(false);
 
   // Engine & Server Config (Default: 100% Free Browser AI — Zero Server Needed!)
   const [engineSource, setEngineSource] = useState<EngineSource>("browser");
@@ -249,6 +258,7 @@ export default function UraiNadaPage() {
       setIsPlaying(false);
       setUploadedFile(null);
       sourceBufferRef.current = null;
+      separatedCacheRef.current = null;
       setProjectTitle("Lagu Contoh Studio");
       setProjectSource("CONTOH");
       setWorkspaceView("mixer");
@@ -370,6 +380,41 @@ export default function UraiNadaPage() {
     engineRef.current?.setMetronome(metronomeOn, customBpm);
   }, [metronomeOn, customBpm]);
 
+  useEffect(() => {
+    separationModeRef.current = separationMode;
+  }, [separationMode]);
+
+  useEffect(() => {
+    if (zoom === 1) {
+      timelineScrollersRef.current.forEach((el) => {
+        el.scrollLeft = 0;
+      });
+    }
+  }, [zoom]);
+
+  const registerTimelineScroller = useCallback((id: string, el: HTMLDivElement | null) => {
+    if (el) {
+      timelineScrollersRef.current.set(id, el);
+    } else {
+      timelineScrollersRef.current.delete(id);
+    }
+  }, []);
+
+  const registerRulerScroller = useCallback(
+    (el: HTMLDivElement | null) => {
+      registerTimelineScroller("ruler", el);
+    },
+    [registerTimelineScroller]
+  );
+
+  const handleTimelineScroll = useCallback((scrollLeft: number, source: HTMLDivElement) => {
+    timelineScrollersRef.current.forEach((el) => {
+      if (el !== source && Math.abs(el.scrollLeft - scrollLeft) > 1) {
+        el.scrollLeft = scrollLeft;
+      }
+    });
+  }, []);
+
   const togglePlay = useCallback(async () => {
     const eng = engineRef.current;
     if (!eng || tracks.length === 0) return;
@@ -427,7 +472,45 @@ export default function UraiNadaPage() {
     );
   };
 
+  const getFileCacheKey = (file: File) => `${file.name}:${file.size}:${file.lastModified}`;
+
+  const handleSeparationModeChange = (nextMode: SeparationMode) => {
+    setSeparationMode(nextMode);
+    separationModeRef.current = nextMode;
+
+    const cached = separatedCacheRef.current;
+    if (
+      cached &&
+      engineSource === "browser" &&
+      projectSource === "TERPISAH" &&
+      (nextMode === "2stems" || nextMode === "4stems")
+    ) {
+      const eng = engineRef.current;
+      const nextTracks = (nextMode === "2stems" ? cached.tracks2 : cached.tracks4).map((t) => ({
+        ...t,
+      }));
+      const wasPlaying = eng?.getIsPlaying() ?? false;
+      const pos = eng?.getCurrentTime() ?? currentTime;
+      eng?.setTracks(nextTracks);
+      setTracks(nextTracks);
+      if (eng) {
+        eng.seek(pos);
+        if (wasPlaying) {
+          void eng.play(pos);
+        }
+      }
+      setStatusMessage(
+        nextMode === "2stems"
+          ? "Beralih instan ke 2 Track (Vokal & Instrumen)."
+          : "Beralih instan ke 4 Track (Vokal, Drum, Bass, Instrumen)."
+      );
+    }
+  };
+
   const handleFileImport = async (file: File | null) => {
+    const shouldAutoSeparate = autoSeparateAfterImportRef.current;
+    autoSeparateAfterImportRef.current = false;
+
     if (!file) return;
     const maxMb = serverInfo?.max_upload_mb ?? 50;
     const validation = await validateAudioFileClient(file, maxMb);
@@ -439,12 +522,15 @@ export default function UraiNadaPage() {
     setErrorMessage(null);
     setIsLoadingAudio(true);
     setUploadedFile(file);
+    separatedCacheRef.current = null;
 
+    let decodedBuffer: AudioBuffer | null = null;
     try {
       const eng = engineRef.current;
       if (!eng) throw new Error("Pemutar audio belum siap.");
       const arrayBuf = await file.arrayBuffer();
       const audioBuf = await eng.decodeArrayBuffer(arrayBuf);
+      decodedBuffer = audioBuf;
       sourceBufferRef.current = audioBuf;
       const detected = analyzeAudioMetrics(audioBuf);
       setMetrics(detected);
@@ -458,7 +544,7 @@ export default function UraiNadaPage() {
         color: preset.color,
         downloadName: `${file.name.replace(/\.[^.]+$/, "")}.wav`,
         buffer: audioBuf,
-        peaks: extractPeaks(audioBuf, 320),
+        peaks: extractPeaks(audioBuf, 640),
         volume: 0.95,
         pan: 0,
         muted: false,
@@ -479,8 +565,13 @@ export default function UraiNadaPage() {
       setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
     } catch {
       setErrorMessage("Gagal membaca file audio. Pastikan file tidak rusak.");
+      decodedBuffer = null;
     } finally {
       setIsLoadingAudio(false);
+    }
+
+    if (shouldAutoSeparate && decodedBuffer) {
+      void executeSeparation(file, decodedBuffer, separationModeRef.current);
     }
   };
 
@@ -525,7 +616,7 @@ export default function UraiNadaPage() {
               downloadUrl: fullUrl,
               downloadName: preset.downloadName,
               buffer: decoded,
-              peaks: extractPeaks(decoded, 320),
+              peaks: extractPeaks(decoded, 640),
               volume: 0.95,
               pan: 0,
               muted: false,
@@ -561,23 +652,55 @@ export default function UraiNadaPage() {
     [normalizedBaseUrl, buildAuthHeaders]
   );
 
-  const startSeparation = async () => {
-    if (!uploadedFile) {
-      fileInputRef.current?.click();
-      return;
-    }
-
+  const executeSeparation = async (
+    targetFile: File,
+    overrideBuffer: AudioBuffer | null,
+    targetMode: SeparationMode
+  ) => {
     stopTimers();
     setErrorMessage(null);
-    setElapsedSec(0);
-    setProgressPercent(2);
 
-    elapsedTimerRef.current = setInterval(() => {
-      setElapsedSec((prev) => prev + 1);
-    }, 1000);
-
-    // --- JALUR 1 (DEFAULT): 100% AI DI BROWSER (HTDemucs ONNX WebGPU / WASM — Rp 0 Tanpa Server) ---
+    // --- JALUR 1 (DEFAULT): 100% AI DI BROWSER (HTDemucs ONNX WebGPU / WASM) ---
     if (engineSource === "browser") {
+      const modeForBrowser: "2stems" | "4stems" =
+        targetMode === "2stems" ? "2stems" : "4stems";
+      const fileKey = getFileCacheKey(targetFile);
+
+      // Instant switch if this exact file was already separated in this session
+      if (separatedCacheRef.current?.fileKey === fileKey) {
+        const eng = engineRef.current;
+        const cachedTracks = (
+          modeForBrowser === "2stems"
+            ? separatedCacheRef.current.tracks2
+            : separatedCacheRef.current.tracks4
+        ).map((t) => ({ ...t }));
+        const maxDur = cachedTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
+        eng?.setTracks(cachedTracks);
+        setTracks(cachedTracks);
+        setDuration(maxDur);
+        setCurrentTime(0);
+        setTrimStart(0);
+        setTrimEnd(maxDur);
+        setProjectTitle(targetFile.name);
+        setProjectSource("TERPISAH");
+        setWorkspaceView("mixer");
+        setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
+        setJobStatus("done");
+        setProgressPercent(100);
+        setStatusMessage(
+          modeForBrowser === "2stems"
+            ? "Siap instan (2 Track: Vokal & Instrumen)."
+            : "Siap instan (4 Track: Vokal, Drum, Bass, Instrumen)."
+        );
+        return;
+      }
+
+      setElapsedSec(0);
+      setProgressPercent(2);
+      elapsedTimerRef.current = setInterval(() => {
+        setElapsedSec((prev) => prev + 1);
+      }, 1000);
+
       setJobStatus("processing");
       setStatusMessage("Menyiapkan AI HTDemucs di browser...");
       try {
@@ -586,15 +709,12 @@ export default function UraiNadaPage() {
         eng.pause();
         setIsPlaying(false);
 
-        let srcBuf = sourceBufferRef.current;
+        let srcBuf = overrideBuffer ?? sourceBufferRef.current;
         if (!srcBuf) {
-          const arr = await uploadedFile.arrayBuffer();
+          const arr = await targetFile.arrayBuffer();
           srcBuf = await eng.decodeArrayBuffer(arr);
           sourceBufferRef.current = srcBuf;
         }
-
-        const modeForBrowser: "2stems" | "4stems" =
-          separationMode === "2stems" ? "2stems" : "4stems";
 
         const result = await separateInBrowserWithDemucs(
           eng.ensureContext(),
@@ -609,14 +729,24 @@ export default function UraiNadaPage() {
         stopTimers();
         setModelCached(true);
 
-        const maxDur = result.tracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
-        eng.setTracks(result.tracks);
-        setTracks(result.tracks);
+        separatedCacheRef.current = {
+          fileKey,
+          tracks2: result.tracks2,
+          tracks4: result.tracks4,
+        };
+
+        const activeTracks = (
+          separationModeRef.current === "2stems" ? result.tracks2 : result.tracks4
+        ).map((t) => ({ ...t }));
+
+        const maxDur = activeTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
+        eng.setTracks(activeTracks);
+        setTracks(activeTracks);
         setDuration(maxDur);
         setCurrentTime(0);
         setTrimStart(0);
         setTrimEnd(maxDur);
-        setProjectTitle(uploadedFile.name);
+        setProjectTitle(targetFile.name);
         setProjectSource("TERPISAH");
         setWorkspaceView("mixer");
         setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
@@ -636,20 +766,26 @@ export default function UraiNadaPage() {
       return;
     }
 
-    // --- JALUR 2 (OPSIONAL): SERVER BACKEND EKSTERNAL (FastAPI MDX-Net / Demucs 6-Stem) ---
+    // --- JALUR 2 (OPSIONAL): SERVER BACKEND EKSTERNAL ---
+    setElapsedSec(0);
+    setProgressPercent(2);
+    elapsedTimerRef.current = setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+
     setJobStatus("uploading");
     const modeLabel =
-      separationMode === "2stems"
+      targetMode === "2stems"
         ? "Karaoke & Vokal (2 Track)"
-        : separationMode === "4stems"
+        : targetMode === "4stems"
         ? "Band Lengkap (4 Track)"
         : "Studio Lengkap (6 Track)";
     setStatusMessage(`Mengunggah lagu untuk ${modeLabel}...`);
 
     try {
       const formData = new FormData();
-      formData.append("file", uploadedFile);
-      formData.append("mode", separationMode);
+      formData.append("file", targetFile);
+      formData.append("mode", targetMode);
 
       const res = await fetch(`${normalizedBaseUrl}/api/separate`, {
         method: "POST",
@@ -696,8 +832,8 @@ export default function UraiNadaPage() {
 
             const newItem: HistoryItem = {
               id: jobId,
-              fileName: uploadedFile.name,
-              mode: separationMode,
+              fileName: targetFile.name,
+              mode: targetMode,
               createdAt: new Date().toLocaleTimeString("id-ID", {
                 hour: "2-digit",
                 minute: "2-digit",
@@ -714,7 +850,7 @@ export default function UraiNadaPage() {
               return next;
             });
 
-            await loadRemoteStems(stemMap, uploadedFile.name);
+            await loadRemoteStems(stemMap, targetFile.name);
           } else if (job.status === "error") {
             stopTimers();
             setJobStatus("error");
@@ -734,10 +870,19 @@ export default function UraiNadaPage() {
       setProgressPercent(0);
       setErrorMessage(
         err instanceof Error
-          ? `${err.message} — Server eksternal belum aktif. Ubah ke mode AI Browser (Gratis) di ikon Pengaturan (kanan atas).`
-          : "Server eksternal belum dapat dihubungi."
+          ? `${err.message} — Server kustom belum aktif. Kembalikan ke pemrosesan lokal di menu Pengaturan.`
+          : "Server kustom belum dapat dihubungi."
       );
     }
+  };
+
+  const startSeparation = async () => {
+    if (!uploadedFile) {
+      autoSeparateAfterImportRef.current = true;
+      fileInputRef.current?.click();
+      return;
+    }
+    await executeSeparation(uploadedFile, sourceBufferRef.current, separationModeRef.current);
   };
 
   const handleExportCustomMix = async () => {
@@ -769,8 +914,18 @@ export default function UraiNadaPage() {
 
   const anySolo = tracks.some((t) => t.solo);
   const hasOriginalTrack = tracks.some((t) => t.key === "original");
+  const hasVocalsTrack = tracks.some((t) => t.key === "vocals");
+  const isStemKaraokeOn =
+    hasVocalsTrack &&
+    tracks.filter((t) => t.key === "vocals").every((t) => (anySolo ? !t.solo : t.muted));
   const isBusy = jobStatus === "uploading" || jobStatus === "queued" || jobStatus === "processing";
-  const eqModified = eq.bass !== 0 || eq.mid !== 0 || eq.treble !== 0 || fx.reverbWet > 0 || fx.karaokeCenterCut;
+  const eqModified =
+    eq.bass !== 0 ||
+    eq.mid !== 0 ||
+    eq.treble !== 0 ||
+    fx.reverbWet > 0 ||
+    fx.karaokeCenterCut ||
+    isStemKaraokeOn;
   const speedModified = speed !== 1.0 || pitch !== 0 || metronomeOn;
   const cutterModified = loopEnabled || trimStart > 0.1 || (duration > 0 && trimEnd < duration - 0.1);
 
@@ -795,10 +950,10 @@ export default function UraiNadaPage() {
   }, [tracks, anySolo]);
 
   const rulerTicks = useMemo(() => {
-    const count = 8;
-    if (duration <= 0) return Array.from({ length: 9 }, (_, i) => `0:0${i}`);
+    const count = 8 * zoom;
+    if (duration <= 0) return Array.from({ length: count + 1 }, (_, i) => `0:${i.toString().padStart(2, "0")}`);
     return Array.from({ length: count + 1 }, (_, i) => formatClock((duration / count) * i));
-  }, [duration]);
+  }, [duration, zoom]);
 
   return (
     <div
@@ -822,7 +977,11 @@ export default function UraiNadaPage() {
         ref={fileInputRef}
         type="file"
         accept=".mp3,.wav,.flac,.ogg,.m4a,audio/*"
-        onChange={(e) => handleFileImport(e.target.files?.[0] ?? null)}
+        onChange={(e) => {
+          const picked = e.target.files?.[0] ?? null;
+          e.target.value = "";
+          handleFileImport(picked);
+        }}
         className="hidden"
       />
 
@@ -923,11 +1082,7 @@ export default function UraiNadaPage() {
             <button
               type="button"
               onClick={() => setShowSettingsModal(true)}
-              title={
-                engineSource === "browser"
-                  ? "Pengaturan Mesin AI Browser (Aktif & Gratis)"
-                  : "Pengaturan Server Eksternal & Keamanan"
-              }
+              title="Privasi & Penyimpanan"
               className="relative flex h-8 w-8 items-center justify-center rounded-lg border transition"
               style={{
                 backgroundColor: "var(--bg-subtle)",
@@ -1019,7 +1174,12 @@ export default function UraiNadaPage() {
               </div>
 
               <div
-                onClick={() => !isBusy && fileInputRef.current?.click()}
+                onClick={() => {
+                  if (!isBusy) {
+                    autoSeparateAfterImportRef.current = false;
+                    fileInputRef.current?.click();
+                  }
+                }}
                 className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-5 py-7 text-center transition"
                 style={{
                   backgroundColor: "var(--bg-canvas)",
@@ -1081,7 +1241,7 @@ export default function UraiNadaPage() {
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() => setSeparationMode(opt.id)}
+                      onClick={() => handleSeparationModeChange(opt.id)}
                       className="flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition"
                       style={{
                         backgroundColor: selected ? "var(--accent-soft)" : "var(--bg-subtle)",
@@ -1432,7 +1592,10 @@ export default function UraiNadaPage() {
               {/* Refined Subtle Open-File Action (No competing orange button!) */}
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => {
+                  autoSeparateAfterImportRef.current = false;
+                  fileInputRef.current?.click();
+                }}
                 className="flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-bold transition hover:opacity-85 md:w-full"
                 style={{
                   backgroundColor: "var(--bg-panel)",
@@ -1677,7 +1840,8 @@ export default function UraiNadaPage() {
                   {/* Right: Zoom + Mode + ONE Primary CTA */}
                   <div className="flex flex-wrap items-center gap-2">
                     <div
-                      className="inline-flex items-center gap-0.5 rounded-lg border p-0.5 font-mono text-[10px]"
+                      title="Perbesar tampilan gelombang suara (Zoom)"
+                      className="inline-flex select-none items-center gap-0.5 rounded-lg border p-0.5 font-mono text-[10px]"
                       style={{
                         backgroundColor: "var(--bg-panel)",
                         borderColor: "var(--border-subtle)",
@@ -1689,10 +1853,11 @@ export default function UraiNadaPage() {
                           key={z}
                           type="button"
                           onClick={() => setZoom(z)}
-                          className="rounded px-1.5 py-0.5 font-bold"
+                          title={`Zoom gelombang ${z}x`}
+                          className="select-none rounded px-1.5 py-0.5 font-bold transition"
                           style={{
-                            backgroundColor: zoom === z ? "var(--bg-subtle)" : "transparent",
-                            color: zoom === z ? "var(--text-main)" : "var(--text-faint)",
+                            backgroundColor: zoom === z ? "var(--ink-bg)" : "transparent",
+                            color: zoom === z ? "var(--ink-fg)" : "var(--text-muted)",
                           }}
                         >
                           {z}x
@@ -1701,7 +1866,7 @@ export default function UraiNadaPage() {
                     </div>
 
                     <div
-                      className="inline-flex rounded-lg border p-0.5"
+                      className="inline-flex select-none rounded-lg border p-0.5"
                       style={{
                         backgroundColor: "var(--bg-subtle)",
                         borderColor: "var(--border-subtle)",
@@ -1719,8 +1884,8 @@ export default function UraiNadaPage() {
                         <button
                           key={m.id}
                           type="button"
-                          onClick={() => setSeparationMode(m.id)}
-                          className="rounded-md px-2 py-1 text-[11px] font-bold transition"
+                          onClick={() => handleSeparationModeChange(m.id)}
+                          className="select-none rounded-md px-2 py-1 text-[11px] font-bold transition"
                           style={{
                             backgroundColor: separationMode === m.id ? "var(--bg-panel)" : "transparent",
                             color: separationMode === m.id ? "var(--text-main)" : "var(--text-muted)",
@@ -1819,12 +1984,22 @@ export default function UraiNadaPage() {
                         Track ({tracks.length})
                       </div>
                       <div
-                        className="flex flex-1 justify-between px-3 py-1.5 font-mono text-[10px]"
-                        style={{ color: "var(--text-faint)" }}
+                        ref={registerRulerScroller}
+                        onScroll={(e) => handleTimelineScroll(e.currentTarget.scrollLeft, e.currentTarget)}
+                        className="min-w-0 flex-1 overflow-x-hidden px-2"
                       >
-                        {rulerTicks.map((t, i) => (
-                          <span key={i}>{t}</span>
-                        ))}
+                        <div
+                          className="flex justify-between py-1.5 font-mono text-[10px]"
+                          style={{
+                            width: `${zoom * 100}%`,
+                            minWidth: "100%",
+                            color: "var(--text-faint)",
+                          }}
+                        >
+                          {rulerTicks.map((t, i) => (
+                            <span key={i}>{t}</span>
+                          ))}
+                        </div>
                       </div>
                     </div>
 
@@ -1853,6 +2028,8 @@ export default function UraiNadaPage() {
                               trimStart={trimStart}
                               trimEnd={trimEnd}
                               showTrimRegion={loopEnabled || inspector === "cutter"}
+                              registerScroller={registerTimelineScroller}
+                              onTimelineScroll={handleTimelineScroll}
                               onSeek={handleSeek}
                               onToggleMute={() =>
                                 updateTracks((prev) =>
@@ -2099,6 +2276,9 @@ export default function UraiNadaPage() {
                     fx={fx}
                     theme={theme}
                     hasOriginalTrack={hasOriginalTrack}
+                    hasVocalsTrack={hasVocalsTrack}
+                    isStemKaraokeOn={isStemKaraokeOn}
+                    onToggleStemKaraoke={() => applyMixPreset(isStemKaraokeOn ? "full" : "karaoke")}
                     onChangeEq={setEq}
                     onChangeFx={setFx}
                   />
@@ -2465,7 +2645,7 @@ export default function UraiNadaPage() {
         </footer>
       )}
 
-      {/* DISCREET SERVER & SECURITY SETTINGS MODAL */}
+      {/* PRIVACY & LOCAL STORAGE MODAL */}
       {showSettingsModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
@@ -2473,7 +2653,7 @@ export default function UraiNadaPage() {
           onClick={() => setShowSettingsModal(false)}
         >
           <div
-            className="w-full max-w-lg space-y-5 rounded-3xl border p-6"
+            className="w-full max-w-lg space-y-4 rounded-3xl border p-6"
             style={{
               backgroundColor: "var(--bg-panel)",
               borderColor: "var(--border-subtle)",
@@ -2485,9 +2665,9 @@ export default function UraiNadaPage() {
               <div className="flex items-center gap-2.5">
                 <Cpu className="h-5 w-5" style={{ color: "var(--accent)" }} />
                 <div>
-                  <h2 className="text-base font-bold">Pengaturan Mesin AI & Privasi</h2>
+                  <h2 className="text-base font-bold">Privasi & Penyimpanan</h2>
                   <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-                    Pilih pemrosesan gratis langsung di browser atau server backend eksternal
+                    Pemrosesan audio lokal di perangkat dan cache model
                   </p>
                 </div>
               </div>
@@ -2501,169 +2681,50 @@ export default function UraiNadaPage() {
               </button>
             </div>
 
-            {/* Engine Source Toggle */}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setEngineSource("browser")}
-                className="rounded-2xl border p-3 text-left transition"
-                style={{
-                  backgroundColor: engineSource === "browser" ? "var(--accent-soft)" : "var(--bg-subtle)",
-                  borderColor: engineSource === "browser" ? "var(--accent)" : "var(--border-subtle)",
-                }}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold">AI Browser (Gratis)</span>
-                  <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-600 dark:text-emerald-400">
-                    AKTIF
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  100% di browser via WebGPU/WASM. Tanpa server, Rp 0 selamanya.
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setEngineSource("server")}
-                className="rounded-2xl border p-3 text-left transition"
-                style={{
-                  backgroundColor: engineSource === "server" ? "var(--accent-soft)" : "var(--bg-subtle)",
-                  borderColor: engineSource === "server" ? "var(--accent)" : "var(--border-subtle)",
-                }}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold">Server Eksternal</span>
-                  <span className="font-mono text-[9px] font-bold" style={{ color: "var(--text-faint)" }}>
-                    OPSIONAL
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
-                  Pakai backend FastAPI sendiri (MDX-Net & 6 Track).
-                </p>
-              </button>
+            {/* Local AI Model Status & Cache Control */}
+            <div
+              className="space-y-3 rounded-2xl border p-4 text-xs"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold">Status Model Pemisah Audio</span>
+                <span
+                  className="rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold"
+                  style={{
+                    backgroundColor: modelCached ? "rgba(16,185,129,0.15)" : "var(--bg-subtle)",
+                    color: modelCached ? "#10b981" : "var(--text-muted)",
+                  }}
+                >
+                  {modelCached ? "SIAP DI PERANGKAT" : "UNDUH SAAT PAKAI (~172 MB)"}
+                </span>
+              </div>
+              <p className="leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                Model AI hanya diunduh satu kali saat pemisahan pertama, lalu disimpan otomatis di penyimpanan browser agar pemakaian berikutnya lebih cepat dan hemat kuota.
+              </p>
+              {modelCached && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await clearBrowserModelCache();
+                    setModelCached(false);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition hover:opacity-85"
+                  style={{
+                    backgroundColor: "var(--bg-panel)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--accent)",
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Hapus Cache Model (~172 MB)
+                </button>
+              )}
             </div>
 
-            {engineSource === "browser" ? (
-              <div
-                className="space-y-3 rounded-2xl border p-4 text-xs"
-                style={{
-                  backgroundColor: "var(--bg-canvas)",
-                  borderColor: "var(--border-subtle)",
-                }}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-bold">Status Model AI (HTDemucs ONNX)</span>
-                  <span
-                    className="rounded-full px-2 py-0.5 font-mono text-[10px] font-bold"
-                    style={{
-                      backgroundColor: modelCached ? "rgba(16,185,129,0.15)" : "var(--bg-subtle)",
-                      color: modelCached ? "#10b981" : "var(--text-muted)",
-                    }}
-                  >
-                    {modelCached ? "TERSIMPAN DI CACHE" : "UNDUH SAAT PAKAI (~172 MB)"}
-                  </span>
-                </div>
-                <p style={{ color: "var(--text-muted)" }}>
-                  Model AI hanya diunduh sekali dari Hugging Face Hub, lalu disimpan otomatis di cache browser (IndexedDB). File lagu kamu tidak pernah dikirim ke server mana pun.
-                </p>
-                {modelCached && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await clearBrowserModelCache();
-                      setModelCached(false);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold"
-                    style={{
-                      backgroundColor: "var(--bg-panel)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--accent)",
-                    }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Hapus Cache Model (172 MB)
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div>
-                  <div className="mb-1 flex items-center justify-between">
-                    <label className="text-xs font-semibold">Alamat Server Backend</label>
-                    <span
-                      className="rounded-full px-2 py-0.5 font-mono text-[10px] font-bold"
-                      style={{
-                        backgroundColor:
-                          serverHealth === "online"
-                            ? "rgba(16,185,129,0.15)"
-                            : "var(--accent-soft)",
-                        color: serverHealth === "online" ? "#10b981" : "var(--accent)",
-                      }}
-                    >
-                      {serverHealth === "online"
-                        ? "TERHUBUNG"
-                        : serverHealth === "offline"
-                        ? "BELUM AKTIF"
-                        : "MENGECEK..."}
-                    </span>
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="url"
-                      value={apiBaseUrl}
-                      onChange={(e) => setApiBaseUrl(e.target.value)}
-                      placeholder="https://api.domain-kamu.com"
-                      className="flex-1 rounded-xl border px-3 py-2 font-mono text-xs outline-none"
-                      style={{
-                        backgroundColor: "var(--bg-canvas)",
-                        borderColor: "var(--border-subtle)",
-                        color: "var(--text-main)",
-                      }}
-                    />
-                    <button
-                      type="button"
-                      onClick={checkHealth}
-                      className="rounded-xl border px-4 py-2 text-xs font-bold"
-                      style={{
-                        backgroundColor: "var(--bg-subtle)",
-                        borderColor: "var(--border-subtle)",
-                      }}
-                    >
-                      Cek
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
-                    <KeyRound className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                    API Key (Opsional)
-                  </label>
-                  <input
-                    type="password"
-                    value={apiKey}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setApiKey(v);
-                      try {
-                        sessionStorage.setItem("urainada_api_key", v);
-                      } catch {
-                        // ignore
-                      }
-                    }}
-                    placeholder="Kosongkan jika server publik"
-                    className="w-full rounded-xl border px-3 py-2 font-mono text-xs outline-none"
-                    style={{
-                      backgroundColor: "var(--bg-canvas)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--text-main)",
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-
+            {/* Human-Friendly Privacy Guarantee */}
             <div
               className="rounded-2xl border p-4 text-xs"
               style={{
@@ -2674,14 +2735,136 @@ export default function UraiNadaPage() {
             >
               <div className="mb-2 flex items-center gap-2 font-bold" style={{ color: "var(--text-main)" }}>
                 <Lock className="h-3.5 w-3.5 text-emerald-500" />
-                Proteksi Privasi & Keamanan Aktif
+                Privasi Audio Terjaga
               </div>
-              <ul className="space-y-1">
-                <li>- Pemisahan AI berjalan 100% di browser (file lagu tidak keluar dari perangkat)</li>
-                <li>- Validasi Magic-Bytes & batas 50 MB anti-file berbahaya</li>
-                <li>- Header keamanan CSP, HSTS, COOP/COEP, X-Frame-Options DENY</li>
-                <li>- Siap deploy gratis penuh di Vercel (Rp 0 selamanya)</li>
+              <ul className="space-y-1.5">
+                <li>- Pemisahan vokal dan instrumen berjalan langsung di perangkat Anda</li>
+                <li>- File lagu tidak pernah dikirim atau disimpan ke server eksternal</li>
+                <li>- Mendukung format MP3, WAV, FLAC, OGG, dan M4A hingga 50 MB</li>
               </ul>
+            </div>
+
+            {/* Discreet Collapsible Developer Option */}
+            <div className="border-t pt-3" style={{ borderColor: "var(--border-subtle)" }}>
+              <button
+                type="button"
+                onClick={() => setShowAdvancedServer((prev) => !prev)}
+                className="flex w-full items-center justify-between text-left text-[11px] font-semibold transition hover:opacity-80"
+                style={{ color: "var(--text-faint)" }}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Server className="h-3.5 w-3.5" />
+                  <span>Opsi Pengembang (Server Pemrosesan Kustom)</span>
+                </span>
+                <span>{showAdvancedServer ? "Sembunyikan" : "Buka"}</span>
+              </button>
+
+              {showAdvancedServer && (
+                <div className="mt-3 space-y-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setEngineSource("browser")}
+                      className="rounded-xl border px-3 py-2 text-left text-xs font-bold transition"
+                      style={{
+                        backgroundColor: engineSource === "browser" ? "var(--accent-soft)" : "var(--bg-subtle)",
+                        borderColor: engineSource === "browser" ? "var(--accent)" : "var(--border-subtle)",
+                      }}
+                    >
+                      Lokal di Browser (Default)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEngineSource("server")}
+                      className="rounded-xl border px-3 py-2 text-left text-xs font-bold transition"
+                      style={{
+                        backgroundColor: engineSource === "server" ? "var(--accent-soft)" : "var(--bg-subtle)",
+                        borderColor: engineSource === "server" ? "var(--accent)" : "var(--border-subtle)",
+                      }}
+                    >
+                      Server Kustom (6 Track)
+                    </button>
+                  </div>
+
+                  {engineSource === "server" && (
+                    <div className="space-y-2.5">
+                      <div>
+                        <div className="mb-1 flex items-center justify-between">
+                          <label className="text-xs font-semibold">Alamat Server</label>
+                          <span
+                            className="rounded-full px-2 py-0.5 font-mono text-[10px] font-bold"
+                            style={{
+                              backgroundColor:
+                                serverHealth === "online"
+                                  ? "rgba(16,185,129,0.15)"
+                                  : "var(--accent-soft)",
+                              color: serverHealth === "online" ? "#10b981" : "var(--accent)",
+                            }}
+                          >
+                            {serverHealth === "online"
+                              ? "TERHUBUNG"
+                              : serverHealth === "offline"
+                              ? "BELUM AKTIF"
+                              : "MENGECEK..."}
+                          </span>
+                        </div>
+                        <div className="flex gap-2">
+                          <input
+                            type="url"
+                            value={apiBaseUrl}
+                            onChange={(e) => setApiBaseUrl(e.target.value)}
+                            placeholder="https://api.domain-kamu.com"
+                            className="flex-1 rounded-xl border px-3 py-2 font-mono text-xs outline-none"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-subtle)",
+                              color: "var(--text-main)",
+                            }}
+                          />
+                          <button
+                            type="button"
+                            onClick={checkHealth}
+                            className="rounded-xl border px-3.5 py-2 text-xs font-bold"
+                            style={{
+                              backgroundColor: "var(--bg-subtle)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            Cek
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
+                          <KeyRound className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                          API Key (Opsional)
+                        </label>
+                        <input
+                          type="password"
+                          value={apiKey}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setApiKey(v);
+                            try {
+                              sessionStorage.setItem("urainada_api_key", v);
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          placeholder="Kosongkan jika tanpa kunci"
+                          className="w-full rounded-xl border px-3 py-2 font-mono text-xs outline-none"
+                          style={{
+                            backgroundColor: "var(--bg-canvas)",
+                            borderColor: "var(--border-subtle)",
+                            color: "var(--text-main)",
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>

@@ -216,12 +216,19 @@ function buildAudioBuffer(
   return buf;
 }
 
+export interface BrowserSeparationResult {
+  tracks: StemTrack[];
+  tracks2: StemTrack[];
+  tracks4: StemTrack[];
+  provider: string;
+}
+
 export async function separateInBrowserWithDemucs(
   audioCtx: AudioContext,
   sourceBuffer: AudioBuffer,
   mode: "2stems" | "4stems",
   onProgress: (p: BrowserAiProgress) => void
-): Promise<{ tracks: StemTrack[]; provider: string }> {
+): Promise<BrowserSeparationResult> {
   let baseSepPct = 15;
 
   // 1. Load & initialize ONNX Runtime + DemucsProcessor once
@@ -349,7 +356,7 @@ export async function separateInBrowserWithDemucs(
       color: preset.color,
       downloadName: preset.downloadName,
       buffer,
-      peaks: extractPeaks(buffer, 320),
+      peaks: extractPeaks(buffer, 640),
       volume: 0.95,
       pan: 0,
       muted: false,
@@ -357,33 +364,38 @@ export async function separateInBrowserWithDemucs(
     };
   };
 
-  let tracks: StemTrack[];
-  if (mode === "2stems") {
-    const len = separated.vocals.left.length;
-    const instL = new Float32Array(len);
-    const instR = new Float32Array(len);
-    for (let i = 0; i < len; i++) {
-      instL[i] = Math.max(
-        -1,
-        Math.min(1, separated.drums.left[i] + separated.bass.left[i] + separated.other.left[i])
-      );
-      instR[i] = Math.max(
-        -1,
-        Math.min(1, separated.drums.right[i] + separated.bass.right[i] + separated.other.right[i])
-      );
-    }
-    tracks = [
-      makeTrack("vocals", separated.vocals.left, separated.vocals.right),
-      makeTrack("instrumental", instL, instR),
-    ];
-  } else {
-    tracks = [
-      makeTrack("vocals", separated.vocals.left, separated.vocals.right),
-      makeTrack("drums", separated.drums.left, separated.drums.right),
-      makeTrack("bass", separated.bass.left, separated.bass.right),
-      makeTrack("other", separated.other.left, separated.other.right),
-    ];
+  // Build both 4-stem and 2-stem views from the single AI inference pass
+  const vocalsTrack = makeTrack("vocals", separated.vocals.left, separated.vocals.right);
+  const drumsTrack = makeTrack("drums", separated.drums.left, separated.drums.right);
+  const bassTrack = makeTrack("bass", separated.bass.left, separated.bass.right);
+  const otherTrack = makeTrack("other", separated.other.left, separated.other.right);
+
+  const len = separated.vocals.left.length;
+  const instL = new Float32Array(len);
+  const instR = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    instL[i] = Math.max(
+      -1,
+      Math.min(1, separated.drums.left[i] + separated.bass.left[i] + separated.other.left[i])
+    );
+    instR[i] = Math.max(
+      -1,
+      Math.min(1, separated.drums.right[i] + separated.bass.right[i] + separated.other.right[i])
+    );
   }
+  const instrumentalTrack = makeTrack("instrumental", instL, instR);
+
+  const tracks2: StemTrack[] = [
+    { ...vocalsTrack },
+    instrumentalTrack,
+  ];
+  const tracks4: StemTrack[] = [
+    { ...vocalsTrack },
+    drumsTrack,
+    bassTrack,
+    otherTrack,
+  ];
+  const tracks = mode === "2stems" ? tracks2 : tracks4;
 
   onProgress({
     phase: "done",
@@ -391,5 +403,5 @@ export async function separateInBrowserWithDemucs(
     message: "Pemisahan AI selesai.",
   });
 
-  return { tracks, provider: cachedProviderLabel };
+  return { tracks, tracks2, tracks4, provider: cachedProviderLabel };
 }

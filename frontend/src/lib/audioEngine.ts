@@ -716,7 +716,7 @@ export async function generateStudioDemoStems(): Promise<StemTrack[]> {
       color: preset.color,
       downloadName: preset.downloadName,
       buffer,
-      peaks: extractPeaks(buffer, 320),
+      peaks: extractPeaks(buffer, 640),
       volume: 0.92,
       pan: 0,
       muted: false,
