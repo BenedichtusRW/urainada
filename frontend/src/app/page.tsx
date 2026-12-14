@@ -193,8 +193,8 @@ export default function UraiNadaPage() {
   const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const separatedCacheRef = useRef<{
     fileKey: string;
-    tracks2: StemTrack[];
-    tracks4: StemTrack[];
+    tracks2: StemTrack[] | null;
+    tracks4: StemTrack[] | null;
   } | null>(null);
   const autoSeparateAfterImportRef = useRef(false);
   const separationModeRef = useRef<SeparationMode>("2stems");
@@ -598,25 +598,26 @@ export default function UraiNadaPage() {
       projectSource === "TERPISAH" &&
       (nextMode === "2stems" || nextMode === "4stems")
     ) {
-      const eng = engineRef.current;
-      const nextTracks = (nextMode === "2stems" ? cached.tracks2 : cached.tracks4).map((t) => ({
-        ...t,
-      }));
-      const wasPlaying = eng?.getIsPlaying() ?? false;
-      const pos = eng?.getCurrentTime() ?? currentTime;
-      eng?.setTracks(nextTracks);
-      setTracks(nextTracks);
-      if (eng) {
-        eng.seek(pos);
-        if (wasPlaying) {
-          void eng.play(pos);
+      const targetList = nextMode === "2stems" ? cached.tracks2 : cached.tracks4;
+      if (targetList) {
+        const eng = engineRef.current;
+        const nextTracks = targetList.map((t) => ({ ...t }));
+        const wasPlaying = eng?.getIsPlaying() ?? false;
+        const pos = eng?.getCurrentTime() ?? currentTime;
+        eng?.setTracks(nextTracks);
+        setTracks(nextTracks);
+        if (eng) {
+          eng.seek(pos);
+          if (wasPlaying) {
+            void eng.play(pos);
+          }
         }
+        setStatusMessage(
+          nextMode === "2stems"
+            ? "Beralih instan ke 2 Track (Vokal & Instrumen)."
+            : "Beralih instan ke 4 Track (Vokal, Drum, Bass, Instrumen)."
+        );
       }
-      setStatusMessage(
-        nextMode === "2stems"
-          ? "Beralih instan ke 2 Track (Vokal & Instrumen)."
-          : "Beralih instan ke 4 Track (Vokal, Drum, Bass, Instrumen)."
-      );
     }
   };
 
@@ -779,14 +780,17 @@ export default function UraiNadaPage() {
         targetMode === "2stems" ? "2stems" : "4stems";
       const fileKey = getFileCacheKey(targetFile);
 
-      // Instant switch if this exact file was already separated in this session
-      if (separatedCacheRef.current?.fileKey === fileKey) {
+      // Instant switch if this exact file & mode was already separated in this session
+      const existingCache =
+        separatedCacheRef.current?.fileKey === fileKey ? separatedCacheRef.current : null;
+      const cachedList = existingCache
+        ? modeForBrowser === "2stems"
+          ? existingCache.tracks2
+          : existingCache.tracks4
+        : null;
+      if (cachedList) {
         const eng = engineRef.current;
-        const cachedTracks = (
-          modeForBrowser === "2stems"
-            ? separatedCacheRef.current.tracks2
-            : separatedCacheRef.current.tracks4
-        ).map((t) => ({ ...t }));
+        const cachedTracks = cachedList.map((t) => ({ ...t }));
         const maxDur = cachedTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
         eng?.setTracks(cachedTracks);
         setTracks(cachedTracks);
@@ -842,15 +846,23 @@ export default function UraiNadaPage() {
         stopTimers();
         setModelCached(true);
 
+        if (result.lowMemory) {
+          // Release raw decoded source buffer (~85 MB) to keep mobile RAM low
+          sourceBufferRef.current = null;
+        }
+
+        const prevSame =
+          separatedCacheRef.current?.fileKey === fileKey ? separatedCacheRef.current : null;
         separatedCacheRef.current = {
           fileKey,
-          tracks2: result.tracks2,
-          tracks4: result.tracks4,
+          tracks2: result.tracks2 ?? prevSame?.tracks2 ?? null,
+          tracks4: result.tracks4 ?? prevSame?.tracks4 ?? null,
         };
 
-        const activeTracks = (
-          separationModeRef.current === "2stems" ? result.tracks2 : result.tracks4
-        ).map((t) => ({ ...t }));
+        const chosenList =
+          (separationModeRef.current === "2stems" ? result.tracks2 : result.tracks4) ??
+          result.tracks;
+        const activeTracks = chosenList.map((t) => ({ ...t }));
 
         const maxDur = activeTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
         eng.setTracks(activeTracks);
@@ -865,24 +877,36 @@ export default function UraiNadaPage() {
         setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
         setJobStatus("done");
         setProgressPercent(100);
-        setStatusMessage(`Selesai dipisahkan di browser (${result.provider}).`);
+        setStatusMessage(
+          result.lowMemory
+            ? `Selesai (Mode Hemat RAM · ${result.provider}).`
+            : `Selesai dipisahkan di browser (${result.provider}).`
+        );
         void recordPublicStat("separate");
 
         const refBuf =
-          result.tracks4.find((t) => t.key === "drums")?.buffer ?? result.tracks4[0].buffer;
+          activeTracks.find((t) => t.key === "drums" || t.key === "instrumental")?.buffer ??
+          activeTracks[0].buffer;
         const detectedMeta = analyzeAudioMetrics(refBuf);
         setMetrics(detectedMeta);
         setCustomBpm(detectedMeta.bpm);
 
-        void saveLocalHistorySession({
-          fileName: targetFile.name,
-          fileKey,
-          preferredMode: separationModeRef.current === "2stems" ? "2stems" : "4stems",
-          duration: maxDur,
-          bpm: detectedMeta.bpm,
-          musicalKey: detectedMeta.musicalKey,
-          tracks4: result.tracks4,
-        }).then((updatedList) => setLocalHistory(updatedList));
+        // Save permanent IndexedDB history after GC settles (skip heavy 4-WAV write on long mobile songs)
+        if (result.tracks4 && (!result.lowMemory || maxDur <= 90)) {
+          const tracksToSave = result.tracks4;
+          const prefMode = separationModeRef.current === "2stems" ? "2stems" : "4stems";
+          setTimeout(() => {
+            void saveLocalHistorySession({
+              fileName: targetFile.name,
+              fileKey,
+              preferredMode: prefMode,
+              duration: maxDur,
+              bpm: detectedMeta.bpm,
+              musicalKey: detectedMeta.musicalKey,
+              tracks4: tracksToSave,
+            }).then((updatedList) => setLocalHistory(updatedList));
+          }, 700);
+        }
       } catch (err) {
         stopTimers();
         setJobStatus("error");

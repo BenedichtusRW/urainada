@@ -18,9 +18,32 @@ export interface BrowserAiProgress {
   message: string;
 }
 
-// Keep loaded processor in memory across splits in the same tab session
+// Keep loaded processor in memory across splits in the same tab session (desktop)
 let cachedProcessor: import("demucs-web").DemucsProcessor | null = null;
 let cachedProviderLabel: string = "WASM";
+
+export function isLowMemoryDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const uaMobile = /Android|iPhone|iPad|iPod|Mobile|Opera Mini|IEMobile/i.test(navigator.userAgent);
+  const devMem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  return uaMobile || (typeof devMem === "number" && devMem <= 4);
+}
+
+async function releaseCachedProcessor(): Promise<void> {
+  if (!cachedProcessor) return;
+  const proc = cachedProcessor as unknown as {
+    session?: { release?: () => Promise<void> } | null;
+  };
+  cachedProcessor = null;
+  try {
+    if (proc.session && typeof proc.session.release === "function") {
+      await proc.session.release();
+    }
+    proc.session = null;
+  } catch {
+    // ignore release errors
+  }
+}
 
 function openModelDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -83,7 +106,7 @@ export async function isBrowserModelCached(): Promise<boolean> {
 }
 
 export async function clearBrowserModelCache(): Promise<void> {
-  cachedProcessor = null;
+  await releaseCachedProcessor();
   if (typeof indexedDB === "undefined") return;
   try {
     const db = await openModelDb();
@@ -218,9 +241,10 @@ function buildAudioBuffer(
 
 export interface BrowserSeparationResult {
   tracks: StemTrack[];
-  tracks2: StemTrack[];
-  tracks4: StemTrack[];
+  tracks2: StemTrack[] | null;
+  tracks4: StemTrack[] | null;
   provider: string;
+  lowMemory: boolean;
 }
 
 export async function separateInBrowserWithDemucs(
@@ -229,9 +253,10 @@ export async function separateInBrowserWithDemucs(
   mode: "2stems" | "4stems",
   onProgress: (p: BrowserAiProgress) => void
 ): Promise<BrowserSeparationResult> {
+  const lowMem = isLowMemoryDevice();
   let baseSepPct = 15;
 
-  // 1. Load & initialize ONNX Runtime + DemucsProcessor once
+  // 1. Load & initialize ONNX Runtime + DemucsProcessor
   if (!cachedProcessor) {
     onProgress({
       phase: "cache",
@@ -239,7 +264,7 @@ export async function separateInBrowserWithDemucs(
       message: "Memeriksa cache model AI di browser...",
     });
 
-    let modelBuffer = await getCachedModelBuffer();
+    let modelBuffer: ArrayBuffer | null = await getCachedModelBuffer();
     if (!modelBuffer) {
       modelBuffer = await downloadModelWithProgress(onProgress);
       baseSepPct = 70;
@@ -258,7 +283,7 @@ export async function separateInBrowserWithDemucs(
         ? "Langkah 2/3 · Memuat runtime WebGPU & menyusun graf AI (sekitar 5-15 detik)..."
         : isSecure
         ? "Langkah 2/3 · Memuat runtime WASM & menyusun graf AI..."
-        : "Langkah 2/3 · Mode HTTP tidak aman (WASM lambat) — buka http://localhost:3000 atau HTTPS untuk WebGPU cepat...",
+        : "Langkah 2/3 · Mode HTTP tidak aman (WASM lambat) — buka HTTPS untuk WebGPU cepat...",
     });
 
     // Yield 1 frame so UI paints the status before heavy initialization
@@ -270,8 +295,9 @@ export async function separateInBrowserWithDemucs(
     ]);
 
     ort.env.wasm.wasmPaths = ORT_WASM_CDN;
+    const maxThreads = lowMem ? 2 : 4;
     ort.env.wasm.numThreads = isIsolated
-      ? Math.min(4, Math.max(1, navigator.hardwareConcurrency || 2))
+      ? Math.min(maxThreads, Math.max(1, navigator.hardwareConcurrency || 2))
       : 1;
     ort.env.wasm.simd = true;
 
@@ -315,6 +341,9 @@ export async function separateInBrowserWithDemucs(
       } else {
         throw new Error("Gagal menginisialisasi mesin AI ONNX di browser.");
       }
+    } finally {
+      // Release 172 MB raw ArrayBuffer immediately before running heavy inference
+      modelBuffer = null;
     }
 
     if (!cachedProcessor) {
@@ -341,10 +370,24 @@ export async function separateInBrowserWithDemucs(
     message: `Langkah 3/3 · Menyiapkan audio & mulai memisahkan (${cachedProviderLabel})...`,
   });
   await new Promise((r) => setTimeout(r, 20));
-  const { left, right } = await resampleToStereo44100(sourceBuffer);
+  let resampled: { left: Float32Array; right: Float32Array } | null =
+    await resampleToStereo44100(sourceBuffer);
 
   // 3. Run HTDemucs AI inference in browser
-  const separated = await cachedProcessor.separate(left, right);
+  const separated = await cachedProcessor.separate(resampled.left, resampled.right);
+  // Release resampled input buffer (~85 MB on 4-min song) immediately
+  resampled = null;
+
+  // On mobile / low-memory devices, release the ~450 MB ONNX session BEFORE allocating AudioBuffers
+  if (lowMem) {
+    onProgress({
+      phase: "separate",
+      percent: 99,
+      message: "Merapikan memori & menyusun track audio...",
+    });
+    await releaseCachedProcessor();
+    await new Promise((r) => setTimeout(r, 60));
+  }
 
   const makeTrack = (key: StemKey, l: Float32Array, r: Float32Array): StemTrack => {
     const preset = STEM_PRESETS[key];
@@ -356,7 +399,7 @@ export async function separateInBrowserWithDemucs(
       color: preset.color,
       downloadName: preset.downloadName,
       buffer,
-      peaks: extractPeaks(buffer, 640),
+      peaks: extractPeaks(buffer, lowMem ? 320 : 640),
       volume: 0.95,
       pan: 0,
       muted: false,
@@ -364,7 +407,60 @@ export async function separateInBrowserWithDemucs(
     };
   };
 
-  // Build both 4-stem and 2-stem views from the single AI inference pass
+  if (lowMem) {
+    // Low-memory mobile path: allocate ONLY the requested stems (avoids 5-buffer OOM crash)
+    if (mode === "2stems") {
+      // Sum instrumental IN-PLACE inside drums arrays (0 bytes extra allocation!)
+      const len = separated.vocals.left.length;
+      const instL = separated.drums.left;
+      const instR = separated.drums.right;
+      const bassL = separated.bass.left;
+      const bassR = separated.bass.right;
+      const otherL = separated.other.left;
+      const otherR = separated.other.right;
+      for (let i = 0; i < len; i++) {
+        instL[i] = Math.max(-1, Math.min(1, instL[i] + bassL[i] + otherL[i]));
+        instR[i] = Math.max(-1, Math.min(1, instR[i] + bassR[i] + otherR[i]));
+      }
+      const vocalsTrack = makeTrack("vocals", separated.vocals.left, separated.vocals.right);
+      const instrumentalTrack = makeTrack("instrumental", instL, instR);
+      const tracks2: StemTrack[] = [vocalsTrack, instrumentalTrack];
+
+      onProgress({
+        phase: "done",
+        percent: 100,
+        message: "Pemisahan AI selesai.",
+      });
+      return {
+        tracks: tracks2,
+        tracks2,
+        tracks4: null,
+        provider: cachedProviderLabel,
+        lowMemory: true,
+      };
+    }
+
+    const tracks4: StemTrack[] = [
+      makeTrack("vocals", separated.vocals.left, separated.vocals.right),
+      makeTrack("drums", separated.drums.left, separated.drums.right),
+      makeTrack("bass", separated.bass.left, separated.bass.right),
+      makeTrack("other", separated.other.left, separated.other.right),
+    ];
+    onProgress({
+      phase: "done",
+      percent: 100,
+      message: "Pemisahan AI selesai.",
+    });
+    return {
+      tracks: tracks4,
+      tracks2: null,
+      tracks4,
+      provider: cachedProviderLabel,
+      lowMemory: true,
+    };
+  }
+
+  // Desktop path: build both 4-stem and 2-stem views for instant 0ms switching
   const vocalsTrack = makeTrack("vocals", separated.vocals.left, separated.vocals.right);
   const drumsTrack = makeTrack("drums", separated.drums.left, separated.drums.right);
   const bassTrack = makeTrack("bass", separated.bass.left, separated.bass.right);
@@ -385,16 +481,8 @@ export async function separateInBrowserWithDemucs(
   }
   const instrumentalTrack = makeTrack("instrumental", instL, instR);
 
-  const tracks2: StemTrack[] = [
-    { ...vocalsTrack },
-    instrumentalTrack,
-  ];
-  const tracks4: StemTrack[] = [
-    { ...vocalsTrack },
-    drumsTrack,
-    bassTrack,
-    otherTrack,
-  ];
+  const tracks2: StemTrack[] = [{ ...vocalsTrack }, instrumentalTrack];
+  const tracks4: StemTrack[] = [{ ...vocalsTrack }, drumsTrack, bassTrack, otherTrack];
   const tracks = mode === "2stems" ? tracks2 : tracks4;
 
   onProgress({
@@ -403,5 +491,5 @@ export async function separateInBrowserWithDemucs(
     message: "Pemisahan AI selesai.",
   });
 
-  return { tracks, tracks2, tracks4, provider: cachedProviderLabel };
+  return { tracks, tracks2, tracks4, provider: cachedProviderLabel, lowMemory: false };
 }
