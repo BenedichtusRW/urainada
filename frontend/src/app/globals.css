@@ -1,0 +1,97 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-sans), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-app: #f5f4ef;
+  --bg-panel: #ffffff;
+  --bg-subtle: #eceae3;
+  --bg-canvas: #faf9f6;
+  --border-subtle: #e2dfd7;
+  --border-strong: #c9c4b8;
+  --text-main: #181816;
+  --text-muted: #57554e;
+  --text-faint: #848178;
+  --accent: #df4a26;
+  --accent-hover: #c53e1d;
+  --accent-soft: rgba(223, 74, 38, 0.11);
+  --ink-bg: #181816;
+  --ink-fg: #f8f7f4;
+  --shadow-card: 0 1px 2px rgba(24, 24, 22, 0.05), 0 8px 24px rgba(24, 24, 22, 0.04);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-app: #111113;
+  --bg-panel: #191a1d;
+  --bg-subtle: #23252a;
+  --bg-canvas: #131417;
+  --border-subtle: #2a2c32;
+  --border-strong: #3d4049;
+  --text-main: #f4f3ef;
+  --text-muted: #a6a49d;
+  --text-faint: #73716b;
+  --accent: #f05a35;
+  --accent-hover: #ff6e4a;
+  --accent-soft: rgba(240, 90, 53, 0.15);
+  --ink-bg: #f4f3ef;
+  --ink-fg: #111113;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25), 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+
+body {
+  background-color: var(--bg-app);
+  color: var(--text-main);
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+/* Tactile Braun-style range slider */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: var(--border-subtle);
+  border-radius: 9999px;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--bg-panel);
+  border: 2.5px solid var(--text-main);
+  cursor: pointer;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+  transition: transform 120ms ease;
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: var(--bg-panel);
+  border: 2.5px solid var(--text-main);
+  cursor: pointer;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--bg-app);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}

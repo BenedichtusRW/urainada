@@ -1,0 +1,2696 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  AudioWaveform,
+  CheckCircle2,
+  Clock,
+  Cpu,
+  Download,
+  FolderOpen,
+  Gauge,
+  History,
+  KeyRound,
+  Layers,
+  Loader2,
+  Lock,
+  MicOff,
+  Moon,
+  Music,
+  Pause,
+  Play,
+  Plus,
+  Repeat,
+  RotateCcw,
+  Scissors,
+  Server,
+  Settings,
+  Sliders,
+  Sun,
+  Trash2,
+  Upload,
+  Volume2,
+  VolumeX,
+  X,
+  ZoomIn,
+} from "lucide-react";
+import {
+  analyzeAudioMetrics,
+  audioBufferToWavBlob,
+  extractPeaks,
+  generateStudioDemoStems,
+  renderMixdownToWav,
+  STEM_PRESETS,
+  StudioAudioEngine,
+  validateAudioFileClient,
+  type AudioMetrics,
+  type EqSettings,
+  type StemKey,
+  type StemTrack,
+  type StudioFxSettings,
+} from "@/lib/audioEngine";
+import {
+  clearBrowserModelCache,
+  isBrowserModelCached,
+  separateInBrowserWithDemucs,
+} from "@/lib/browserAi";
+import SpectrumVisualizer from "@/components/SpectrumVisualizer";
+import TrackWaveformCanvas from "@/components/TrackWaveformCanvas";
+import EqPanel from "@/components/EqPanel";
+
+type ViewMode = "simple" | "pro";
+type ThemeMode = "light" | "dark";
+type WorkspaceView = "mixer" | "library";
+type InspectorPanel = "eq" | "speed" | "cutter" | null;
+type SeparationMode = "2stems" | "4stems" | "6stems";
+type EngineSource = "browser" | "server";
+type JobStatus = "idle" | "uploading" | "queued" | "processing" | "done" | "error";
+type ServerHealth = "checking" | "online" | "offline";
+
+interface HealthPayload {
+  status: string;
+  service?: string;
+  engines?: Record<string, string>;
+  max_upload_mb?: number;
+  max_duration_sec?: number;
+  active_jobs?: number;
+  auth_required?: boolean;
+}
+
+interface StatusResponse {
+  status: "queued" | "processing" | "done" | "error";
+  engine?: string;
+  instrumental_url?: string;
+  vocals_url?: string;
+  stems?: Record<string, string>;
+  detail?: string;
+}
+
+interface HistoryItem {
+  id: string;
+  fileName: string;
+  mode: SeparationMode;
+  createdAt: string;
+  stems: Record<string, string>;
+}
+
+const DEFAULT_API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:7860";
+const HISTORY_KEY = "urainada_history_v1";
+const THEME_KEY = "urainada_theme_v1";
+const VIEW_KEY = "urainada_view_v1";
+const ENGINE_KEY = "urainada_engine_v1";
+
+function formatClock(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const mins = Math.floor(sec / 60);
+  const secs = Math.floor(sec % 60);
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+function formatTimecode(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "00:00.0";
+  const mins = Math.floor(sec / 60);
+  const secs = Math.floor(sec % 60);
+  const tenths = Math.floor((sec % 1) * 10);
+  return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}.${tenths}`;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export default function UraiNadaPage() {
+  const engineRef = useRef<StudioAudioEngine | null>(null);
+  const sourceBufferRef = useRef<AudioBuffer | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Universal UX Preferences
+  const [theme, setTheme] = useState<ThemeMode>("light");
+  const [viewMode, setViewMode] = useState<ViewMode>("pro");
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("mixer");
+  const [inspector, setInspector] = useState<InspectorPanel>(null);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+
+  // Engine & Server Config (Default: 100% Free Browser AI — Zero Server Needed!)
+  const [engineSource, setEngineSource] = useState<EngineSource>("browser");
+  const [modelCached, setModelCached] = useState(false);
+  const [apiBaseUrl, setApiBaseUrl] = useState(DEFAULT_API_BASE);
+  const [apiKey, setApiKey] = useState("");
+  const [serverHealth, setServerHealth] = useState<ServerHealth>("checking");
+  const [serverInfo, setServerInfo] = useState<HealthPayload | null>(null);
+
+  // Audio Project State
+  const [projectTitle, setProjectTitle] = useState("Memuat lagu contoh...");
+  const [projectSource, setProjectSource] = useState<"CONTOH" | "LOKAL" | "TERPISAH">("CONTOH");
+  const [tracks, setTracks] = useState<StemTrack[]>([]);
+  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const [isDraggingGlobal, setIsDraggingGlobal] = useState(false);
+  const [isLoadingAudio, setIsLoadingAudio] = useState(true);
+
+  // Telemetry & Metronome
+  const [metrics, setMetrics] = useState<AudioMetrics>({
+    bpm: 118,
+    musicalKey: "A Minor",
+    peakDb: -1.2,
+    rmsDb: -11.4,
+    sampleRate: 44100,
+  });
+  const [metronomeOn, setMetronomeOn] = useState(false);
+  const [customBpm, setCustomBpm] = useState(118);
+
+  // Separation Job State
+  const [separationMode, setSeparationMode] = useState<SeparationMode>("2stems");
+  const [jobStatus, setJobStatus] = useState<JobStatus>("idle");
+  const [progressPercent, setProgressPercent] = useState(0);
+  const [statusMessage, setStatusMessage] = useState("");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  // Playback & DSP State
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [stemLevels, setStemLevels] = useState<Partial<Record<StemKey, number>>>({});
+  const [zoom, setZoom] = useState<1 | 2 | 4>(1);
+
+  const [eq, setEq] = useState<EqSettings>({ bass: 0, mid: 0, treble: 0 });
+  const [fx, setFx] = useState<StudioFxSettings>({
+    reverbWet: 0,
+    limiterEnabled: true,
+    karaokeCenterCut: false,
+  });
+  const [speed, setSpeed] = useState(1.0);
+  const [pitch, setPitch] = useState(0);
+  const [loopEnabled, setLoopEnabled] = useState(false);
+  const [trimStart, setTrimStart] = useState(0);
+  const [trimEnd, setTrimEnd] = useState(0);
+  const [isExporting, setIsExporting] = useState(false);
+
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+
+  const normalizedBaseUrl = useMemo(() => apiBaseUrl.trim().replace(/\/+$/, ""), [apiBaseUrl]);
+
+  const buildAuthHeaders = useCallback((): HeadersInit => {
+    const headers: Record<string, string> = {};
+    if (apiKey.trim()) headers["X-API-Key"] = apiKey.trim();
+    return headers;
+  }, [apiKey]);
+
+  const stopTimers = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (elapsedTimerRef.current) {
+      clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      localStorage.setItem(THEME_KEY, theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(VIEW_KEY, viewMode);
+    } catch {
+      // ignore
+    }
+  }, [viewMode]);
+
+  const loadDemoSession = useCallback(async () => {
+    setIsLoadingAudio(true);
+    setErrorMessage(null);
+    try {
+      const demoStems = await generateStudioDemoStems();
+      const maxDur = demoStems.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
+      engineRef.current?.setTracks(demoStems);
+      setTracks(demoStems);
+      setDuration(maxDur);
+      setCurrentTime(0);
+      setTrimStart(0);
+      setTrimEnd(maxDur);
+      setIsPlaying(false);
+      setUploadedFile(null);
+      sourceBufferRef.current = null;
+      setProjectTitle("Lagu Contoh Studio");
+      setProjectSource("CONTOH");
+      setWorkspaceView("mixer");
+      setMetrics({
+        bpm: 118,
+        musicalKey: "A Minor",
+        peakDb: -1.2,
+        rmsDb: -11.4,
+        sampleRate: 44100,
+      });
+      setCustomBpm(118);
+      setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
+    } catch {
+      setErrorMessage("Gagal memuat lagu contoh di browser.");
+    } finally {
+      setIsLoadingAudio(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      const savedTheme = localStorage.getItem(THEME_KEY) as ThemeMode | null;
+      if (savedTheme === "light" || savedTheme === "dark") setTheme(savedTheme);
+      const savedView = localStorage.getItem(VIEW_KEY) as ViewMode | null;
+      if (savedView === "simple" || savedView === "pro") setViewMode(savedView);
+      const savedEngine = localStorage.getItem(ENGINE_KEY) as EngineSource | null;
+      if (savedEngine === "browser" || savedEngine === "server") setEngineSource(savedEngine);
+      const rawHistory = localStorage.getItem(HISTORY_KEY);
+      if (rawHistory) setHistory(JSON.parse(rawHistory));
+      const savedKey = sessionStorage.getItem("urainada_api_key");
+      if (savedKey) setApiKey(savedKey);
+    } catch {
+      // ignore
+    }
+
+    isBrowserModelCached().then(setModelCached);
+    engineRef.current = new StudioAudioEngine();
+    loadDemoSession();
+
+    return () => {
+      stopTimers();
+      engineRef.current?.destroy();
+    };
+  }, [loadDemoSession, stopTimers]);
+
+  const checkHealth = useCallback(async () => {
+    setServerHealth("checking");
+    try {
+      const controller = new AbortController();
+      const t = setTimeout(() => controller.abort(), 4500);
+      const res = await fetch(`${normalizedBaseUrl}/`, { signal: controller.signal });
+      clearTimeout(t);
+      if (res.ok) {
+        const info: HealthPayload = await res.json().catch(() => ({ status: "ok" }));
+        setServerInfo(info);
+        setServerHealth("online");
+      } else {
+        setServerInfo(null);
+        setServerHealth("offline");
+      }
+    } catch {
+      setServerInfo(null);
+      setServerHealth("offline");
+    }
+  }, [normalizedBaseUrl]);
+
+  useEffect(() => {
+    if (engineSource === "server") {
+      checkHealth();
+    }
+  }, [checkHealth, engineSource]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ENGINE_KEY, engineSource);
+    } catch {
+      // ignore
+    }
+    if (engineSource === "browser" && separationMode === "6stems") {
+      setSeparationMode("4stems");
+    }
+  }, [engineSource, separationMode]);
+
+  useEffect(() => {
+    let rafId = 0;
+    let lastTs = 0;
+    const tick = (ts: number) => {
+      const eng = engineRef.current;
+      if (eng && ts - lastTs >= 33) {
+        lastTs = ts;
+        const playing = eng.getIsPlaying();
+        setIsPlaying(playing);
+        setCurrentTime(eng.getCurrentTime());
+        setStemLevels(playing ? eng.getStemLevels() : {});
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, []);
+
+  useEffect(() => {
+    engineRef.current?.setEq(eq);
+  }, [eq]);
+
+  useEffect(() => {
+    engineRef.current?.setFx(fx);
+  }, [fx]);
+
+  useEffect(() => {
+    engineRef.current?.setSpeedAndPitch(speed, pitch);
+  }, [speed, pitch]);
+
+  useEffect(() => {
+    engineRef.current?.setLoop(loopEnabled, trimStart, trimEnd);
+  }, [loopEnabled, trimStart, trimEnd]);
+
+  useEffect(() => {
+    engineRef.current?.setMetronome(metronomeOn, customBpm);
+  }, [metronomeOn, customBpm]);
+
+  const togglePlay = useCallback(async () => {
+    const eng = engineRef.current;
+    if (!eng || tracks.length === 0) return;
+    if (eng.getIsPlaying()) {
+      eng.pause();
+      setIsPlaying(false);
+    } else {
+      const startPos =
+        loopEnabled && (currentTime < trimStart || currentTime >= trimEnd) ? trimStart : undefined;
+      await eng.play(startPos);
+      setIsPlaying(true);
+    }
+  }, [tracks.length, loopEnabled, currentTime, trimStart, trimEnd]);
+
+  const handleSeek = useCallback((time: number) => {
+    engineRef.current?.seek(time);
+    setCurrentTime(time);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || showSettingsModal) return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key.toLowerCase() === "r") {
+        handleSeek(loopEnabled ? trimStart : 0);
+      } else if (e.key.toLowerCase() === "l") {
+        setLoopEnabled((prev) => !prev);
+      } else if (e.key.toLowerCase() === "c") {
+        setMetronomeOn((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [togglePlay, handleSeek, loopEnabled, trimStart, showSettingsModal]);
+
+  const updateTracks = useCallback((updater: (prev: StemTrack[]) => StemTrack[]) => {
+    setTracks((prev) => {
+      const next = updater(prev);
+      engineRef.current?.updateTrackMixer(next);
+      return next;
+    });
+  }, []);
+
+  const applyMixPreset = (preset: "full" | "karaoke" | "acapella" | "rhythm") => {
+    updateTracks((prev) =>
+      prev.map((t) => {
+        if (preset === "full") return { ...t, muted: false, solo: false };
+        if (preset === "karaoke") return { ...t, muted: t.key === "vocals", solo: false };
+        if (preset === "acapella") return { ...t, muted: false, solo: t.key === "vocals" };
+        return { ...t, muted: !(t.key === "drums" || t.key === "bass"), solo: false };
+      })
+    );
+  };
+
+  const handleFileImport = async (file: File | null) => {
+    if (!file) return;
+    const maxMb = serverInfo?.max_upload_mb ?? 50;
+    const validation = await validateAudioFileClient(file, maxMb);
+    if (!validation.ok) {
+      setErrorMessage(validation.error ?? "File audio tidak valid.");
+      return;
+    }
+
+    setErrorMessage(null);
+    setIsLoadingAudio(true);
+    setUploadedFile(file);
+
+    try {
+      const eng = engineRef.current;
+      if (!eng) throw new Error("Pemutar audio belum siap.");
+      const arrayBuf = await file.arrayBuffer();
+      const audioBuf = await eng.decodeArrayBuffer(arrayBuf);
+      sourceBufferRef.current = audioBuf;
+      const detected = analyzeAudioMetrics(audioBuf);
+      setMetrics(detected);
+      setCustomBpm(detected.bpm);
+
+      const preset = STEM_PRESETS.original;
+      const masterTrack: StemTrack = {
+        key: "original",
+        label: file.name.replace(/\.[^.]+$/, ""),
+        subtitle: `${(file.size / (1024 * 1024)).toFixed(2)} MB · ${detected.bpm} BPM · ${detected.musicalKey}`,
+        color: preset.color,
+        downloadName: `${file.name.replace(/\.[^.]+$/, "")}.wav`,
+        buffer: audioBuf,
+        peaks: extractPeaks(audioBuf, 320),
+        volume: 0.95,
+        pan: 0,
+        muted: false,
+        solo: false,
+      };
+
+      eng.setTracks([masterTrack]);
+      setTracks([masterTrack]);
+      setDuration(audioBuf.duration);
+      setCurrentTime(0);
+      setTrimStart(0);
+      setTrimEnd(audioBuf.duration);
+      setIsPlaying(false);
+      setProjectTitle(file.name);
+      setProjectSource("LOKAL");
+      setWorkspaceView("mixer");
+      setJobStatus("idle");
+      setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
+    } catch {
+      setErrorMessage("Gagal membaca file audio. Pastikan file tidak rusak.");
+    } finally {
+      setIsLoadingAudio(false);
+    }
+  };
+
+  const loadRemoteStems = useCallback(
+    async (stemMap: Record<string, string>, title: string) => {
+      const eng = engineRef.current;
+      if (!eng) return;
+
+      setIsLoadingAudio(true);
+      setErrorMessage(null);
+      try {
+        const orderedKeys: StemKey[] = [
+          "vocals",
+          "instrumental",
+          "drums",
+          "bass",
+          "guitar",
+          "piano",
+          "other",
+        ];
+        const entries = orderedKeys
+          .filter((k) => Boolean(stemMap[k]))
+          .map((k) => [k, stemMap[k]] as [StemKey, string]);
+
+        if (entries.length === 0) throw new Error("Hasil pemisahan tidak ditemukan.");
+
+        const loaded: StemTrack[] = await Promise.all(
+          entries.map(async ([key, relOrAbsUrl]) => {
+            const fullUrl = relOrAbsUrl.startsWith("http")
+              ? relOrAbsUrl
+              : `${normalizedBaseUrl}${relOrAbsUrl}`;
+            const res = await fetch(fullUrl, { headers: buildAuthHeaders() });
+            if (!res.ok) throw new Error(`Gagal memuat track ${key} (HTTP ${res.status})`);
+            const buf = await res.arrayBuffer();
+            const decoded = await eng.decodeArrayBuffer(buf);
+            const preset = STEM_PRESETS[key];
+            return {
+              key,
+              label: preset.label,
+              subtitle: preset.subtitle,
+              color: preset.color,
+              downloadUrl: fullUrl,
+              downloadName: preset.downloadName,
+              buffer: decoded,
+              peaks: extractPeaks(decoded, 320),
+              volume: 0.95,
+              pan: 0,
+              muted: false,
+              solo: false,
+            };
+          })
+        );
+
+        const maxDur = loaded.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
+        const refBuf =
+          loaded.find((t) => t.key === "instrumental" || t.key === "drums")?.buffer ?? loaded[0].buffer;
+        const detected = analyzeAudioMetrics(refBuf);
+        setMetrics(detected);
+        setCustomBpm(detected.bpm);
+
+        eng.setTracks(loaded);
+        setTracks(loaded);
+        setDuration(maxDur);
+        setCurrentTime(0);
+        setTrimStart(0);
+        setTrimEnd(maxDur);
+        setIsPlaying(false);
+        setProjectTitle(title);
+        setProjectSource("TERPISAH");
+        setWorkspaceView("mixer");
+        setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
+      } catch (err) {
+        setErrorMessage(err instanceof Error ? err.message : "Gagal memuat hasil dari server.");
+      } finally {
+        setIsLoadingAudio(false);
+      }
+    },
+    [normalizedBaseUrl, buildAuthHeaders]
+  );
+
+  const startSeparation = async () => {
+    if (!uploadedFile) {
+      fileInputRef.current?.click();
+      return;
+    }
+
+    stopTimers();
+    setErrorMessage(null);
+    setElapsedSec(0);
+    setProgressPercent(2);
+
+    elapsedTimerRef.current = setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+
+    // --- JALUR 1 (DEFAULT): 100% AI DI BROWSER (HTDemucs ONNX WebGPU / WASM — Rp 0 Tanpa Server) ---
+    if (engineSource === "browser") {
+      setJobStatus("processing");
+      setStatusMessage("Menyiapkan AI HTDemucs di browser...");
+      try {
+        const eng = engineRef.current;
+        if (!eng) throw new Error("Mesin audio belum siap.");
+        eng.pause();
+        setIsPlaying(false);
+
+        let srcBuf = sourceBufferRef.current;
+        if (!srcBuf) {
+          const arr = await uploadedFile.arrayBuffer();
+          srcBuf = await eng.decodeArrayBuffer(arr);
+          sourceBufferRef.current = srcBuf;
+        }
+
+        const modeForBrowser: "2stems" | "4stems" =
+          separationMode === "2stems" ? "2stems" : "4stems";
+
+        const result = await separateInBrowserWithDemucs(
+          eng.ensureContext(),
+          srcBuf,
+          modeForBrowser,
+          (p) => {
+            setProgressPercent(p.percent);
+            setStatusMessage(p.message);
+          }
+        );
+
+        stopTimers();
+        setModelCached(true);
+
+        const maxDur = result.tracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
+        eng.setTracks(result.tracks);
+        setTracks(result.tracks);
+        setDuration(maxDur);
+        setCurrentTime(0);
+        setTrimStart(0);
+        setTrimEnd(maxDur);
+        setProjectTitle(uploadedFile.name);
+        setProjectSource("TERPISAH");
+        setWorkspaceView("mixer");
+        setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
+        setJobStatus("done");
+        setProgressPercent(100);
+        setStatusMessage(`Selesai dipisahkan di browser (${result.provider}).`);
+      } catch (err) {
+        stopTimers();
+        setJobStatus("error");
+        setProgressPercent(0);
+        setErrorMessage(
+          err instanceof Error
+            ? `Pemisahan di browser gagal: ${err.message}`
+            : "Gagal menjalankan pemisahan AI di browser."
+        );
+      }
+      return;
+    }
+
+    // --- JALUR 2 (OPSIONAL): SERVER BACKEND EKSTERNAL (FastAPI MDX-Net / Demucs 6-Stem) ---
+    setJobStatus("uploading");
+    const modeLabel =
+      separationMode === "2stems"
+        ? "Karaoke & Vokal (2 Track)"
+        : separationMode === "4stems"
+        ? "Band Lengkap (4 Track)"
+        : "Studio Lengkap (6 Track)";
+    setStatusMessage(`Mengunggah lagu untuk ${modeLabel}...`);
+
+    try {
+      const formData = new FormData();
+      formData.append("file", uploadedFile);
+      formData.append("mode", separationMode);
+
+      const res = await fetch(`${normalizedBaseUrl}/api/separate`, {
+        method: "POST",
+        headers: buildAuthHeaders(),
+        body: formData,
+      });
+
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.detail || `Permintaan ditolak (HTTP ${res.status})`);
+      }
+
+      const data = await res.json();
+      const jobId: string = data.job_id;
+      setJobStatus("queued");
+      setProgressPercent(25);
+      setStatusMessage("Lagu diterima. Menunggu antrean...");
+
+      pollTimerRef.current = setInterval(async () => {
+        try {
+          const statusRes = await fetch(`${normalizedBaseUrl}/api/status/${jobId}`, {
+            headers: buildAuthHeaders(),
+          });
+          if (!statusRes.ok) throw new Error(`Gagal mengecek progres (HTTP ${statusRes.status})`);
+          const job: StatusResponse = await statusRes.json();
+
+          if (job.status === "queued") {
+            setJobStatus("queued");
+            setProgressPercent(35);
+            setStatusMessage("Menunggu giliran di server...");
+          } else if (job.status === "processing") {
+            setJobStatus("processing");
+            setProgressPercent(65);
+            setStatusMessage("Sedang memisahkan suara penyanyi dan instrumen...");
+          } else if (job.status === "done") {
+            stopTimers();
+            setJobStatus("done");
+            setProgressPercent(100);
+            setStatusMessage("Selesai. Menyiapkan track audio...");
+
+            const stemMap: Record<string, string> = job.stems ? { ...job.stems } : {};
+            if (!stemMap.instrumental && job.instrumental_url) stemMap.instrumental = job.instrumental_url;
+            if (!stemMap.vocals && job.vocals_url) stemMap.vocals = job.vocals_url;
+
+            const newItem: HistoryItem = {
+              id: jobId,
+              fileName: uploadedFile.name,
+              mode: separationMode,
+              createdAt: new Date().toLocaleTimeString("id-ID", {
+                hour: "2-digit",
+                minute: "2-digit",
+              }),
+              stems: stemMap,
+            };
+            setHistory((prev) => {
+              const next = [newItem, ...prev.filter((h) => h.id !== jobId)].slice(0, 8);
+              try {
+                localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+              } catch {
+                // ignore
+              }
+              return next;
+            });
+
+            await loadRemoteStems(stemMap, uploadedFile.name);
+          } else if (job.status === "error") {
+            stopTimers();
+            setJobStatus("error");
+            setProgressPercent(0);
+            setErrorMessage(job.detail || "Terjadi kendala saat memproses lagu.");
+          }
+        } catch (err) {
+          stopTimers();
+          setJobStatus("error");
+          setProgressPercent(0);
+          setErrorMessage(err instanceof Error ? err.message : "Koneksi ke server terputus.");
+        }
+      }, 2500);
+    } catch (err) {
+      stopTimers();
+      setJobStatus("error");
+      setProgressPercent(0);
+      setErrorMessage(
+        err instanceof Error
+          ? `${err.message} — Server eksternal belum aktif. Ubah ke mode AI Browser (Gratis) di ikon Pengaturan (kanan atas).`
+          : "Server eksternal belum dapat dihubungi."
+      );
+    }
+  };
+
+  const handleExportCustomMix = async () => {
+    if (tracks.length === 0) return;
+    setIsExporting(true);
+    setErrorMessage(null);
+    try {
+      const start = Math.max(0, trimStart);
+      const end = trimEnd > start + 0.2 ? trimEnd : duration;
+      const wavBlob = await renderMixdownToWav(tracks, eq, fx, speed, pitch, start, end);
+      const safeName = projectTitle.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]+/g, "_");
+      triggerBlobDownload(wavBlob, `${safeName}_urainada.wav`);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : "Gagal menyimpan file WAV.");
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleDownloadSingleStem = (track: StemTrack) => {
+    const blob = audioBufferToWavBlob(track.buffer);
+    triggerBlobDownload(blob, track.downloadName);
+  };
+
+  const toggleInspector = (panel: Exclude<InspectorPanel, null>) => {
+    setWorkspaceView("mixer");
+    setInspector((prev) => (prev === panel ? null : panel));
+  };
+
+  const anySolo = tracks.some((t) => t.solo);
+  const hasOriginalTrack = tracks.some((t) => t.key === "original");
+  const isBusy = jobStatus === "uploading" || jobStatus === "queued" || jobStatus === "processing";
+  const eqModified = eq.bass !== 0 || eq.mid !== 0 || eq.treble !== 0 || fx.reverbWet > 0 || fx.karaokeCenterCut;
+  const speedModified = speed !== 1.0 || pitch !== 0 || metronomeOn;
+  const cutterModified = loopEnabled || trimStart > 0.1 || (duration > 0 && trimEnd < duration - 0.1);
+
+  const activeMixPreset = useMemo<"full" | "karaoke" | "acapella" | "rhythm" | "custom">(() => {
+    if (tracks.length === 0) return "custom";
+    const audibleKeys = tracks.filter((t) => (anySolo ? t.solo : !t.muted)).map((t) => t.key);
+    if (audibleKeys.length === tracks.length) return "full";
+    if (audibleKeys.length === 1 && audibleKeys[0] === "vocals") return "acapella";
+    const hasVocals = tracks.some((t) => t.key === "vocals");
+    if (hasVocals && !audibleKeys.includes("vocals") && audibleKeys.length === tracks.length - 1) {
+      return "karaoke";
+    }
+    const rhythmCount = tracks.filter((t) => t.key === "drums" || t.key === "bass").length;
+    if (
+      rhythmCount > 0 &&
+      audibleKeys.length === rhythmCount &&
+      audibleKeys.every((k) => k === "drums" || k === "bass")
+    ) {
+      return "rhythm";
+    }
+    return "custom";
+  }, [tracks, anySolo]);
+
+  const rulerTicks = useMemo(() => {
+    const count = 8;
+    if (duration <= 0) return Array.from({ length: 9 }, (_, i) => `0:0${i}`);
+    return Array.from({ length: count + 1 }, (_, i) => formatClock((duration / count) * i));
+  }, [duration]);
+
+  return (
+    <div
+      className={`flex flex-col ${viewMode === "pro" ? "min-h-screen md:h-screen md:overflow-hidden" : "min-h-screen"}`}
+      style={{ backgroundColor: "var(--bg-app)", color: "var(--text-main)" }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDraggingGlobal(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setIsDraggingGlobal(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDraggingGlobal(false);
+        const f = e.dataTransfer.files?.[0] ?? null;
+        if (f) handleFileImport(f);
+      }}
+    >
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".mp3,.wav,.flac,.ogg,.m4a,audio/*"
+        onChange={(e) => handleFileImport(e.target.files?.[0] ?? null)}
+        className="hidden"
+      />
+
+      {/* Full-Window Drop Overlay */}
+      {isDraggingGlobal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center backdrop-blur-sm"
+          style={{
+            backgroundColor: theme === "light" ? "rgba(245,244,239,0.92)" : "rgba(17,17,19,0.92)",
+          }}
+        >
+          <div
+            className="flex flex-col items-center rounded-3xl border-2 border-dashed px-14 py-12 text-center"
+            style={{
+              borderColor: "var(--accent)",
+              backgroundColor: "var(--bg-panel)",
+              boxShadow: "var(--shadow-card)",
+            }}
+          >
+            <Upload className="mb-4 h-12 w-12" style={{ color: "var(--accent)" }} />
+            <p className="text-xl font-bold">Lepaskan file lagu di sini</p>
+            <p className="mt-1 text-sm" style={{ color: "var(--text-muted)" }}>
+              MP3, WAV, FLAC, OGG, atau M4A (maksimal 50 MB)
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SLEEK 52px TOP HEADER                                                 */}
+      {/* ===================================================================== */}
+      <header
+        className="z-30 shrink-0 border-b backdrop-blur-md"
+        style={{
+          backgroundColor: theme === "light" ? "rgba(255,255,255,0.92)" : "rgba(25,26,29,0.92)",
+          borderColor: "var(--border-subtle)",
+        }}
+      >
+        <div className="flex h-[52px] items-center justify-between gap-3 px-4">
+          {/* Left: Brand + View Switcher */}
+          <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2.5">
+              <div
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-white"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                <AudioWaveform className="h-4 w-4" />
+              </div>
+              <span className="text-sm font-extrabold tracking-tight sm:text-base">UraiNada</span>
+            </div>
+
+            <div
+              className="inline-flex rounded-lg border p-0.5"
+              style={{
+                backgroundColor: "var(--bg-subtle)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode("simple")}
+                className="rounded-md px-3 py-1 text-xs font-bold transition"
+                style={{
+                  backgroundColor: viewMode === "simple" ? "var(--bg-panel)" : "transparent",
+                  color: viewMode === "simple" ? "var(--text-main)" : "var(--text-muted)",
+                  boxShadow: viewMode === "simple" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                }}
+              >
+                Mudah
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("pro")}
+                className="rounded-md px-3 py-1 text-xs font-bold transition"
+                style={{
+                  backgroundColor: viewMode === "pro" ? "var(--bg-panel)" : "transparent",
+                  color: viewMode === "pro" ? "var(--text-main)" : "var(--text-muted)",
+                  boxShadow: viewMode === "pro" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                }}
+              >
+                Studio
+              </button>
+            </div>
+          </div>
+
+          {/* Right: Theme + Settings + Export */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
+              title={theme === "light" ? "Ubah ke tema gelap" : "Ubah ke tema terang"}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition"
+              style={{
+                backgroundColor: "var(--bg-subtle)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-main)",
+              }}
+            >
+              {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">{theme === "light" ? "Gelap" : "Terang"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowSettingsModal(true)}
+              title={
+                engineSource === "browser"
+                  ? "Pengaturan Mesin AI Browser (Aktif & Gratis)"
+                  : "Pengaturan Server Eksternal & Keamanan"
+              }
+              className="relative flex h-8 w-8 items-center justify-center rounded-lg border transition"
+              style={{
+                backgroundColor: "var(--bg-subtle)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-main)",
+              }}
+            >
+              <Settings className="h-3.5 w-3.5" />
+              <span
+                className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full"
+                style={{
+                  backgroundColor:
+                    engineSource === "browser" || serverHealth === "online"
+                      ? "#10b981"
+                      : serverHealth === "offline"
+                      ? "#df4a26"
+                      : "#f59e0b",
+                }}
+              />
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportCustomMix}
+              disabled={tracks.length === 0 || isExporting}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-bold transition disabled:opacity-40"
+              style={{
+                backgroundColor: "var(--ink-bg)",
+                color: "var(--ink-fg)",
+              }}
+            >
+              {isExporting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              <span>Simpan WAV</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* ===================================================================== */}
+      {/* VIEW 1: MODE MUDAH (Wide 2-Column Apple Bento — Zero Empty Margins)   */}
+      {/* ===================================================================== */}
+      {viewMode === "simple" && (
+        <main className="mx-auto w-full max-w-7xl flex-1 space-y-5 px-4 py-6 sm:px-6 lg:px-8">
+          <section className="flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
+            <div>
+              <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">
+                Pisahkan suara penyanyi dan musik latar dengan mudah.
+              </h1>
+              <p className="mt-1 text-sm sm:text-base" style={{ color: "var(--text-muted)" }}>
+                Unggah lagu di sebelah kiri, lalu langsung putar, atur suara, dan unduh hasilnya di sebelah kanan.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setViewMode("pro")}
+              className="self-start text-xs font-bold underline underline-offset-4 sm:self-auto sm:text-sm"
+              style={{ color: "var(--accent)" }}
+            >
+              Buka Mode Studio (EQ, Reverb, Potong)
+            </button>
+          </section>
+
+          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+            {/* LEFT COLUMN (5 cols): Langkah 1 — Pilih Lagu & Tujuan */}
+            <section
+              className="space-y-4 rounded-3xl border p-5 sm:p-6 lg:col-span-5"
+              style={{
+                backgroundColor: "var(--bg-panel)",
+                borderColor: "var(--border-subtle)",
+                boxShadow: "var(--shadow-card)",
+              }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[11px] font-bold uppercase tracking-wider" style={{ color: "var(--text-faint)" }}>
+                  1. Pilih Lagu & Jenis Pemisahan
+                </span>
+                {uploadedFile && (
+                  <span
+                    className="rounded-md px-2 py-0.5 font-mono text-[10px] font-bold"
+                    style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                  >
+                    SIAP PROSES
+                  </span>
+                )}
+              </div>
+
+              <div
+                onClick={() => !isBusy && fileInputRef.current?.click()}
+                className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-5 py-7 text-center transition"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: uploadedFile ? "var(--accent)" : "var(--border-strong)",
+                }}
+              >
+                <div
+                  className="mb-2.5 flex h-11 w-11 items-center justify-center rounded-2xl"
+                  style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                >
+                  <Upload className="h-5 w-5" />
+                </div>
+
+                {uploadedFile ? (
+                  <>
+                    <p className="max-w-full truncate text-sm font-bold">{uploadedFile.name}</p>
+                    <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+                      {(uploadedFile.size / (1024 * 1024)).toFixed(2)} MB · Klik untuk ganti lagu
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-sm font-bold sm:text-base">Pilih file lagu atau seret ke sini</p>
+                    <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+                      MP3, WAV, FLAC, OGG, M4A (maks. 50 MB)
+                    </p>
+                  </>
+                )}
+              </div>
+
+              {/* Vertical Clean Goal Selector */}
+              <div className="space-y-2">
+                {[
+                  {
+                    id: "2stems" as const,
+                    title: "Karaoke & Vokal",
+                    count: "2 Track",
+                    desc: "Suara penyanyi & musik latar terpisah bersih langsung di browser.",
+                  },
+                  {
+                    id: "4stems" as const,
+                    title: "Pecah Band",
+                    count: "4 Track",
+                    desc: "Pisahkan Vokal, Drum, Bass, dan Instrumen lainnya.",
+                  },
+                  ...(engineSource === "server"
+                    ? [
+                        {
+                          id: "6stems" as const,
+                          title: "Studio Lengkap",
+                          count: "6 Track",
+                          desc: "Tambah pisahan khusus Gitar dan Piano (via server).",
+                        },
+                      ]
+                    : []),
+                ].map((opt) => {
+                  const selected = separationMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setSeparationMode(opt.id)}
+                      className="flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition"
+                      style={{
+                        backgroundColor: selected ? "var(--accent-soft)" : "var(--bg-subtle)",
+                        borderColor: selected ? "var(--accent)" : "var(--border-subtle)",
+                      }}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold">{opt.title}</p>
+                        <p className="mt-0.5 text-xs" style={{ color: "var(--text-muted)" }}>
+                          {opt.desc}
+                        </p>
+                      </div>
+                      <span
+                        className="shrink-0 rounded-md px-2 py-0.5 font-mono text-[11px] font-bold"
+                        style={{
+                          backgroundColor: selected ? "var(--accent)" : "var(--bg-panel)",
+                          color: selected ? "#ffffff" : "var(--text-muted)",
+                        }}
+                      >
+                        {opt.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Actions */}
+              <div className="space-y-2 pt-1">
+                <button
+                  type="button"
+                  onClick={startSeparation}
+                  disabled={isBusy}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl px-5 py-3.5 text-sm font-bold text-white transition disabled:opacity-50"
+                  style={{ backgroundColor: "var(--accent)" }}
+                >
+                  {isBusy ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>
+                        Memproses... {progressPercent}% ({formatClock(elapsedSec)})
+                      </span>
+                    </>
+                  ) : (
+                    <span>{uploadedFile ? "Mulai Pisahkan Lagu" : "Pilih File Lagu"}</span>
+                  )}
+                </button>
+
+                {isBusy && (
+                  <div
+                    className="space-y-1.5 rounded-2xl border p-3"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold">
+                      <span className="truncate">{statusMessage}</span>
+                      <span className="shrink-0 font-mono font-bold" style={{ color: "var(--accent)" }}>
+                        {progressPercent}%
+                      </span>
+                    </div>
+                    <div
+                      className="h-2 w-full overflow-hidden rounded-full"
+                      style={{ backgroundColor: "var(--bg-subtle)" }}
+                    >
+                      <div
+                        className="h-full rounded-full transition-[width] duration-300"
+                        style={{
+                          width: `${Math.max(4, progressPercent)}%`,
+                          backgroundColor: "var(--accent)",
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {hasOriginalTrack ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFx((prev) => ({ ...prev, karaokeCenterCut: !prev.karaokeCenterCut }))
+                    }
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border px-4 py-2.5 text-xs font-bold transition"
+                    style={{
+                      backgroundColor: fx.karaokeCenterCut ? "var(--ink-bg)" : "var(--bg-subtle)",
+                      borderColor: "var(--border-subtle)",
+                      color: fx.karaokeCenterCut ? "var(--ink-fg)" : "var(--text-main)",
+                    }}
+                  >
+                    <MicOff className="h-4 w-4" />
+                    <span>{fx.karaokeCenterCut ? "Karaoke Cepat Lokal: AKTIF" : "Coba Karaoke Cepat Lokal"}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={loadDemoSession}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-2xl border px-4 py-2.5 text-xs font-bold transition"
+                    style={{
+                      backgroundColor: "var(--bg-subtle)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-main)",
+                    }}
+                  >
+                    <Music className="h-4 w-4" />
+                    <span>Muat Lagu Contoh</span>
+                  </button>
+                )}
+              </div>
+
+              {errorMessage && (
+                <div
+                  className="rounded-xl border px-4 py-3 text-xs font-medium"
+                  style={{
+                    backgroundColor: "var(--accent-soft)",
+                    borderColor: "var(--accent)",
+                  }}
+                >
+                  {errorMessage}
+                </div>
+              )}
+            </section>
+
+            {/* RIGHT COLUMN (7 cols): Langkah 2 — Pemutar, Slider Track & Unduh */}
+            <section
+              className="space-y-5 rounded-3xl border p-5 sm:p-6 lg:col-span-7"
+              style={{
+                backgroundColor: "var(--bg-panel)",
+                borderColor: "var(--border-subtle)",
+                boxShadow: "var(--shadow-card)",
+              }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-[11px] font-bold uppercase tracking-wider" style={{ color: "var(--text-faint)" }}>
+                  2. Putar, Atur Suara & Unduh
+                </span>
+                <span className="font-mono text-xs font-semibold" style={{ color: "var(--text-muted)" }}>
+                  {metrics.bpm} BPM · {metrics.musicalKey}
+                </span>
+              </div>
+
+              <div
+                className="flex flex-col justify-between gap-4 border-b pb-4 sm:flex-row sm:items-center"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <div className="flex items-center gap-3.5">
+                  <button
+                    type="button"
+                    onClick={togglePlay}
+                    disabled={tracks.length === 0 || isLoadingAudio}
+                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl transition hover:opacity-90 disabled:opacity-40"
+                    style={{ backgroundColor: "var(--ink-bg)", color: "var(--ink-fg)" }}
+                    aria-label={isPlaying ? "Jeda lagu" : "Putar lagu"}
+                  >
+                    {isPlaying ? (
+                      <Pause className="h-5 w-5 fill-current" />
+                    ) : (
+                      <Play className="ml-0.5 h-5 w-5 fill-current" />
+                    )}
+                  </button>
+                  <div className="min-w-0">
+                    <span
+                      className="rounded-md px-2 py-0.5 font-mono text-[10px] font-bold"
+                      style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)" }}
+                    >
+                      {projectSource}
+                    </span>
+                    <h2 className="mt-1 truncate text-base font-extrabold sm:text-lg">{projectTitle}</h2>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleSeek(0)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold"
+                    style={{
+                      backgroundColor: "var(--bg-subtle)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Ulang
+                  </button>
+                  <span className="font-mono text-sm font-bold tabular-nums">
+                    {formatClock(currentTime)}{" "}
+                    <span style={{ color: "var(--text-faint)" }}>/ {formatClock(duration)}</span>
+                  </span>
+                </div>
+              </div>
+
+              <input
+                type="range"
+                min="0"
+                max={Math.max(0.1, duration)}
+                step="0.05"
+                value={currentTime}
+                onChange={(e) => handleSeek(parseFloat(e.target.value))}
+                className="h-2 w-full cursor-pointer"
+                aria-label="Posisi waktu lagu"
+              />
+
+              {tracks.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="mr-1 text-xs font-semibold" style={{ color: "var(--text-muted)" }}>
+                    Pilihan Cepat:
+                  </span>
+                  {[
+                    { id: "full" as const, label: "Lagu Penuh" },
+                    { id: "karaoke" as const, label: "Karaoke (Tanpa Vokal)" },
+                    { id: "acapella" as const, label: "Suara Penyanyi Saja" },
+                  ].map((btn) => {
+                    const isActive = activeMixPreset === btn.id;
+                    return (
+                      <button
+                        key={btn.id}
+                        type="button"
+                        onClick={() => applyMixPreset(btn.id)}
+                        className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition"
+                        style={{
+                          backgroundColor: isActive ? "var(--ink-bg)" : "var(--bg-subtle)",
+                          borderColor: isActive ? "var(--ink-bg)" : "var(--border-subtle)",
+                          color: isActive ? "var(--ink-fg)" : "var(--text-main)",
+                        }}
+                      >
+                        {isActive && (
+                          <span
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ backgroundColor: "var(--accent)" }}
+                          />
+                        )}
+                        {btn.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {isLoadingAudio ? (
+                <div className="flex h-36 items-center justify-center text-sm" style={{ color: "var(--text-muted)" }}>
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                  Menyiapkan audio...
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {tracks.map((track) => {
+                    const isAudible = anySolo ? track.solo : !track.muted;
+                    return (
+                      <div
+                        key={track.key}
+                        className="flex flex-col gap-3 rounded-2xl border px-4 py-3 sm:flex-row sm:items-center"
+                        style={{
+                          backgroundColor: "var(--bg-canvas)",
+                          borderColor: "var(--border-subtle)",
+                          opacity: isAudible ? 1 : 0.65,
+                        }}
+                      >
+                        <div className="flex min-w-[165px] items-center gap-2.5">
+                          <span
+                            className="h-3 w-3 shrink-0 rounded-full"
+                            style={{ backgroundColor: track.color }}
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-bold">{track.label}</p>
+                            <p className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                              {track.subtitle}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-1 items-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateTracks((prev) =>
+                                prev.map((t) =>
+                                  t.key === track.key ? { ...t, muted: !t.muted, solo: false } : t
+                                )
+                              )
+                            }
+                            className="rounded-lg border p-1.5"
+                            style={{
+                              backgroundColor: "var(--bg-panel)",
+                              borderColor: "var(--border-subtle)",
+                              color: isAudible ? "var(--text-main)" : "var(--accent)",
+                            }}
+                          >
+                            {isAudible ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                          </button>
+
+                          <input
+                            type="range"
+                            min="0"
+                            max="1.25"
+                            step="0.01"
+                            value={track.muted ? 0 : track.volume}
+                            onChange={(e) => {
+                              const val = parseFloat(e.target.value);
+                              updateTracks((prev) =>
+                                prev.map((t) =>
+                                  t.key === track.key ? { ...t, volume: val, muted: val === 0 } : t
+                                )
+                              );
+                            }}
+                            className="h-2 flex-1 cursor-pointer"
+                          />
+
+                          <span className="w-10 text-right font-mono text-xs font-bold tabular-nums">
+                            {!isAudible ? "0%" : `${Math.round(track.volume * 100)}%`}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadSingleStem(track)}
+                          className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition"
+                          style={{
+                            backgroundColor: "var(--bg-panel)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          WAV
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+        </main>
+      )}
+
+      {/* ===================================================================== */}
+      {/* VIEW 2: MODE STUDIO (3-Pane Apple macOS Logic / Linear Shell)         */}
+      {/* ===================================================================== */}
+      {viewMode === "pro" && (
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row md:overflow-hidden">
+          {/* PANE 1: LEFT MACOS SIDEBAR */}
+          <aside
+            className="flex shrink-0 flex-row items-center gap-2 overflow-x-auto border-b px-3 py-2 md:w-52 md:flex-col md:items-stretch md:justify-between md:overflow-y-auto md:border-r md:border-b-0 md:p-3"
+            style={{
+              backgroundColor: theme === "light" ? "#efeee9" : "#151619",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="flex flex-row items-center gap-1 md:flex-col md:items-stretch md:gap-4">
+              {/* Refined Subtle Open-File Action (No competing orange button!) */}
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex shrink-0 items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition hover:opacity-85 md:w-full"
+                style={{
+                  backgroundColor: "var(--bg-panel)",
+                  borderColor: "var(--border-strong)",
+                  color: "var(--text-main)",
+                }}
+              >
+                <Plus className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                <span>Buka File Audio</span>
+              </button>
+
+              {/* Group 1: WORKSPACE (Switches Center View Immediately) */}
+              <div className="flex flex-row gap-1 md:flex-col">
+                <p
+                  className="mb-1 hidden px-2.5 font-mono text-[10px] font-bold uppercase tracking-wider md:block"
+                  style={{ color: "var(--text-faint)" }}
+                >
+                  Workspace
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceView("mixer")}
+                  className="flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-semibold transition"
+                  style={{
+                    backgroundColor: workspaceView === "mixer" ? "var(--bg-panel)" : "transparent",
+                    color: workspaceView === "mixer" ? "var(--text-main)" : "var(--text-muted)",
+                    boxShadow: workspaceView === "mixer" ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
+                  }}
+                >
+                  <Layers
+                    className="h-4 w-4 shrink-0"
+                    style={{ color: workspaceView === "mixer" ? "var(--accent)" : "var(--text-faint)" }}
+                  />
+                  <span>Mixer Track</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceView("library")}
+                  className="flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition"
+                  style={{
+                    backgroundColor: workspaceView === "library" ? "var(--bg-panel)" : "transparent",
+                    color: workspaceView === "library" ? "var(--text-main)" : "var(--text-muted)",
+                    boxShadow: workspaceView === "library" ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
+                  }}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <History
+                      className="h-4 w-4 shrink-0"
+                      style={{ color: workspaceView === "library" ? "var(--accent)" : "var(--text-faint)" }}
+                    />
+                    <span>Riwayat</span>
+                  </span>
+                  {history.length > 0 && (
+                    <span
+                      className="rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold"
+                      style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)" }}
+                    >
+                      {history.length}
+                    </span>
+                  )}
+                </button>
+              </div>
+
+              {/* Group 2: INSPEKTOR KANAN (Slides Open Right Panel Immediately Beside Tracks) */}
+              <div className="flex flex-row gap-1 md:flex-col">
+                <p
+                  className="mb-1 hidden px-2.5 font-mono text-[10px] font-bold uppercase tracking-wider md:block"
+                  style={{ color: "var(--text-faint)" }}
+                >
+                  Inspektor Efek
+                </p>
+
+                {[
+                  { id: "eq" as const, label: "Equalizer & Efek", icon: Sliders, activeDot: eqModified },
+                  { id: "speed" as const, label: "Tempo & Nada", icon: Gauge, activeDot: speedModified },
+                  { id: "cutter" as const, label: "Potong & Loop", icon: Scissors, activeDot: cutterModified },
+                ].map((tool) => {
+                  const Icon = tool.icon;
+                  const isOpen = inspector === tool.id && workspaceView === "mixer";
+                  return (
+                    <button
+                      key={tool.id}
+                      type="button"
+                      onClick={() => toggleInspector(tool.id)}
+                      className="flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition"
+                      style={{
+                        backgroundColor: isOpen ? "var(--bg-panel)" : "transparent",
+                        color: isOpen ? "var(--text-main)" : "var(--text-muted)",
+                        boxShadow: isOpen ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
+                      }}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon
+                          className="h-4 w-4 shrink-0"
+                          style={{ color: isOpen ? "var(--accent)" : "var(--text-faint)" }}
+                        />
+                        <span>{tool.label}</span>
+                      </span>
+                      {tool.activeDot && (
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: "var(--accent)" }}
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Pinned Sidebar Footer (Always Visible Inside Locked macOS Viewport!) */}
+            <div
+              className="hidden space-y-2 border-t pt-3 pb-8 md:block"
+              style={{ borderColor: "var(--border-subtle)" }}
+            >
+              <button
+                type="button"
+                onClick={loadDemoSession}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition hover:opacity-80"
+                style={{ color: "var(--text-muted)" }}
+              >
+                <Music className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                <span>Muat Lagu Contoh</span>
+              </button>
+
+              <div
+                className="rounded-xl border p-2.5 font-mono text-[10px]"
+                style={{
+                  backgroundColor: "var(--bg-panel)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-muted)",
+                }}
+              >
+                <div className="flex justify-between">
+                  <span>Putar / Jeda</span>
+                  <kbd className="font-bold">Space</kbd>
+                </div>
+                <div className="mt-1 flex justify-between">
+                  <span>Ulang / Loop</span>
+                  <kbd className="font-bold">R / L</kbd>
+                </div>
+                <div className="mt-1 flex justify-between">
+                  <span>Metronome</span>
+                  <kbd className="font-bold">C</kbd>
+                </div>
+              </div>
+            </div>
+          </aside>
+
+          {/* PANE 2: CENTER MAIN WORKSPACE */}
+          <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            {/* =============================================================== */}
+            {/* WORKSPACE A: MIXER TRACK TIMELINE                               */}
+            {/* =============================================================== */}
+            {workspaceView === "mixer" && (
+              <div className="flex min-h-0 flex-1 flex-col">
+                {/* Slim Single-Row Action Bar (No awkward 2-row box!) */}
+                <div
+                  className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5"
+                  style={{
+                    backgroundColor: "var(--bg-app)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  {/* Left: Song Title + Quick Mix Pills */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1.5 max-w-[180px] truncate text-xs font-extrabold sm:text-sm">
+                      {projectTitle}
+                    </span>
+
+                    {tracks.length > 1 &&
+                      [
+                        { id: "full" as const, label: "Penuh" },
+                        { id: "karaoke" as const, label: "Karaoke" },
+                        { id: "acapella" as const, label: "Vokal" },
+                      ].map((p) => {
+                        const isActive = activeMixPreset === p.id;
+                        return (
+                          <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => applyMixPreset(p.id)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition"
+                            style={{
+                              backgroundColor: isActive ? "var(--ink-bg)" : "var(--bg-panel)",
+                              borderColor: isActive ? "var(--ink-bg)" : "var(--border-subtle)",
+                              color: isActive ? "var(--ink-fg)" : "var(--text-main)",
+                            }}
+                          >
+                            {isActive && (
+                              <span
+                                className="h-1.5 w-1.5 rounded-full"
+                                style={{ backgroundColor: "var(--accent)" }}
+                              />
+                            )}
+                            {p.label}
+                          </button>
+                        );
+                      })}
+
+                    {tracks.some((t) => t.key === "drums" || t.key === "bass") && (
+                      <button
+                        type="button"
+                        onClick={() => applyMixPreset("rhythm")}
+                        className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition"
+                        style={{
+                          backgroundColor: activeMixPreset === "rhythm" ? "var(--ink-bg)" : "var(--bg-panel)",
+                          borderColor: activeMixPreset === "rhythm" ? "var(--ink-bg)" : "var(--border-subtle)",
+                          color: activeMixPreset === "rhythm" ? "var(--ink-fg)" : "var(--text-main)",
+                        }}
+                      >
+                        {activeMixPreset === "rhythm" && (
+                          <span
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ backgroundColor: "var(--accent)" }}
+                          />
+                        )}
+                        Drum & Bass
+                      </button>
+                    )}
+
+                    {hasOriginalTrack && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFx((prev) => ({ ...prev, karaokeCenterCut: !prev.karaokeCenterCut }))
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition"
+                        style={{
+                          backgroundColor: fx.karaokeCenterCut ? "var(--accent)" : "var(--bg-panel)",
+                          borderColor: fx.karaokeCenterCut ? "var(--accent)" : "var(--border-subtle)",
+                          color: fx.karaokeCenterCut ? "#ffffff" : "var(--text-main)",
+                        }}
+                      >
+                        <MicOff className="h-3.5 w-3.5" />
+                        Karaoke Lokal
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Right: Zoom + Mode + ONE Primary CTA */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div
+                      className="inline-flex items-center gap-0.5 rounded-lg border p-0.5 font-mono text-[10px]"
+                      style={{
+                        backgroundColor: "var(--bg-panel)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <ZoomIn className="mx-1 h-3 w-3" style={{ color: "var(--text-faint)" }} />
+                      {([1, 2, 4] as const).map((z) => (
+                        <button
+                          key={z}
+                          type="button"
+                          onClick={() => setZoom(z)}
+                          className="rounded px-1.5 py-0.5 font-bold"
+                          style={{
+                            backgroundColor: zoom === z ? "var(--bg-subtle)" : "transparent",
+                            color: zoom === z ? "var(--text-main)" : "var(--text-faint)",
+                          }}
+                        >
+                          {z}x
+                        </button>
+                      ))}
+                    </div>
+
+                    <div
+                      className="inline-flex rounded-lg border p-0.5"
+                      style={{
+                        backgroundColor: "var(--bg-subtle)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      {(
+                        [
+                          { id: "2stems" as const, label: "2 Track" },
+                          { id: "4stems" as const, label: "4 Track" },
+                          ...(engineSource === "server"
+                            ? [{ id: "6stems" as const, label: "6 Track" }]
+                            : []),
+                        ]
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setSeparationMode(m.id)}
+                          className="rounded-md px-2 py-1 text-[11px] font-bold transition"
+                          style={{
+                            backgroundColor: separationMode === m.id ? "var(--bg-panel)" : "transparent",
+                            color: separationMode === m.id ? "var(--text-main)" : "var(--text-muted)",
+                          }}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={startSeparation}
+                      disabled={isBusy}
+                      className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold text-white transition disabled:opacity-45"
+                      style={{ backgroundColor: "var(--accent)" }}
+                    >
+                      {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                      <span>{uploadedFile ? "Pisahkan Lagu" : "Unggah & Pisah"}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Progress / Error Notices */}
+                {isBusy && (
+                  <div
+                    className="shrink-0 space-y-1.5 border-b px-4 py-2.5"
+                    style={{
+                      backgroundColor: "var(--accent-soft)",
+                      borderColor: "var(--accent)",
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-3 text-xs font-bold">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
+                        <span className="truncate">{statusMessage}</span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-2 font-mono">
+                        <span>{progressPercent}%</span>
+                        <Clock className="h-3.5 w-3.5" />
+                        <span>{formatClock(elapsedSec)}</span>
+                      </span>
+                    </div>
+                    <div
+                      className="h-1.5 w-full overflow-hidden rounded-full"
+                      style={{ backgroundColor: "var(--bg-panel)" }}
+                    >
+                      <div
+                        className="h-full rounded-full transition-[width] duration-300"
+                        style={{
+                          width: `${Math.max(4, progressPercent)}%`,
+                          backgroundColor: "var(--accent)",
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {errorMessage && (
+                  <div
+                    className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-2 text-xs font-medium"
+                    style={{
+                      backgroundColor: "var(--accent-soft)",
+                      borderColor: "var(--accent)",
+                    }}
+                  >
+                    <span>{errorMessage}</span>
+                    <button type="button" onClick={() => setErrorMessage(null)}>
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Unified macOS Multi-Track Timeline Canvas (All 4 Tracks Fit Cleanly!) */}
+                <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
+                  <div
+                    className="overflow-hidden rounded-2xl border"
+                    style={{
+                      backgroundColor: "var(--bg-panel)",
+                      borderColor: "var(--border-subtle)",
+                      boxShadow: "var(--shadow-card)",
+                    }}
+                  >
+                    {/* Sticky Timecode Ruler */}
+                    <div
+                      className="hidden items-center border-b lg:flex"
+                      style={{
+                        backgroundColor: "var(--bg-subtle)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <div
+                        className="w-64 shrink-0 border-r px-4 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider"
+                        style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
+                      >
+                        Track ({tracks.length})
+                      </div>
+                      <div
+                        className="flex flex-1 justify-between px-3 py-1.5 font-mono text-[10px]"
+                        style={{ color: "var(--text-faint)" }}
+                      >
+                        {rulerTicks.map((t, i) => (
+                          <span key={i}>{t}</span>
+                        ))}
+                      </div>
+                    </div>
+
+                    {isLoadingAudio ? (
+                      <div
+                        className="flex h-60 items-center justify-center text-sm"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                        Memuat gelombang suara...
+                      </div>
+                    ) : (
+                      <div>
+                        {tracks.map((track) => {
+                          const isAudible = anySolo ? track.solo : !track.muted;
+                          return (
+                            <TrackWaveformCanvas
+                              key={track.key}
+                              track={track}
+                              theme={theme}
+                              isAudible={isAudible}
+                              liveLevel={stemLevels[track.key] ?? 0}
+                              zoom={zoom}
+                              currentTime={currentTime}
+                              duration={duration}
+                              trimStart={trimStart}
+                              trimEnd={trimEnd}
+                              showTrimRegion={loopEnabled || inspector === "cutter"}
+                              onSeek={handleSeek}
+                              onToggleMute={() =>
+                                updateTracks((prev) =>
+                                  prev.map((t) =>
+                                    t.key === track.key ? { ...t, muted: !t.muted, solo: false } : t
+                                  )
+                                )
+                              }
+                              onToggleSolo={() =>
+                                updateTracks((prev) =>
+                                  prev.map((t) =>
+                                    t.key === track.key ? { ...t, solo: !t.solo, muted: false } : t
+                                  )
+                                )
+                              }
+                              onVolumeChange={(val) =>
+                                updateTracks((prev) =>
+                                  prev.map((t) =>
+                                    t.key === track.key ? { ...t, volume: val, muted: val === 0 } : t
+                                  )
+                                )
+                              }
+                              onPanChange={(val) =>
+                                updateTracks((prev) =>
+                                  prev.map((t) => (t.key === track.key ? { ...t, pan: val } : t))
+                                )
+                              }
+                              onDownloadStem={() => handleDownloadSingleStem(track)}
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* =============================================================== */}
+            {/* WORKSPACE B: RIWAYAT & KOLEKSI (Immediate Full-Pane Switch!)    */}
+            {/* =============================================================== */}
+            {workspaceView === "library" && (
+              <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-8">
+                <div className="mx-auto max-w-4xl space-y-6">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h1 className="text-xl font-extrabold tracking-tight">Riwayat & Koleksi Audio</h1>
+                      <p className="text-sm" style={{ color: "var(--text-muted)" }}>
+                        Pilih lagu yang pernah dipisahkan atau buka contoh proyek untuk langsung dimuat ke Mixer.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setWorkspaceView("mixer")}
+                      className="rounded-xl border px-3.5 py-2 text-xs font-bold"
+                      style={{
+                        backgroundColor: "var(--bg-panel)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      Kembali ke Mixer
+                    </button>
+                  </div>
+
+                  {/* Built-in Demo Project + Quick Upload */}
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div
+                      className="flex flex-col justify-between gap-4 rounded-2xl border p-5"
+                      style={{
+                        backgroundColor: "var(--bg-panel)",
+                        borderColor: "var(--border-subtle)",
+                        boxShadow: "var(--shadow-card)",
+                      }}
+                    >
+                      <div className="flex items-start gap-3">
+                        <div
+                          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                          style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
+                        >
+                          <Music className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <h2 className="text-sm font-bold">Lagu Contoh Studio (4 Track)</h2>
+                          <p className="mt-0.5 text-xs" style={{ color: "var(--text-muted)" }}>
+                            Vokal, Drum, Bass, dan Synth · 118 BPM · A Minor. Cocok untuk menguji Mixer, EQ, dan Reverb.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={loadDemoSession}
+                        className="w-full rounded-xl border py-2 text-xs font-bold transition"
+                        style={{
+                          backgroundColor: "var(--bg-subtle)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        Buka di Mixer
+                      </button>
+                    </div>
+
+                    <div
+                      className="flex flex-col justify-between gap-4 rounded-2xl border p-5"
+                      style={{
+                        backgroundColor: "var(--bg-panel)",
+                        borderColor: "var(--border-subtle)",
+                        boxShadow: "var(--shadow-card)",
+                      }}
+                    >
+                      <div className="flex items-start gap-3">
+                        <div
+                          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
+                          style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-main)" }}
+                        >
+                          <FolderOpen className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <h2 className="text-sm font-bold">Buka Lagu Baru dari Perangkat</h2>
+                          <p className="mt-0.5 text-xs" style={{ color: "var(--text-muted)" }}>
+                            Pilih MP3, WAV, FLAC, OGG, atau M4A untuk dianalisis BPM/Nada dan dipisahkan.
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="w-full rounded-xl py-2 text-xs font-bold text-white transition"
+                        style={{ backgroundColor: "var(--accent)" }}
+                      >
+                        Pilih File Audio
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Saved Separation History List */}
+                  <div
+                    className="space-y-4 rounded-2xl border p-5"
+                    style={{
+                      backgroundColor: "var(--bg-panel)",
+                      borderColor: "var(--border-subtle)",
+                      boxShadow: "var(--shadow-card)",
+                    }}
+                  >
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-sm font-bold">Riwayat Pemisahan di Browser Ini</h2>
+                      {history.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHistory([]);
+                            localStorage.removeItem(HISTORY_KEY);
+                          }}
+                          className="inline-flex items-center gap-1 text-xs font-semibold"
+                          style={{ color: "var(--accent)" }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Hapus Semua
+                        </button>
+                      )}
+                    </div>
+
+                    {history.length === 0 ? (
+                      <div
+                        className="rounded-xl border border-dashed px-6 py-10 text-center"
+                        style={{
+                          backgroundColor: "var(--bg-canvas)",
+                          borderColor: "var(--border-strong)",
+                        }}
+                      >
+                        <History
+                          className="mx-auto mb-2 h-7 w-7"
+                          style={{ color: "var(--text-faint)" }}
+                        />
+                        <p className="text-sm font-bold">Belum ada riwayat pemisahan</p>
+                        <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+                          Setiap lagu yang berhasil dipisahkan lewat server akan otomatis muncul di sini supaya bisa dibuka ulang tanpa upload lagi.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        {history.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => loadRemoteStems(item.stems, item.fileName)}
+                            className="flex items-center justify-between rounded-xl border px-4 py-3 text-left transition hover:opacity-85"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-sm font-bold">{item.fileName}</p>
+                              <p className="font-mono text-[11px]" style={{ color: "var(--text-faint)" }}>
+                                {item.mode.toUpperCase()} · {item.createdAt}
+                              </p>
+                            </div>
+                            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+          </main>
+
+          {/* PANE 3: MACOS RIGHT INSPECTOR DRAWER (Slides Open Right Beside Tracks!) */}
+          {workspaceView === "mixer" && inspector !== null && (
+            <aside
+              className="flex w-full shrink-0 flex-col border-t md:w-[320px] md:border-t-0 md:border-l xl:w-[340px]"
+              style={{
+                backgroundColor: "var(--bg-panel)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <div
+                className="flex items-center justify-between border-b px-4 py-3"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <h2 className="text-sm font-extrabold">
+                  {inspector === "eq"
+                    ? "Equalizer & Efek"
+                    : inspector === "speed"
+                    ? "Tempo & Nada"
+                    : "Potong & Loop A-B"}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setInspector(null)}
+                  title="Tutup Inspektor"
+                  className="rounded-lg p-1 transition hover:opacity-70"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto p-4">
+                {inspector === "eq" && (
+                  <EqPanel
+                    eq={eq}
+                    fx={fx}
+                    theme={theme}
+                    hasOriginalTrack={hasOriginalTrack}
+                    onChangeEq={setEq}
+                    onChangeFx={setFx}
+                  />
+                )}
+
+                {inspector === "speed" && (
+                  <div className="space-y-4">
+                    <div
+                      className="space-y-3 rounded-xl border p-3.5"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold">Kecepatan (Tempo)</span>
+                          <span className="font-mono font-bold" style={{ color: "var(--accent)" }}>
+                            {speed.toFixed(2)}x
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.5"
+                          max="1.75"
+                          step="0.05"
+                          value={speed}
+                          onChange={(e) => setSpeed(parseFloat(e.target.value))}
+                          className="h-1.5 w-full cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold">Tinggi Nada (Pitch)</span>
+                          <span className="font-mono font-bold" style={{ color: "var(--accent)" }}>
+                            {pitch > 0 ? `+${pitch}` : pitch} Nada
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="-6"
+                          max="6"
+                          step="1"
+                          value={pitch}
+                          onChange={(e) => setPitch(parseInt(e.target.value, 10))}
+                          className="h-1.5 w-full cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    <div
+                      className="space-y-2.5 rounded-xl border p-3.5"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold">Metronome Ketukan</span>
+                        <button
+                          type="button"
+                          onClick={() => setMetronomeOn((p) => !p)}
+                          className="rounded-md px-2 py-0.5 font-mono text-[10px] font-bold"
+                          style={{
+                            backgroundColor: metronomeOn ? "var(--accent)" : "var(--bg-subtle)",
+                            color: metronomeOn ? "#ffffff" : "var(--text-muted)",
+                          }}
+                        >
+                          {metronomeOn ? "AKTIF" : "MATI"}
+                        </button>
+                      </div>
+                      <input
+                        type="range"
+                        min="60"
+                        max="200"
+                        step="1"
+                        value={customBpm}
+                        onChange={(e) => setCustomBpm(parseInt(e.target.value, 10))}
+                        className="h-1.5 w-full cursor-pointer"
+                      />
+                      <div className="flex justify-between font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
+                        <span>60 BPM</span>
+                        <span style={{ color: "var(--text-main)" }}>{customBpm} BPM</span>
+                        <span>200 BPM</span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <p className="text-[11px] font-semibold" style={{ color: "var(--text-muted)" }}>
+                        Preset Gaya Cepat
+                      </p>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {[
+                          { label: "Normal", s: 1.0, p: 0, rev: 0 },
+                          { label: "Slowed + Reverb", s: 0.85, p: -1, rev: 0.35 },
+                          { label: "Nightcore", s: 1.2, p: 2, rev: 0.08 },
+                          { label: "Latihan (0.75x)", s: 0.75, p: 0, rev: 0 },
+                        ].map((preset) => {
+                          const isSelected =
+                            Math.abs(speed - preset.s) < 0.01 &&
+                            pitch === preset.p &&
+                            Math.abs(fx.reverbWet - preset.rev) < 0.02;
+                          return (
+                            <button
+                              key={preset.label}
+                              type="button"
+                              onClick={() => {
+                                setSpeed(preset.s);
+                                setPitch(preset.p);
+                                setFx((prev) => ({ ...prev, reverbWet: preset.rev }));
+                              }}
+                              className="inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-semibold transition"
+                              style={{
+                                backgroundColor: isSelected ? "var(--ink-bg)" : "var(--bg-subtle)",
+                                borderColor: isSelected ? "var(--ink-bg)" : "var(--border-subtle)",
+                                color: isSelected ? "var(--ink-fg)" : "var(--text-main)",
+                              }}
+                            >
+                              {isSelected && (
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full"
+                                  style={{ backgroundColor: "var(--accent)" }}
+                                />
+                              )}
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSpeed(1.0);
+                        setPitch(0);
+                        setCustomBpm(metrics.bpm);
+                      }}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-semibold"
+                      style={{
+                        backgroundColor: "var(--bg-subtle)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Reset Normal
+                    </button>
+                  </div>
+                )}
+
+                {inspector === "cutter" && (
+                  <div className="space-y-4">
+                    <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                      Area oranye di gelombang suara sebelah kiri menandakan rentang yang akan diputar berulang atau disimpan saat kamu ekspor.
+                    </p>
+
+                    <div
+                      className="space-y-3 rounded-xl border p-3.5"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="font-semibold">Titik Mulai (A)</span>
+                          <span className="font-mono font-bold" style={{ color: "var(--accent)" }}>
+                            {formatTimecode(trimStart)}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0"
+                          max={Math.max(0.5, duration - 0.5)}
+                          step="0.1"
+                          value={trimStart}
+                          onChange={(e) => {
+                            const v = parseFloat(e.target.value);
+                            setTrimStart(Math.min(v, Math.max(0, trimEnd - 0.5)));
+                          }}
+                          className="h-1.5 w-full cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="font-semibold">Titik Selesai (B)</span>
+                          <span className="font-mono font-bold" style={{ color: "var(--accent)" }}>
+                            {formatTimecode(trimEnd)}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min="0.5"
+                          max={Math.max(0.5, duration)}
+                          step="0.1"
+                          value={trimEnd}
+                          onChange={(e) => {
+                            const v = parseFloat(e.target.value);
+                            setTrimEnd(Math.max(v, trimStart + 0.5));
+                          }}
+                          className="h-1.5 w-full cursor-pointer"
+                        />
+                      </div>
+
+                      <div
+                        className="flex items-center justify-between border-t pt-2 font-mono text-[11px]"
+                        style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
+                      >
+                        <span>Durasi: {formatTimecode(Math.max(0, trimEnd - trimStart))}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTrimStart(0);
+                            setTrimEnd(duration);
+                          }}
+                          className="font-bold underline"
+                          style={{ color: "var(--accent)" }}
+                        >
+                          Penuh
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setLoopEnabled((p) => !p)}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-bold transition"
+                      style={{
+                        backgroundColor: loopEnabled ? "var(--accent-soft)" : "var(--bg-subtle)",
+                        borderColor: loopEnabled ? "var(--accent)" : "var(--border-subtle)",
+                        color: loopEnabled ? "var(--accent)" : "var(--text-main)",
+                      }}
+                    >
+                      <Repeat className="h-3.5 w-3.5" />
+                      {loopEnabled ? "Ulangi Area A-B: AKTIF" : "Aktifkan Pengulangan A-B"}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleExportCustomMix}
+                      disabled={isExporting}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold text-white transition"
+                      style={{ backgroundColor: "var(--accent)" }}
+                    >
+                      {isExporting ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Download className="h-3.5 w-3.5" />
+                      )}
+                      Simpan Potongan WAV
+                    </button>
+                  </div>
+                )}
+              </div>
+            </aside>
+          )}
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* UNIVERSAL BOTTOM PLAYER DOCK (60px — Spotify / Moises Style)          */}
+      {/* ===================================================================== */}
+      {viewMode === "pro" && (
+        <footer
+          className="z-30 shrink-0 border-t backdrop-blur-md"
+          style={{
+            backgroundColor: theme === "light" ? "rgba(255,255,255,0.95)" : "rgba(25,26,29,0.95)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <div className="flex h-[60px] items-center justify-between gap-3 px-4">
+            {/* Left: Active Track + BPM Metronome + Musical Key */}
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span
+                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                style={{
+                  backgroundColor: isPlaying ? "var(--accent)" : "var(--border-strong)",
+                }}
+              />
+              <div className="hidden min-w-0 md:block">
+                <p className="max-w-[190px] truncate text-xs font-bold">{projectTitle}</p>
+                <div className="flex items-center gap-2 font-mono text-[10px]" style={{ color: "var(--text-muted)" }}>
+                  <button
+                    type="button"
+                    onClick={() => setMetronomeOn((p) => !p)}
+                    title="Nyalakan / Matikan Metronome (C)"
+                    className="inline-flex items-center gap-1 font-bold transition"
+                    style={{ color: metronomeOn ? "var(--accent)" : "var(--text-muted)" }}
+                  >
+                    <Activity className="h-3 w-3" />
+                    <span>{customBpm} BPM</span>
+                  </button>
+                  <span>·</span>
+                  <span>{metrics.musicalKey}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Center: Tactile Play / Pause + Restart + Loop + Timecode */}
+            <div className="flex items-center gap-2 sm:gap-3">
+              <button
+                type="button"
+                onClick={() => handleSeek(loopEnabled ? trimStart : 0)}
+                title="Kembali ke awal (R)"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border transition hover:opacity-80"
+                style={{
+                  backgroundColor: "var(--bg-subtle)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-main)",
+                }}
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={togglePlay}
+                disabled={tracks.length === 0 || isLoadingAudio}
+                title="Putar / Jeda (Space)"
+                className="flex h-10 w-10 items-center justify-center rounded-full shadow-sm transition hover:scale-105 disabled:opacity-40"
+                style={{ backgroundColor: "var(--ink-bg)", color: "var(--ink-fg)" }}
+              >
+                {isPlaying ? (
+                  <Pause className="h-4 w-4 fill-current" />
+                ) : (
+                  <Play className="ml-0.5 h-4 w-4 fill-current" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setLoopEnabled((p) => !p)}
+                title="Ulangi Area A-B (L)"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border transition"
+                style={{
+                  backgroundColor: loopEnabled ? "var(--accent-soft)" : "var(--bg-subtle)",
+                  borderColor: loopEnabled ? "var(--accent)" : "var(--border-subtle)",
+                  color: loopEnabled ? "var(--accent)" : "var(--text-muted)",
+                }}
+              >
+                <Repeat className="h-3.5 w-3.5" />
+              </button>
+
+              <div
+                className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-xs tabular-nums"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <span className="font-bold">{formatTimecode(currentTime)}</span>
+                <span style={{ color: "var(--text-faint)" }}>/</span>
+                <span style={{ color: "var(--text-muted)" }}>{formatTimecode(duration)}</span>
+              </div>
+            </div>
+
+            {/* Right: Crisp Live Spectrum + L/R Meter */}
+            <div className="flex items-center">
+              <SpectrumVisualizer engineRef={engineRef} isPlaying={isPlaying} theme={theme} />
+            </div>
+          </div>
+        </footer>
+      )}
+
+      {/* DISCREET SERVER & SECURITY SETTINGS MODAL */}
+      {showSettingsModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
+          style={{ backgroundColor: "rgba(0,0,0,0.48)" }}
+          onClick={() => setShowSettingsModal(false)}
+        >
+          <div
+            className="w-full max-w-lg space-y-5 rounded-3xl border p-6"
+            style={{
+              backgroundColor: "var(--bg-panel)",
+              borderColor: "var(--border-subtle)",
+              boxShadow: "var(--shadow-card)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Cpu className="h-5 w-5" style={{ color: "var(--accent)" }} />
+                <div>
+                  <h2 className="text-base font-bold">Pengaturan Mesin AI & Privasi</h2>
+                  <p className="text-xs" style={{ color: "var(--text-muted)" }}>
+                    Pilih pemrosesan gratis langsung di browser atau server backend eksternal
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSettingsModal(false)}
+                className="rounded-lg p-1.5"
+                style={{ color: "var(--text-muted)" }}
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Engine Source Toggle */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setEngineSource("browser")}
+                className="rounded-2xl border p-3 text-left transition"
+                style={{
+                  backgroundColor: engineSource === "browser" ? "var(--accent-soft)" : "var(--bg-subtle)",
+                  borderColor: engineSource === "browser" ? "var(--accent)" : "var(--border-subtle)",
+                }}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold">AI Browser (Gratis)</span>
+                  <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-600 dark:text-emerald-400">
+                    AKTIF
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  100% di browser via WebGPU/WASM. Tanpa server, Rp 0 selamanya.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setEngineSource("server")}
+                className="rounded-2xl border p-3 text-left transition"
+                style={{
+                  backgroundColor: engineSource === "server" ? "var(--accent-soft)" : "var(--bg-subtle)",
+                  borderColor: engineSource === "server" ? "var(--accent)" : "var(--border-subtle)",
+                }}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold">Server Eksternal</span>
+                  <span className="font-mono text-[9px] font-bold" style={{ color: "var(--text-faint)" }}>
+                    OPSIONAL
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                  Pakai backend FastAPI sendiri (MDX-Net & 6 Track).
+                </p>
+              </button>
+            </div>
+
+            {engineSource === "browser" ? (
+              <div
+                className="space-y-3 rounded-2xl border p-4 text-xs"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-bold">Status Model AI (HTDemucs ONNX)</span>
+                  <span
+                    className="rounded-full px-2 py-0.5 font-mono text-[10px] font-bold"
+                    style={{
+                      backgroundColor: modelCached ? "rgba(16,185,129,0.15)" : "var(--bg-subtle)",
+                      color: modelCached ? "#10b981" : "var(--text-muted)",
+                    }}
+                  >
+                    {modelCached ? "TERSIMPAN DI CACHE" : "UNDUH SAAT PAKAI (~172 MB)"}
+                  </span>
+                </div>
+                <p style={{ color: "var(--text-muted)" }}>
+                  Model AI hanya diunduh sekali dari Hugging Face Hub, lalu disimpan otomatis di cache browser (IndexedDB). File lagu kamu tidak pernah dikirim ke server mana pun.
+                </p>
+                {modelCached && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await clearBrowserModelCache();
+                      setModelCached(false);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold"
+                    style={{
+                      backgroundColor: "var(--bg-panel)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--accent)",
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Hapus Cache Model (172 MB)
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="text-xs font-semibold">Alamat Server Backend</label>
+                    <span
+                      className="rounded-full px-2 py-0.5 font-mono text-[10px] font-bold"
+                      style={{
+                        backgroundColor:
+                          serverHealth === "online"
+                            ? "rgba(16,185,129,0.15)"
+                            : "var(--accent-soft)",
+                        color: serverHealth === "online" ? "#10b981" : "var(--accent)",
+                      }}
+                    >
+                      {serverHealth === "online"
+                        ? "TERHUBUNG"
+                        : serverHealth === "offline"
+                        ? "BELUM AKTIF"
+                        : "MENGECEK..."}
+                    </span>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="url"
+                      value={apiBaseUrl}
+                      onChange={(e) => setApiBaseUrl(e.target.value)}
+                      placeholder="https://api.domain-kamu.com"
+                      className="flex-1 rounded-xl border px-3 py-2 font-mono text-xs outline-none"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-main)",
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={checkHealth}
+                      className="rounded-xl border px-4 py-2 text-xs font-bold"
+                      style={{
+                        backgroundColor: "var(--bg-subtle)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      Cek
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
+                    <KeyRound className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                    API Key (Opsional)
+                  </label>
+                  <input
+                    type="password"
+                    value={apiKey}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setApiKey(v);
+                      try {
+                        sessionStorage.setItem("urainada_api_key", v);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    placeholder="Kosongkan jika server publik"
+                    className="w-full rounded-xl border px-3 py-2 font-mono text-xs outline-none"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-main)",
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div
+              className="rounded-2xl border p-4 text-xs"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-muted)",
+              }}
+            >
+              <div className="mb-2 flex items-center gap-2 font-bold" style={{ color: "var(--text-main)" }}>
+                <Lock className="h-3.5 w-3.5 text-emerald-500" />
+                Proteksi Privasi & Keamanan Aktif
+              </div>
+              <ul className="space-y-1">
+                <li>- Pemisahan AI berjalan 100% di browser (file lagu tidak keluar dari perangkat)</li>
+                <li>- Validasi Magic-Bytes & batas 50 MB anti-file berbahaya</li>
+                <li>- Header keamanan CSP, HSTS, COOP/COEP, X-Frame-Options DENY</li>
+                <li>- Siap deploy gratis penuh di Vercel (Rp 0 selamanya)</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
