@@ -1239,7 +1239,7 @@ export default function UraiNadaPage() {
       {/* VIEW 1: MODE MUDAH (Wide 2-Column Apple Bento — Zero Empty Margins)   */}
       {/* ===================================================================== */}
       {viewMode === "simple" && (
-        <main className="mx-auto w-full max-w-7xl flex-1 space-y-5 px-4 py-6 sm:px-6 lg:px-8">
+        <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           <section className="flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
             <div>
               <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">
@@ -1788,7 +1788,7 @@ export default function UraiNadaPage() {
         <div className="flex min-h-0 flex-1 flex-col md:flex-row md:overflow-hidden">
           {/* PANE 1: LEFT MACOS SIDEBAR */}
           <aside
-            className="flex shrink-0 flex-row items-center gap-2 overflow-x-auto border-b px-3 py-2 md:w-52 md:flex-col md:items-stretch md:justify-between md:overflow-y-auto md:border-r md:border-b-0 md:p-3"
+            className="flex shrink-0 flex-row items-center gap-2 overflow-x-auto border-b px-3 py-2 md:w-52 md:flex-col md:items-stretch md:justify-between md:overflow-y-auto md:border-r md:border-b-0 md:px-3 md:pt-4 md:pb-3"
             style={{
               backgroundColor: theme === "light" ? "#efeee9" : "#151619",
               borderColor: "var(--border-subtle)",
@@ -2157,10 +2157,16 @@ export default function UraiNadaPage() {
                   </div>
                 )}
 
-                {/* Unified macOS Multi-Track Timeline Canvas (All 4 Tracks Fit Cleanly!) */}
-                <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
+                {/* Unified macOS Multi-Track Timeline Canvas (Centered when empty, full-bleed when active!) */}
+                <div
+                  className={`flex min-h-0 flex-1 flex-col overflow-y-auto ${
+                    tracks.length === 0 && !isLoadingAudio ? "p-5 sm:p-8" : "p-3 sm:p-4"
+                  }`}
+                >
                   <div
-                    className="overflow-hidden rounded-2xl border"
+                    className={`overflow-hidden rounded-2xl border ${
+                      tracks.length === 0 && !isLoadingAudio ? "mx-auto my-auto w-full max-w-3xl" : "w-full"
+                    }`}
                     style={{
                       backgroundColor: "var(--bg-panel)",
                       borderColor: "var(--border-subtle)",
