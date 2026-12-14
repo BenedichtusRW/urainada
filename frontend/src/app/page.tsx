@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Cpu,
   Download,
@@ -36,15 +37,17 @@ import {
 } from "lucide-react";
 import {
   analyzeAudioMetrics,
+  audioBufferToMp3Blob,
   audioBufferToWavBlob,
   extractPeaks,
   generateStudioDemoStems,
-  renderMixdownToWav,
+  renderMixdownToAudio,
   STEM_PRESETS,
   StudioAudioEngine,
   validateAudioFileClient,
   type AudioMetrics,
   type EqSettings,
+  type ExportFormat,
   type StemKey,
   type StemTrack,
   type StudioFxSettings,
@@ -103,11 +106,58 @@ interface HistoryItem {
   stems: Record<string, string>;
 }
 
+interface PublicStats {
+  configured: boolean;
+  views: number;
+  separations: number;
+  exports: number;
+}
+
 const DEFAULT_API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:7860";
 const HISTORY_KEY = "urainada_history_v1";
 const THEME_KEY = "urainada_theme_v1";
 const VIEW_KEY = "urainada_view_v1";
 const ENGINE_KEY = "urainada_engine_v1";
+const LOCAL_STATS_KEY = "urainada_local_stats_v1";
+const VISIT_SESSION_KEY = "urainada_visit_counted_v1";
+
+function formatStatCount(n: number): string {
+  return n.toLocaleString("id-ID");
+}
+
+function readLocalFallbackStats(): PublicStats {
+  try {
+    const raw = localStorage.getItem(LOCAL_STATS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PublicStats>;
+      return {
+        configured: false,
+        views: Number(parsed.views) || 0,
+        separations: Number(parsed.separations) || 0,
+        exports: Number(parsed.exports) || 0,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { configured: false, views: 0, separations: 0, exports: 0 };
+}
+
+function bumpLocalFallbackStats(event: "view" | "separate" | "export"): PublicStats {
+  const cur = readLocalFallbackStats();
+  const next: PublicStats = {
+    configured: false,
+    views: cur.views + (event === "view" ? 1 : 0),
+    separations: cur.separations + (event === "separate" ? 1 : 0),
+    exports: cur.exports + (event === "export" ? 1 : 0),
+  };
+  try {
+    localStorage.setItem(LOCAL_STATS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
 
 function formatClock(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "0:00";
@@ -212,6 +262,9 @@ export default function UraiNadaPage() {
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
   const [isExporting, setIsExporting] = useState(false);
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const [exportingStemId, setExportingStemId] = useState<string | null>(null);
+  const [publicStats, setPublicStats] = useState<PublicStats | null>(null);
 
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [localHistory, setLocalHistory] = useState<LocalHistoryMeta[]>([]);
@@ -289,6 +342,26 @@ export default function UraiNadaPage() {
     }
   }, []);
 
+  const recordPublicStat = useCallback(async (event: "view" | "separate" | "export") => {
+    try {
+      const res = await fetch("/api/stats", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ event }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as PublicStats;
+        if (data.configured) {
+          setPublicStats(data);
+          return;
+        }
+      }
+    } catch {
+      // ignore network error and use local fallback
+    }
+    setPublicStats(bumpLocalFallbackStats(event));
+  }, []);
+
   useEffect(() => {
     try {
       const savedTheme = localStorage.getItem(THEME_KEY) as ThemeMode | null;
@@ -313,11 +386,36 @@ export default function UraiNadaPage() {
     listLocalHistoryMeta().then(setLocalHistory);
     engineRef.current = new StudioAudioEngine();
 
+    let alreadyVisited = false;
+    try {
+      alreadyVisited = sessionStorage.getItem(VISIT_SESSION_KEY) === "1";
+      if (!alreadyVisited) sessionStorage.setItem(VISIT_SESSION_KEY, "1");
+    } catch {
+      // ignore
+    }
+
+    if (!alreadyVisited) {
+      void recordPublicStat("view");
+    } else {
+      fetch("/api/stats")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: PublicStats | null) => {
+          if (data && data.configured) {
+            setPublicStats(data);
+          } else {
+            setPublicStats(readLocalFallbackStats());
+          }
+        })
+        .catch(() => {
+          setPublicStats(readLocalFallbackStats());
+        });
+    }
+
     return () => {
       stopTimers();
       engineRef.current?.destroy();
     };
-  }, [stopTimers]);
+  }, [stopTimers, recordPublicStat]);
 
   const checkHealth = useCallback(async () => {
     setServerHealth("checking");
@@ -768,6 +866,7 @@ export default function UraiNadaPage() {
         setJobStatus("done");
         setProgressPercent(100);
         setStatusMessage(`Selesai dipisahkan di browser (${result.provider}).`);
+        void recordPublicStat("separate");
 
         const refBuf =
           result.tracks4.find((t) => t.key === "drums")?.buffer ?? result.tracks4[0].buffer;
@@ -882,6 +981,7 @@ export default function UraiNadaPage() {
             });
 
             await loadRemoteStems(stemMap, targetFile.name);
+            void recordPublicStat("separate");
           } else if (job.status === "error") {
             stopTimers();
             setJobStatus("error");
@@ -994,26 +1094,43 @@ export default function UraiNadaPage() {
     }
   };
 
-  const handleExportCustomMix = async () => {
+  const handleExportCustomMix = async (format: ExportFormat = "mp3") => {
     if (tracks.length === 0) return;
+    setShowExportMenu(false);
     setIsExporting(true);
     setErrorMessage(null);
     try {
       const start = Math.max(0, trimStart);
       const end = trimEnd > start + 0.2 ? trimEnd : duration;
-      const wavBlob = await renderMixdownToWav(tracks, eq, fx, speed, pitch, start, end);
+      const audioBlob = await renderMixdownToAudio(tracks, eq, fx, speed, pitch, start, end, format);
       const safeName = projectTitle.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]+/g, "_");
-      triggerBlobDownload(wavBlob, `${safeName}_urainada.wav`);
+      triggerBlobDownload(audioBlob, `${safeName}_urainada.${format}`);
+      void recordPublicStat("export");
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Gagal menyimpan file WAV.");
+      setErrorMessage(
+        err instanceof Error ? err.message : `Gagal menyimpan file ${format.toUpperCase()}.`
+      );
     } finally {
       setIsExporting(false);
     }
   };
 
-  const handleDownloadSingleStem = (track: StemTrack) => {
-    const blob = audioBufferToWavBlob(track.buffer);
-    triggerBlobDownload(blob, track.downloadName);
+  const handleDownloadSingleStem = async (track: StemTrack, format: ExportFormat = "wav") => {
+    const stemToken = `${track.key}:${format}`;
+    setExportingStemId(stemToken);
+    try {
+      const blob =
+        format === "mp3"
+          ? await audioBufferToMp3Blob(track.buffer, 192)
+          : audioBufferToWavBlob(track.buffer);
+      const baseName = track.downloadName.replace(/\.[^.]+$/, "");
+      triggerBlobDownload(blob, `${baseName}.${format}`);
+      void recordPublicStat("export");
+    } catch {
+      setErrorMessage(`Gagal mengunduh track ${track.label} (${format.toUpperCase()}).`);
+    } finally {
+      setExportingStemId(null);
+    }
   };
 
   const toggleInspector = (panel: Exclude<InspectorPanel, null>) => {
@@ -1213,24 +1330,90 @@ export default function UraiNadaPage() {
               />
             </button>
 
-            <button
-              type="button"
-              onClick={handleExportCustomMix}
-              disabled={tracks.length === 0 || isExporting}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-bold transition disabled:opacity-40 sm:px-3"
-              style={{
-                backgroundColor: "var(--ink-bg)",
-                color: "var(--ink-fg)",
-              }}
-            >
-              {isExporting ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Download className="h-3.5 w-3.5" />
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowExportMenu((prev) => !prev)}
+                disabled={tracks.length === 0 || isExporting}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-bold transition disabled:opacity-40 sm:px-3"
+                style={{
+                  backgroundColor: "var(--ink-bg)",
+                  color: "var(--ink-fg)",
+                }}
+              >
+                {isExporting ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+                <span className="sm:hidden">Simpan</span>
+                <span className="hidden sm:inline">Simpan Audio</span>
+                <ChevronDown className="h-3 w-3 opacity-75" />
+              </button>
+
+              {showExportMenu && (
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setShowExportMenu(false)}
+                  />
+                  <div
+                    className="absolute right-0 top-10 z-50 w-60 space-y-1 rounded-2xl border p-1.5 shadow-xl"
+                    style={{
+                      backgroundColor: "var(--bg-panel)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void handleExportCustomMix("mp3")}
+                      className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left transition hover:opacity-85"
+                      style={{ backgroundColor: "var(--accent-soft)" }}
+                    >
+                      <div>
+                        <p className="text-xs font-bold" style={{ color: "var(--text-main)" }}>
+                          Unduh MP3 (Ringan)
+                        </p>
+                        <p className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                          192 kbps · Cocok untuk HP & WhatsApp
+                        </p>
+                      </div>
+                      <span
+                        className="rounded px-1.5 py-0.5 font-mono text-[10px] font-bold text-white"
+                        style={{ backgroundColor: "var(--accent)" }}
+                      >
+                        MP3
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleExportCustomMix("wav")}
+                      className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left transition hover:opacity-85"
+                      style={{ backgroundColor: "var(--bg-canvas)" }}
+                    >
+                      <div>
+                        <p className="text-xs font-bold" style={{ color: "var(--text-main)" }}>
+                          Unduh WAV (Studio)
+                        </p>
+                        <p className="text-[10px]" style={{ color: "var(--text-muted)" }}>
+                          Lossless 16-bit · Kualitas penuh
+                        </p>
+                      </div>
+                      <span
+                        className="rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold"
+                        style={{
+                          borderColor: "var(--border-strong)",
+                          color: "var(--text-main)",
+                        }}
+                      >
+                        WAV
+                      </span>
+                    </button>
+                  </div>
+                </>
               )}
-              <span className="sm:hidden">WAV</span>
-              <span className="hidden sm:inline">Simpan WAV</span>
-            </button>
+            </div>
           </div>
         </div>
       </header>
@@ -1464,7 +1647,7 @@ export default function UraiNadaPage() {
                     <MicOff className="h-4 w-4" />
                     <span>{fx.karaokeCenterCut ? "Karaoke Cepat Lokal: AKTIF" : "Coba Karaoke Cepat Lokal"}</span>
                   </button>
-                ) : (
+                ) : tracks.length > 0 ? (
                   <button
                     type="button"
                     onClick={loadDemoSession}
@@ -1478,7 +1661,7 @@ export default function UraiNadaPage() {
                     <Music className="h-4 w-4" />
                     <span>Muat Lagu Contoh</span>
                   </button>
-                )}
+                ) : null}
               </div>
 
               {errorMessage && (
@@ -1757,18 +1940,41 @@ export default function UraiNadaPage() {
                               </span>
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadSingleStem(track)}
-                              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition"
-                              style={{
-                                backgroundColor: "var(--bg-panel)",
-                                borderColor: "var(--border-subtle)",
-                              }}
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                              WAV
-                            </button>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadSingleStem(track, "mp3")}
+                                disabled={exportingStemId !== null}
+                                className="inline-flex items-center justify-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold text-white transition hover:opacity-90 disabled:opacity-50"
+                                style={{ backgroundColor: "var(--accent)" }}
+                                title={`Unduh ${track.label} sebagai MP3 ringan`}
+                              >
+                                {exportingStemId === `${track.key}:mp3` ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Download className="h-3 w-3" />
+                                )}
+                                MP3
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadSingleStem(track, "wav")}
+                                disabled={exportingStemId !== null}
+                                className="inline-flex items-center justify-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition hover:opacity-85 disabled:opacity-50"
+                                style={{
+                                  backgroundColor: "var(--bg-panel)",
+                                  borderColor: "var(--border-subtle)",
+                                }}
+                                title={`Unduh ${track.label} sebagai WAV kualitas studio`}
+                              >
+                                {exportingStemId === `${track.key}:wav` ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Download className="h-3 w-3" />
+                                )}
+                                WAV
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
@@ -1778,6 +1984,49 @@ export default function UraiNadaPage() {
               )}
             </section>
           </div>
+
+          {publicStats && (
+            <div className="flex justify-center pt-1">
+              <div
+                title={
+                  publicStats.configured
+                    ? "Statistik penggunaan publik secara langsung"
+                    : "Mode statistik lokal (hubungkan Upstash Redis di Vercel Storage untuk hitungan global)"
+                }
+                className="inline-flex flex-wrap items-center justify-center gap-x-4 gap-y-1 rounded-full border px-4 py-1.5 font-mono text-[11px]"
+                style={{
+                  backgroundColor: "var(--bg-panel)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-muted)",
+                }}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ backgroundColor: publicStats.configured ? "#10b981" : "#f59e0b" }}
+                  />
+                  <strong style={{ color: "var(--text-main)" }}>
+                    {formatStatCount(publicStats.views)}
+                  </strong>{" "}
+                  Kunjungan
+                </span>
+                <span style={{ color: "var(--border-strong)" }}>·</span>
+                <span>
+                  <strong style={{ color: "var(--text-main)" }}>
+                    {formatStatCount(publicStats.separations)}
+                  </strong>{" "}
+                  Lagu Dipisah
+                </span>
+                <span style={{ color: "var(--border-strong)" }}>·</span>
+                <span>
+                  <strong style={{ color: "var(--text-main)" }}>
+                    {formatStatCount(publicStats.exports)}
+                  </strong>{" "}
+                  Unduhan
+                </span>
+              </div>
+            </div>
+          )}
         </main>
       )}
 
@@ -1915,9 +2164,45 @@ export default function UraiNadaPage() {
 
             {/* Pinned Sidebar Footer (Always Visible Inside Locked macOS Viewport!) */}
             <div
-              className="hidden border-t pt-3 pb-8 md:block"
+              className="hidden space-y-2 border-t pt-3 pb-8 md:block"
               style={{ borderColor: "var(--border-subtle)" }}
             >
+              {publicStats && (
+                <div
+                  title={
+                    publicStats.configured
+                      ? "Statistik penggunaan publik secara langsung"
+                      : "Mode statistik lokal (hubungkan Upstash Redis di Vercel Storage untuk hitungan global)"
+                  }
+                  className="rounded-xl border p-2.5 font-mono text-[10px]"
+                  style={{
+                    backgroundColor: "var(--bg-panel)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  <div className="mb-1.5 flex items-center gap-1.5 font-sans text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--text-faint)" }}>
+                    <span
+                      className="h-1.5 w-1.5 rounded-full"
+                      style={{ backgroundColor: publicStats.configured ? "#10b981" : "#f59e0b" }}
+                    />
+                    <span>Statistik Web</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Kunjungan</span>
+                    <strong style={{ color: "var(--text-main)" }}>{formatStatCount(publicStats.views)}</strong>
+                  </div>
+                  <div className="mt-1 flex justify-between">
+                    <span>Lagu Dipisah</span>
+                    <strong style={{ color: "var(--text-main)" }}>{formatStatCount(publicStats.separations)}</strong>
+                  </div>
+                  <div className="mt-1 flex justify-between">
+                    <span>Unduhan</span>
+                    <strong style={{ color: "var(--text-main)" }}>{formatStatCount(publicStats.exports)}</strong>
+                  </div>
+                </div>
+              )}
+
               <div
                 className="rounded-xl border p-2.5 font-mono text-[10px]"
                 style={{
@@ -2343,6 +2628,42 @@ export default function UraiNadaPage() {
                                 </button>
                               ))}
                             </div>
+                          </div>
+                        )}
+
+                        {publicStats && (
+                          <div
+                            className="mt-6 inline-flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-full border px-3.5 py-1 font-mono text-[10px] md:hidden"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-subtle)",
+                              color: "var(--text-muted)",
+                            }}
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <span
+                                className="h-1.5 w-1.5 rounded-full"
+                                style={{ backgroundColor: publicStats.configured ? "#10b981" : "#f59e0b" }}
+                              />
+                              <strong style={{ color: "var(--text-main)" }}>
+                                {formatStatCount(publicStats.views)}
+                              </strong>{" "}
+                              Kunjungan
+                            </span>
+                            <span style={{ color: "var(--border-strong)" }}>·</span>
+                            <span>
+                              <strong style={{ color: "var(--text-main)" }}>
+                                {formatStatCount(publicStats.separations)}
+                              </strong>{" "}
+                              Dipisah
+                            </span>
+                            <span style={{ color: "var(--border-strong)" }}>·</span>
+                            <span>
+                              <strong style={{ color: "var(--text-main)" }}>
+                                {formatStatCount(publicStats.exports)}
+                              </strong>{" "}
+                              Unduhan
+                            </span>
                           </div>
                         )}
                       </div>
@@ -2919,20 +3240,36 @@ export default function UraiNadaPage() {
                       {loopEnabled ? "Ulangi Area A-B: AKTIF" : "Aktifkan Pengulangan A-B"}
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={handleExportCustomMix}
-                      disabled={isExporting}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold text-white transition"
-                      style={{ backgroundColor: "var(--accent)" }}
-                    >
-                      {isExporting ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void handleExportCustomMix("mp3")}
+                        disabled={isExporting}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold text-white transition hover:opacity-90 disabled:opacity-50"
+                        style={{ backgroundColor: "var(--accent)" }}
+                      >
+                        {isExporting ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Download className="h-3.5 w-3.5" />
+                        )}
+                        Potongan MP3
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleExportCustomMix("wav")}
+                        disabled={isExporting}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-bold transition hover:opacity-85 disabled:opacity-50"
+                        style={{
+                          backgroundColor: "var(--bg-subtle)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--text-main)",
+                        }}
+                      >
                         <Download className="h-3.5 w-3.5" />
-                      )}
-                      Simpan Potongan WAV
-                    </button>
+                        Potongan WAV
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>

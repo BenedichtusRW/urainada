@@ -373,14 +373,64 @@ export function audioBufferToWavBlob(buffer: AudioBuffer): Blob {
   return new Blob([arrayBuffer], { type: "audio/wav" });
 }
 
-export async function renderMixdownToWav(
+export type ExportFormat = "mp3" | "wav";
+
+function float32ToInt16Chunk(src: Float32Array, start: number, end: number): Int16Array {
+  const len = end - start;
+  const out = new Int16Array(len);
+  for (let i = 0; i < len; i++) {
+    const s = Math.max(-1, Math.min(1, src[start + i]));
+    out[i] = s < 0 ? Math.round(s * 0x8000) : Math.round(s * 0x7fff);
+  }
+  return out;
+}
+
+export async function audioBufferToMp3Blob(buffer: AudioBuffer, kbps = 192): Promise<Blob> {
+  const { Mp3Encoder } = await import("@breezystack/lamejs");
+  const numChannels = Math.min(2, buffer.numberOfChannels);
+  const sampleRate = buffer.sampleRate;
+  const encoder = new Mp3Encoder(numChannels, sampleRate, kbps);
+
+  const left = buffer.getChannelData(0);
+  const right = numChannels > 1 ? buffer.getChannelData(1) : null;
+  const totalSamples = buffer.length;
+  const blockSize = 1152;
+  const mp3Parts: BlobPart[] = [];
+
+  let chunkIdx = 0;
+  for (let i = 0; i < totalSamples; i += blockSize) {
+    const end = Math.min(totalSamples, i + blockSize);
+    const leftChunk = float32ToInt16Chunk(left, i, end);
+    const rightChunk = right ? float32ToInt16Chunk(right, i, end) : undefined;
+    const encoded = rightChunk
+      ? encoder.encodeBuffer(leftChunk, rightChunk)
+      : encoder.encodeBuffer(leftChunk);
+    if (encoded.length > 0) {
+      mp3Parts.push(new Uint8Array(encoded));
+    }
+    chunkIdx++;
+    if (chunkIdx % 250 === 0) {
+      await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  const tail = encoder.flush();
+  if (tail.length > 0) {
+    mp3Parts.push(new Uint8Array(tail));
+  }
+
+  return new Blob(mp3Parts, { type: "audio/mpeg" });
+}
+
+export async function renderMixdownToAudio(
   tracks: StemTrack[],
   eq: EqSettings,
   fx: StudioFxSettings,
   speed: number,
   pitchSemitones: number,
   trimStart: number,
-  trimEnd: number
+  trimEnd: number,
+  format: ExportFormat = "wav"
 ): Promise<Blob> {
   if (tracks.length === 0) {
     throw new Error("Tidak ada track audio untuk di-export.");
@@ -468,7 +518,19 @@ export async function renderMixdownToWav(
   }
 
   const rendered = await offline.startRendering();
-  return audioBufferToWavBlob(rendered);
+  return format === "mp3" ? audioBufferToMp3Blob(rendered, 192) : audioBufferToWavBlob(rendered);
+}
+
+export async function renderMixdownToWav(
+  tracks: StemTrack[],
+  eq: EqSettings,
+  fx: StudioFxSettings,
+  speed: number,
+  pitchSemitones: number,
+  trimStart: number,
+  trimEnd: number
+): Promise<Blob> {
+  return renderMixdownToAudio(tracks, eq, fx, speed, pitchSemitones, trimStart, trimEnd, "wav");
 }
 
 /**
