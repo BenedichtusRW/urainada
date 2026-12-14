@@ -103,8 +103,8 @@ async function downloadModelWithProgress(
 ): Promise<ArrayBuffer> {
   onProgress({
     phase: "download",
-    percent: 0,
-    message: "Mengunduh model AI HTDemucs (sekali saja, ~172 MB)...",
+    percent: 2,
+    message: "Langkah 1/3 · Mengunduh model AI (sekali saja, ~172 MB)...",
   });
 
   const res = await fetch(MODEL_URL, { mode: "cors" });
@@ -117,7 +117,7 @@ async function downloadModelWithProgress(
 
   if (!res.body) {
     const buf = await res.arrayBuffer();
-    onProgress({ phase: "download", percent: 100, message: "Model AI selesai diunduh." });
+    onProgress({ phase: "download", percent: 55, message: "Langkah 1/3 · Model AI selesai diunduh." });
     return buf;
   }
 
@@ -135,13 +135,14 @@ async function downloadModelWithProgress(
       const now = performance.now();
       if (now - lastReport > 120 || loaded >= total) {
         lastReport = now;
-        const pct = Math.min(99, Math.round((loaded / total) * 100));
+        const dlRatio = Math.min(1, loaded / total);
+        const uiPct = Math.min(54, Math.max(2, Math.round(dlRatio * 54)));
         const loadedMb = (loaded / (1024 * 1024)).toFixed(1);
         const totalMb = (total / (1024 * 1024)).toFixed(1);
         onProgress({
           phase: "download",
-          percent: pct,
-          message: `Mengunduh model AI (sekali saja): ${loadedMb} / ${totalMb} MB (${pct}%)`,
+          percent: uiPct,
+          message: `Langkah 1/3 · Mengunduh model AI (sekali saja): ${loadedMb} / ${totalMb} MB`,
         });
       }
     }
@@ -156,8 +157,8 @@ async function downloadModelWithProgress(
 
   onProgress({
     phase: "download",
-    percent: 100,
-    message: "Menyimpan model AI ke cache browser...",
+    percent: 56,
+    message: "Langkah 1/3 · Menyimpan model AI ke cache browser...",
   });
 
   await saveModelBufferToCache(combined.buffer);
@@ -221,24 +222,40 @@ export async function separateInBrowserWithDemucs(
   mode: "2stems" | "4stems",
   onProgress: (p: BrowserAiProgress) => void
 ): Promise<{ tracks: StemTrack[]; provider: string }> {
+  let baseSepPct = 15;
+
   // 1. Load & initialize ONNX Runtime + DemucsProcessor once
   if (!cachedProcessor) {
     onProgress({
       phase: "cache",
-      percent: 5,
+      percent: 2,
       message: "Memeriksa cache model AI di browser...",
     });
 
     let modelBuffer = await getCachedModelBuffer();
     if (!modelBuffer) {
       modelBuffer = await downloadModelWithProgress(onProgress);
+      baseSepPct = 70;
+    } else {
+      baseSepPct = 20;
     }
+
+    const isSecure = typeof self !== "undefined" && Boolean(self.isSecureContext);
+    const hasWebGpu = await detectWebGpuAvailable();
+    const isIsolated = typeof self !== "undefined" && Boolean(self.crossOriginIsolated);
 
     onProgress({
       phase: "init",
-      percent: 15,
-      message: "Menyiapkan mesin AI WebGPU / WebAssembly...",
+      percent: baseSepPct - 10,
+      message: hasWebGpu
+        ? "Langkah 2/3 · Memuat runtime WebGPU & menyusun graf AI (sekitar 5-15 detik)..."
+        : isSecure
+        ? "Langkah 2/3 · Memuat runtime WASM & menyusun graf AI..."
+        : "Langkah 2/3 · Mode HTTP tidak aman (WASM lambat) — buka http://localhost:3000 atau HTTPS untuk WebGPU cepat...",
     });
+
+    // Yield 1 frame so UI paints the status before heavy initialization
+    await new Promise((r) => setTimeout(r, 30));
 
     const [ort, { DemucsProcessor }] = await Promise.all([
       import("onnxruntime-web"),
@@ -246,15 +263,23 @@ export async function separateInBrowserWithDemucs(
     ]);
 
     ort.env.wasm.wasmPaths = ORT_WASM_CDN;
-    const isIsolated = typeof self !== "undefined" && Boolean(self.crossOriginIsolated);
     ort.env.wasm.numThreads = isIsolated
       ? Math.min(4, Math.max(1, navigator.hardwareConcurrency || 2))
       : 1;
     ort.env.wasm.simd = true;
 
-    const hasWebGpu = await detectWebGpuAvailable();
     const providers = hasWebGpu ? ["webgpu", "wasm"] : ["wasm"];
     cachedProviderLabel = hasWebGpu ? "WebGPU" : isIsolated ? "WASM Multi-Thread" : "WASM";
+
+    const reportSegment = (ev: import("demucs-web").DemucsProgressEvent) => {
+      const span = 99 - baseSepPct;
+      const uiPct = Math.min(99, Math.round(baseSepPct + ev.progress * span));
+      onProgress({
+        phase: "separate",
+        percent: uiPct,
+        message: `Langkah 3/3 · Memisahkan audio (${cachedProviderLabel}) — bagian ${ev.currentSegment}/${ev.totalSegments}`,
+      });
+    };
 
     const processor = new DemucsProcessor({
       ort,
@@ -262,20 +287,12 @@ export async function separateInBrowserWithDemucs(
         executionProviders: providers,
         graphOptimizationLevel: "basic",
       },
-      onProgress: (ev) => {
-        const pct = Math.min(99, Math.max(1, Math.round(ev.progress * 100)));
-        onProgress({
-          phase: "separate",
-          percent: pct,
-          message: `Memisahkan audio di browser (${cachedProviderLabel}) — segmen ${ev.currentSegment}/${ev.totalSegments} (${pct}%)`,
-        });
-      },
+      onProgress: reportSegment,
     });
 
     try {
       await processor.loadModel(modelBuffer);
     } catch {
-      // Fallback cleanly to pure WASM if WebGPU shader compilation fails on a given GPU driver
       if (hasWebGpu) {
         cachedProviderLabel = isIsolated ? "WASM Multi-Thread" : "WASM";
         const wasmProcessor = new DemucsProcessor({
@@ -284,14 +301,7 @@ export async function separateInBrowserWithDemucs(
             executionProviders: ["wasm"],
             graphOptimizationLevel: "basic",
           },
-          onProgress: (ev) => {
-            const pct = Math.min(99, Math.max(1, Math.round(ev.progress * 100)));
-            onProgress({
-              phase: "separate",
-              percent: pct,
-              message: `Memisahkan audio di browser (${cachedProviderLabel}) — segmen ${ev.currentSegment}/${ev.totalSegments} (${pct}%)`,
-            });
-          },
+          onProgress: reportSegment,
         });
         await wasmProcessor.loadModel(modelBuffer);
         cachedProcessor = wasmProcessor;
@@ -304,14 +314,15 @@ export async function separateInBrowserWithDemucs(
       cachedProcessor = processor;
     }
   } else {
-    // Rebind progress callback for the current separation run
+    baseSepPct = 10;
     (cachedProcessor as unknown as { onProgress: (ev: import("demucs-web").DemucsProgressEvent) => void }).onProgress =
       (ev) => {
-        const pct = Math.min(99, Math.max(1, Math.round(ev.progress * 100)));
+        const span = 99 - baseSepPct;
+        const uiPct = Math.min(99, Math.round(baseSepPct + ev.progress * span));
         onProgress({
           phase: "separate",
-          percent: pct,
-          message: `Memisahkan audio di browser (${cachedProviderLabel}) — segmen ${ev.currentSegment}/${ev.totalSegments} (${pct}%)`,
+          percent: uiPct,
+          message: `Memisahkan audio (${cachedProviderLabel}) — bagian ${ev.currentSegment}/${ev.totalSegments}`,
         });
       };
   }
@@ -319,17 +330,13 @@ export async function separateInBrowserWithDemucs(
   // 2. Resample to 44.1kHz stereo
   onProgress({
     phase: "resample",
-    percent: 2,
-    message: "Menyiapkan sinyal stereo 44.1 kHz...",
+    percent: baseSepPct,
+    message: `Langkah 3/3 · Menyiapkan audio & mulai memisahkan (${cachedProviderLabel})...`,
   });
+  await new Promise((r) => setTimeout(r, 20));
   const { left, right } = await resampleToStereo44100(sourceBuffer);
 
   // 3. Run HTDemucs AI inference in browser
-  onProgress({
-    phase: "separate",
-    percent: 4,
-    message: `Memulai pemisahan AI (${cachedProviderLabel})...`,
-  });
   const separated = await cachedProcessor.separate(left, right);
 
   const makeTrack = (key: StemKey, l: Float32Array, r: Float32Array): StemTrack => {

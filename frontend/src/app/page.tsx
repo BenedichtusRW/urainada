@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  AudioWaveform,
   CheckCircle2,
   Clock,
   Cpu,
@@ -58,6 +57,7 @@ import {
 import SpectrumVisualizer from "@/components/SpectrumVisualizer";
 import TrackWaveformCanvas from "@/components/TrackWaveformCanvas";
 import EqPanel from "@/components/EqPanel";
+import UraiNadaLogo from "@/components/UraiNadaLogo";
 
 type ViewMode = "simple" | "pro";
 type ThemeMode = "light" | "dark";
@@ -865,12 +865,7 @@ export default function UraiNadaPage() {
           {/* Left: Brand + View Switcher */}
           <div className="flex items-center gap-3">
             <div className="flex items-center gap-2.5">
-              <div
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-white"
-                style={{ backgroundColor: "var(--accent)" }}
-              >
-                <AudioWaveform className="h-4 w-4" />
-              </div>
+              <UraiNadaLogo className="h-8 w-8 shrink-0" />
               <span className="text-sm font-extrabold tracking-tight sm:text-base">UraiNada</span>
             </div>
 
@@ -1433,12 +1428,12 @@ export default function UraiNadaPage() {
               borderColor: "var(--border-subtle)",
             }}
           >
-            <div className="flex flex-row items-center gap-1 md:flex-col md:items-stretch md:gap-4">
+            <div className="flex flex-row items-center gap-2 md:flex-col md:items-stretch md:gap-4">
               {/* Refined Subtle Open-File Action (No competing orange button!) */}
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="flex shrink-0 items-center justify-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition hover:opacity-85 md:w-full"
+                className="flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-bold transition hover:opacity-85 md:w-full"
                 style={{
                   backgroundColor: "var(--bg-panel)",
                   borderColor: "var(--border-strong)",
@@ -1450,7 +1445,7 @@ export default function UraiNadaPage() {
               </button>
 
               {/* Group 1: WORKSPACE (Switches Center View Immediately) */}
-              <div className="flex flex-row gap-1 md:flex-col">
+              <div className="flex shrink-0 flex-row gap-1.5 md:flex-col">
                 <p
                   className="mb-1 hidden px-2.5 font-mono text-[10px] font-bold uppercase tracking-wider md:block"
                   style={{ color: "var(--text-faint)" }}
@@ -1503,7 +1498,7 @@ export default function UraiNadaPage() {
               </div>
 
               {/* Group 2: INSPEKTOR KANAN (Slides Open Right Panel Immediately Beside Tracks) */}
-              <div className="flex flex-row gap-1 md:flex-col">
+              <div className="flex shrink-0 flex-row gap-1.5 md:flex-col">
                 <p
                   className="mb-1 hidden px-2.5 font-mono text-[10px] font-bold uppercase tracking-wider md:block"
                   style={{ color: "var(--text-faint)" }}

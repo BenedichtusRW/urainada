@@ -19,7 +19,7 @@ const securityHeaders = [
       "img-src 'self' data: blob:",
       "font-src 'self' data: https://fonts.gstatic.com",
       "media-src 'self' blob: data: https:",
-      "connect-src 'self' blob: data: https: http://127.0.0.1:* http://localhost:* http://192.168.*:*",
+      "connect-src 'self' blob: data: https: http://127.0.0.1:* http://localhost:*",
       "object-src 'none'",
       "base-uri 'self'",
       "frame-ancestors 'none'",
