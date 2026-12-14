@@ -1550,7 +1550,11 @@ export default function UraiNadaPage() {
                       <p className="font-mono text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--text-faint)" }}>
                         Lanjutkan dari Riwayat Browser
                       </p>
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div
+                        className={`grid gap-2 ${
+                          localHistory.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"
+                        }`}
+                      >
                         {localHistory.slice(0, 4).map((item) => (
                           <button
                             key={item.id}
@@ -1911,19 +1915,9 @@ export default function UraiNadaPage() {
 
             {/* Pinned Sidebar Footer (Always Visible Inside Locked macOS Viewport!) */}
             <div
-              className="hidden space-y-2 border-t pt-3 pb-8 md:block"
+              className="hidden border-t pt-3 pb-8 md:block"
               style={{ borderColor: "var(--border-subtle)" }}
             >
-              <button
-                type="button"
-                onClick={loadDemoSession}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition hover:opacity-80"
-                style={{ color: "var(--text-muted)" }}
-              >
-                <Music className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                <span>Muat Lagu Contoh</span>
-              </button>
-
               <div
                 className="rounded-xl border p-2.5 font-mono text-[10px]"
                 style={{
@@ -1955,7 +1949,8 @@ export default function UraiNadaPage() {
             {/* =============================================================== */}
             {workspaceView === "mixer" && (
               <div className="flex min-h-0 flex-1 flex-col">
-                {/* Slim Single-Row Action Bar (No awkward 2-row box!) */}
+                {/* Slim Single-Row Action Bar (Shown only when tracks are loaded) */}
+                {tracks.length > 0 && (
                 <div
                   className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5"
                   style={{
@@ -2110,6 +2105,7 @@ export default function UraiNadaPage() {
                     </button>
                   </div>
                 </div>
+                )}
 
                 {/* Progress / Error Notices */}
                 {isBusy && (
@@ -2233,7 +2229,40 @@ export default function UraiNadaPage() {
                           Seret file lagu ke sini atau klik tombol di bawah. Mendukung MP3, WAV, FLAC, OGG, dan M4A hingga 50 MB — 100% diproses di perangkat Anda.
                         </p>
 
-                        <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                        {/* Compact Mode Picker inside Empty State (Zero duplicate top toolbar!) */}
+                        <div
+                          className="mt-5 inline-flex select-none rounded-xl border p-1"
+                          style={{
+                            backgroundColor: "var(--bg-subtle)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        >
+                          {(
+                            [
+                              { id: "2stems" as const, label: "2 Track (Karaoke)" },
+                              { id: "4stems" as const, label: "4 Track (Band)" },
+                              ...(engineSource === "server"
+                                ? [{ id: "6stems" as const, label: "6 Track" }]
+                                : []),
+                            ]
+                          ).map((m) => (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => handleSeparationModeChange(m.id)}
+                              className="select-none rounded-lg px-3 py-1.5 text-xs font-bold transition"
+                              style={{
+                                backgroundColor: separationMode === m.id ? "var(--bg-panel)" : "transparent",
+                                color: separationMode === m.id ? "var(--text-main)" : "var(--text-muted)",
+                                boxShadow: separationMode === m.id ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
+                              }}
+                            >
+                              {m.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
                           <button
                             type="button"
                             onClick={startSeparation}
@@ -2260,7 +2289,7 @@ export default function UraiNadaPage() {
                         </div>
 
                         {localHistory.length > 0 && (
-                          <div className="mt-8 w-full max-w-2xl space-y-2.5 border-t pt-6 text-left" style={{ borderColor: "var(--border-subtle)" }}>
+                          <div className="mt-8 w-full max-w-xl space-y-2.5 border-t pt-6 text-left" style={{ borderColor: "var(--border-subtle)" }}>
                             <div className="flex items-center justify-between">
                               <span
                                 className="font-mono text-[10px] font-bold uppercase tracking-wider"
@@ -2277,7 +2306,11 @@ export default function UraiNadaPage() {
                                 Lihat Semua ({localHistory.length})
                               </button>
                             </div>
-                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <div
+                              className={`grid gap-2 ${
+                                localHistory.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"
+                              }`}
+                            >
                               {localHistory.slice(0, 4).map((item) => (
                                 <button
                                   key={item.id}
@@ -2924,21 +2957,29 @@ export default function UraiNadaPage() {
                 }}
               />
               <div className="min-w-0">
-                <p className="max-w-[200px] truncate text-xs font-bold">{projectTitle}</p>
-                <div className="flex items-center gap-2 font-mono text-[10px]" style={{ color: "var(--text-muted)" }}>
-                  <button
-                    type="button"
-                    onClick={() => setMetronomeOn((p) => !p)}
-                    title="Nyalakan / Matikan Metronome (C)"
-                    className="inline-flex items-center gap-1 font-bold transition"
-                    style={{ color: metronomeOn ? "var(--accent)" : "var(--text-muted)" }}
-                  >
-                    <Activity className="h-3 w-3" />
-                    <span>{customBpm} BPM</span>
-                  </button>
-                  <span>·</span>
-                  <span>{metrics.musicalKey}</span>
-                </div>
+                <p className="max-w-[200px] truncate text-xs font-bold">
+                  {tracks.length > 0 ? projectTitle : "Siap memutar audio"}
+                </p>
+                {tracks.length > 0 ? (
+                  <div className="flex items-center gap-2 font-mono text-[10px]" style={{ color: "var(--text-muted)" }}>
+                    <button
+                      type="button"
+                      onClick={() => setMetronomeOn((p) => !p)}
+                      title="Nyalakan / Matikan Metronome (C)"
+                      className="inline-flex items-center gap-1 font-bold transition"
+                      style={{ color: metronomeOn ? "var(--accent)" : "var(--text-muted)" }}
+                    >
+                      <Activity className="h-3 w-3" />
+                      <span>{customBpm} BPM</span>
+                    </button>
+                    <span>·</span>
+                    <span>{metrics.musicalKey}</span>
+                  </div>
+                ) : (
+                  <p className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
+                    Pilih lagu atau coba contoh
+                  </p>
+                )}
               </div>
             </div>
 
