@@ -2914,8 +2914,8 @@ export default function UraiNadaPage() {
             borderColor: "var(--border-subtle)",
           }}
         >
-          <div className="flex h-[60px] items-center justify-center gap-3 px-3 sm:px-4 md:justify-between">
-            {/* Left: Active Track + BPM Metronome + Musical Key */}
+          <div className="grid h-[60px] grid-cols-1 items-center gap-3 px-3 sm:px-4 md:grid-cols-[1fr_auto_1fr]">
+            {/* Left (1fr): Active Track + BPM Metronome + Musical Key */}
             <div className="hidden min-w-0 items-center gap-2.5 md:flex">
               <span
                 className="h-2.5 w-2.5 shrink-0 rounded-full"
@@ -2924,7 +2924,7 @@ export default function UraiNadaPage() {
                 }}
               />
               <div className="min-w-0">
-                <p className="max-w-[190px] truncate text-xs font-bold">{projectTitle}</p>
+                <p className="max-w-[200px] truncate text-xs font-bold">{projectTitle}</p>
                 <div className="flex items-center gap-2 font-mono text-[10px]" style={{ color: "var(--text-muted)" }}>
                   <button
                     type="button"
@@ -2942,13 +2942,20 @@ export default function UraiNadaPage() {
               </div>
             </div>
 
-            {/* Center: Tactile Play / Pause + Restart + Loop + Timecode */}
-            <div className="flex items-center gap-2 sm:gap-3">
+            {/* Center (auto — Symmetrical 50% Screen Center): 00:00.0 [↺] (Play) [⇄] 00:16.2 */}
+            <div className="flex items-center justify-center gap-2 sm:gap-2.5">
+              <span
+                className="w-14 text-right font-mono text-xs font-bold tabular-nums sm:w-16"
+                style={{ color: "var(--text-main)" }}
+              >
+                {formatTimecode(currentTime)}
+              </span>
+
               <button
                 type="button"
                 onClick={() => handleSeek(loopEnabled ? trimStart : 0)}
                 title="Kembali ke awal (R)"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border transition hover:opacity-80"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition hover:opacity-80"
                 style={{
                   backgroundColor: "var(--bg-subtle)",
                   borderColor: "var(--border-subtle)",
@@ -2963,7 +2970,7 @@ export default function UraiNadaPage() {
                 onClick={togglePlay}
                 disabled={tracks.length === 0 || isLoadingAudio}
                 title="Putar / Jeda (Space)"
-                className="flex h-10 w-10 items-center justify-center rounded-full shadow-sm transition hover:scale-105 disabled:opacity-40"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full shadow-sm transition hover:scale-105 disabled:opacity-40"
                 style={{ backgroundColor: "var(--ink-bg)", color: "var(--ink-fg)" }}
               >
                 {isPlaying ? (
@@ -2977,7 +2984,7 @@ export default function UraiNadaPage() {
                 type="button"
                 onClick={() => setLoopEnabled((p) => !p)}
                 title="Ulangi Area A-B (L)"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border transition"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition"
                 style={{
                   backgroundColor: loopEnabled ? "var(--accent-soft)" : "var(--bg-subtle)",
                   borderColor: loopEnabled ? "var(--accent)" : "var(--border-subtle)",
@@ -2987,21 +2994,16 @@ export default function UraiNadaPage() {
                 <Repeat className="h-3.5 w-3.5" />
               </button>
 
-              <div
-                className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 font-mono text-xs tabular-nums"
-                style={{
-                  backgroundColor: "var(--bg-canvas)",
-                  borderColor: "var(--border-subtle)",
-                }}
+              <span
+                className="w-14 text-left font-mono text-xs tabular-nums sm:w-16"
+                style={{ color: "var(--text-muted)" }}
               >
-                <span className="font-bold">{formatTimecode(currentTime)}</span>
-                <span style={{ color: "var(--text-faint)" }}>/</span>
-                <span style={{ color: "var(--text-muted)" }}>{formatTimecode(duration)}</span>
-              </div>
+                {formatTimecode(duration)}
+              </span>
             </div>
 
-            {/* Right: Crisp Live Spectrum + L/R Meter */}
-            <div className="flex items-center">
+            {/* Right (1fr): Crisp Live Spectrum + L/R Meter */}
+            <div className="hidden items-center justify-end md:flex">
               <SpectrumVisualizer engineRef={engineRef} isPlaying={isPlaying} theme={theme} />
             </div>
           </div>
