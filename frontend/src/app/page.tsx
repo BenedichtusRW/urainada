@@ -3114,8 +3114,8 @@ export default function UraiNadaPage() {
               <button
                 type="button"
                 onClick={() => void handleExitLandscape()}
-                title="Keluar Mode Lanskap"
-                aria-label="Keluar Mode Lanskap"
+                title="Keluar Mode Landscape"
+                aria-label="Keluar Mode Landscape"
                 className="inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition hover:opacity-85"
                 style={{
                   backgroundColor: "var(--accent-soft)",
@@ -3130,13 +3130,13 @@ export default function UraiNadaPage() {
               <button
                 type="button"
                 onClick={() => void handleEnterLandscape(false)}
-                title="Kembali ke Mode Lanskap Layar Penuh"
-                aria-label="Kembali ke Mode Lanskap"
+                title="Kembali ke Mode Landscape Layar Penuh"
+                aria-label="Kembali ke Mode Landscape"
                 className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[11px] font-bold text-white transition hover:opacity-90"
                 style={{ backgroundColor: "var(--accent)" }}
               >
                 <Maximize2 className="h-3.5 w-3.5 shrink-0" />
-                <span>Lanskap</span>
+                <span>Landscape</span>
               </button>
             ) : null}
 
@@ -6720,7 +6720,7 @@ export default function UraiNadaPage() {
                         ) : (
                           <Maximize2 className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent-text)" }} />
                         )}
-                        <span>Mode Lanskap di Browser</span>
+                        <span>Mode Landscape di Browser</span>
                       </div>
                       <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
                         {landscapeActive
