@@ -357,6 +357,7 @@ export default function UraiNadaPage() {
   const [canFullscreen, setCanFullscreen] = useState(false);
   const [landscapeActive, setLandscapeActive] = useState(false);
   const [wantedLandscape, setWantedLandscape] = useState(false);
+  const [showLandscapeResumeBar, setShowLandscapeResumeBar] = useState(false);
   const wantedLandscapeRef = useRef(false);
   const landscapeUsedFullscreenRef = useRef(false);
   const pendingLandscapeResumeRef = useRef(false);
@@ -1025,6 +1026,7 @@ export default function UraiNadaPage() {
         await ori.lock("landscape");
         landscapeUsedFullscreenRef.current = false;
         pendingLandscapeResumeRef.current = false;
+        setShowLandscapeResumeBar(false);
         document.documentElement.dataset.landscape = "1";
         setLandscapeActive(true);
         if (!silent && viewMode === "simple") {
@@ -1065,6 +1067,7 @@ export default function UraiNadaPage() {
         // Fullscreen still succeeded even if orientation lock is restricted by OS
       }
       pendingLandscapeResumeRef.current = false;
+      setShowLandscapeResumeBar(false);
       document.documentElement.dataset.landscape = "1";
       setLandscapeActive(true);
       if (!silent && viewMode === "simple") {
@@ -1080,8 +1083,9 @@ export default function UraiNadaPage() {
       }
     } catch {
       if (silent && wantedLandscapeRef.current) {
-        // Android browser expired gesture while File Picker was open -> arm 1-tap seamless resume
+        // Android Chrome/PWA requires a real tap gesture after returning from File Picker
         pendingLandscapeResumeRef.current = true;
+        setShowLandscapeResumeBar(true);
       } else if (!silent) {
         setLandscapeNote("Gagal masuk layar penuh. Pastikan browser mengizinkan mode layar penuh.");
       }
@@ -1100,6 +1104,7 @@ export default function UraiNadaPage() {
     pendingLandscapeResumeRef.current = false;
     leftAppWhileLandscapeRef.current = false;
     landscapeUsedFullscreenRef.current = false;
+    setShowLandscapeResumeBar(false);
     setWantedLandscape(false);
     try {
       (screen.orientation as LockableOrientation | undefined)?.unlock?.();
@@ -1136,7 +1141,8 @@ export default function UraiNadaPage() {
       if (wantedLandscapeRef.current && leftAppWhileLandscapeRef.current) {
         leftAppWhileLandscapeRef.current = false;
         pendingLandscapeResumeRef.current = true;
-        // Small delay lets Android Activity finish transitioning back before re-locking orientation
+        setShowLandscapeResumeBar(true);
+        // Small delay lets Android Activity finish transitioning back before attempting re-lock
         window.setTimeout(() => {
           if (wantedLandscapeRef.current) {
             void handleEnterLandscape(true);
@@ -1149,9 +1155,11 @@ export default function UraiNadaPage() {
       const target = e.target as HTMLElement | null;
       if (target?.closest('[data-exit-landscape="1"]')) {
         pendingLandscapeResumeRef.current = false;
+        setShowLandscapeResumeBar(false);
         return;
       }
       pendingLandscapeResumeRef.current = false;
+      setShowLandscapeResumeBar(false);
       void handleEnterLandscape(true);
     };
 
@@ -3239,6 +3247,7 @@ export default function UraiNadaPage() {
 
             <button
               type="button"
+              data-exit-landscape="1"
               onClick={() => setShowSettingsModal(true)}
               title="Pengaturan, Tema Warna & Privasi"
               className="relative flex h-8 w-8 items-center justify-center rounded-lg border transition"
@@ -3352,6 +3361,36 @@ export default function UraiNadaPage() {
           </div>
         </div>
       </header>
+
+      {/* Crisp 1-Tap Return-to-Landscape Bar after Android File Picker closes */}
+      {showLandscapeResumeBar && !landscapeActive && wantedLandscape && canFullscreen && (
+        <div
+          className="z-20 flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-xs font-bold"
+          style={{
+            backgroundColor: "var(--accent)",
+            borderColor: "var(--accent)",
+            color: "#ffffff",
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => void handleEnterLandscape(false)}
+            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+          >
+            <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Ketuk di sini untuk kembali ke Mode Landscape</span>
+          </button>
+          <button
+            type="button"
+            data-exit-landscape="1"
+            onClick={() => void handleExitLandscape()}
+            aria-label="Tetap mode potret"
+            className="shrink-0 rounded-md p-1 transition hover:bg-black/15"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* ===================================================================== */}
       {/* VIEW 1: MODE MUDAH (Wide 2-Column Apple Bento — Zero Empty Margins)   */}
@@ -6821,13 +6860,9 @@ export default function UraiNadaPage() {
                       </div>
                       <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
                         {landscapeActive
-                          ? isStandalonePwa
-                            ? "Miring aktif (otomatis balik setelah pilih file)"
-                            : "Layar penuh miring aktif"
-                          : isStandalonePwa
-                          ? "Miring otomatis tanpa notif layar penuh"
+                          ? "Layar penuh miring aktif"
                           : canFullscreen
-                          ? "Miring layar penuh tanpa buka kunci rotasi"
+                          ? "Layar penuh miring tanpa buka kunci rotasi HP"
                           : "iOS Safari membatasi layar penuh; gunakan rotasi HP"}
                       </div>
                     </div>
@@ -6891,8 +6926,8 @@ export default function UraiNadaPage() {
                       </div>
                       <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
                         {isStandalonePwa
-                          ? "Berjalan mandiri tanpa bar browser"
-                          : "Hilangkan bar browser tanpa notif layar penuh"}
+                          ? "Berjalan mandiri tanpa bar alamat browser"
+                          : "Buka langsung dari layar utama tanpa bar alamat browser"}
                       </div>
                     </div>
                     {isStandalonePwa ? (
