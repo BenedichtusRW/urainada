@@ -16,7 +16,9 @@ import {
   ListMusic,
   Loader2,
   Lock,
+  Maximize2,
   MicOff,
+  Minimize2,
   Moon,
   Music,
   Pause,
@@ -150,6 +152,19 @@ interface StudioEditSnapshot {
   fx: StudioFxSettings;
   speed: number;
   pitch: number;
+}
+
+interface FullscreenDocument extends Document {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+}
+
+interface FullscreenElement extends HTMLElement {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+}
+
+interface LockableOrientation extends ScreenOrientation {
+  lock?: (orientation: "landscape" | "portrait" | "any") => Promise<void>;
 }
 
 const DEFAULT_API_BASE =
@@ -334,6 +349,9 @@ export default function UraiNadaPage() {
   // Engine & Server Config (Auto: Laptop = Browser AI $0 | Mobile = Cloud AI 0% RAM crash)
   const [engineSource, setEngineSource] = useState<EngineSource>("browser");
   const [isMobileClient, setIsMobileClient] = useState(false);
+  const [canFullscreen, setCanFullscreen] = useState(false);
+  const [landscapeActive, setLandscapeActive] = useState(false);
+  const [landscapeNote, setLandscapeNote] = useState<string | null>(null);
   const [modelCached, setModelCached] = useState(false);
   const [model6sCached, setModel6sCached] = useState(false);
   const [modelSizeLabel, setModelSizeLabel] = useState("~88 MB");
@@ -809,6 +827,10 @@ export default function UraiNadaPage() {
       }
       const mobile = isLikelyMobileDevice();
       setIsMobileClient(mobile);
+      if (typeof document !== "undefined") {
+        const rootEl = document.documentElement as FullscreenElement;
+        setCanFullscreen(Boolean(rootEl.requestFullscreen || rootEl.webkitRequestFullscreen));
+      }
       const savedEngine = localStorage.getItem(ENGINE_KEY) as EngineSource | null;
       if (savedEngine === "browser" || savedEngine === "server") {
         setEngineSource(savedEngine);
@@ -867,6 +889,84 @@ export default function UraiNadaPage() {
       setSeparationMode("4stems");
     }
   }, [engineSource, isMobileClient, separationMode]);
+
+  // Keep Mobile Landscape Fullscreen state in sync if user exits via Android Back / swipe gesture
+  useEffect(() => {
+    const syncFullscreenState = () => {
+      const doc = document as FullscreenDocument;
+      const active = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
+      if (!active) {
+        try {
+          (screen.orientation as LockableOrientation | undefined)?.unlock?.();
+        } catch {
+          // ignore
+        }
+        delete document.documentElement.dataset.landscape;
+        setLandscapeActive(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", syncFullscreenState);
+    document.addEventListener("webkitfullscreenchange", syncFullscreenState);
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFullscreenState);
+      document.removeEventListener("webkitfullscreenchange", syncFullscreenState);
+      delete document.documentElement.dataset.landscape;
+    };
+  }, []);
+
+  const handleEnterLandscape = useCallback(async () => {
+    setLandscapeNote(null);
+    const rootEl = document.documentElement as FullscreenElement;
+    try {
+      if (rootEl.requestFullscreen) {
+        await rootEl.requestFullscreen();
+      } else if (rootEl.webkitRequestFullscreen) {
+        await rootEl.webkitRequestFullscreen();
+      } else {
+        setLandscapeNote("Browser ini membatasi layar penuh otomatis. Buka kunci rotasi HP untuk memiringkan layar.");
+        return;
+      }
+      try {
+        await (screen.orientation as LockableOrientation | undefined)?.lock?.("landscape");
+      } catch {
+        // Fullscreen still succeeded even if orientation lock is restricted by OS/browser
+      }
+      document.documentElement.dataset.landscape = "1";
+      setLandscapeActive(true);
+      if (viewMode === "simple") {
+        setViewMode("pro");
+        try {
+          localStorage.setItem(VIEW_KEY, "pro");
+        } catch {
+          // ignore
+        }
+      }
+      setShowSettingsModal(false);
+    } catch {
+      setLandscapeNote("Gagal masuk layar penuh. Pastikan browser mengizinkan mode layar penuh.");
+    }
+  }, [viewMode]);
+
+  const handleExitLandscape = useCallback(async () => {
+    setLandscapeNote(null);
+    try {
+      (screen.orientation as LockableOrientation | undefined)?.unlock?.();
+    } catch {
+      // ignore
+    }
+    const doc = document as FullscreenDocument;
+    try {
+      if (doc.fullscreenElement && doc.exitFullscreen) {
+        await doc.exitFullscreen();
+      } else if (doc.webkitFullscreenElement && doc.webkitExitFullscreen) {
+        await doc.webkitExitFullscreen();
+      }
+    } catch {
+      // ignore
+    }
+    delete document.documentElement.dataset.landscape;
+    setLandscapeActive(false);
+  }, []);
 
   useEffect(() => {
     let rafId = 0;
@@ -2700,7 +2800,13 @@ export default function UraiNadaPage() {
 
   return (
     <div
-      className={`flex flex-col ${viewMode === "pro" ? "min-h-screen md:h-screen md:overflow-hidden" : "min-h-screen"}`}
+      className={`flex flex-col ${
+        viewMode === "pro"
+          ? landscapeActive
+            ? "h-[100dvh] overflow-hidden"
+            : "min-h-screen md:h-screen md:overflow-hidden"
+          : "min-h-screen"
+      }`}
       style={{ backgroundColor: "var(--bg-app)", color: "var(--text-main)" }}
       onDragOver={(e) => {
         e.preventDefault();
@@ -2775,7 +2881,13 @@ export default function UraiNadaPage() {
           borderColor: "var(--border-subtle)",
         }}
       >
-        <div className="flex h-[52px] items-center justify-between gap-2 px-2.5 sm:gap-3 sm:px-4">
+        <div
+          className={`flex items-center justify-between gap-2 sm:gap-3 ${
+            landscapeActive
+              ? "h-[40px] pl-[max(0.625rem,env(safe-area-inset-left))] pr-[max(0.625rem,env(safe-area-inset-right))]"
+              : "h-[52px] px-2.5 sm:px-4"
+          }`}
+        >
           {/* Left: Brand + View Switcher */}
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <div className="flex items-center gap-2">
@@ -2882,6 +2994,24 @@ export default function UraiNadaPage() {
               {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
               <span className="hidden md:inline">{theme === "light" ? "Gelap" : "Terang"}</span>
             </button>
+
+            {landscapeActive && (
+              <button
+                type="button"
+                onClick={() => void handleExitLandscape()}
+                title="Keluar Mode Lanskap"
+                aria-label="Keluar Mode Lanskap"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition hover:opacity-85"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  borderColor: "var(--accent)",
+                  color: "var(--accent-text)",
+                }}
+              >
+                <Minimize2 className="h-3.5 w-3.5 shrink-0" />
+                <span>Keluar</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -3801,7 +3931,11 @@ export default function UraiNadaPage() {
         <div className="flex min-h-0 flex-1 flex-col md:flex-row md:overflow-hidden">
           {/* PANE 1: LEFT MACOS SIDEBAR (2-Row Mobile Dock + Vertical Desktop Sidebar) */}
           <aside
-            className="flex shrink-0 flex-col gap-2 border-b px-3 py-2 md:w-52 md:items-stretch md:justify-between md:overflow-y-auto md:border-r md:border-b-0 md:px-3 md:pt-4 md:pb-3"
+            className={`flex shrink-0 flex-col gap-2 border-b px-3 py-2 md:items-stretch md:justify-between md:overflow-y-auto md:border-r md:border-b-0 ${
+              landscapeActive
+                ? "md:w-[144px] md:px-2 md:py-2"
+                : "md:w-52 md:px-3 md:pt-4 md:pb-3"
+            }`}
             style={{
               backgroundColor: "var(--bg-sidebar)",
               borderColor: "var(--border-subtle)",
@@ -3964,9 +4098,9 @@ export default function UraiNadaPage() {
               </div>
             </div>
 
-            {/* Pinned Sidebar Footer (Always Visible Inside Locked macOS Viewport!) */}
+            {/* Pinned Sidebar Footer (Always Visible Inside Locked macOS Viewport; hidden in tight phone landscape) */}
             <div
-              className="hidden space-y-2 border-t pt-3 pb-8 md:block"
+              className={landscapeActive ? "hidden" : "hidden space-y-2 border-t pt-3 pb-8 md:block"}
               style={{ borderColor: "var(--border-subtle)" }}
             >
               {publicStats && (
@@ -5085,7 +5219,9 @@ export default function UraiNadaPage() {
                 onClick={() => setInspector(null)}
               />
               <aside
-                className="fixed inset-x-0 bottom-0 z-50 flex max-h-[85vh] w-full shrink-0 flex-col rounded-t-3xl border-t shadow-2xl md:static md:inset-auto md:z-auto md:max-h-none md:w-[332px] md:rounded-none md:border-t-0 md:border-l md:shadow-none xl:w-[356px]"
+                className={`fixed inset-x-0 bottom-0 z-50 flex max-h-[85vh] w-full shrink-0 flex-col rounded-t-3xl border-t shadow-2xl md:static md:inset-auto md:z-auto md:max-h-none md:rounded-none md:border-t-0 md:border-l md:shadow-none ${
+                  landscapeActive ? "md:w-[272px] xl:w-[300px]" : "md:w-[332px] xl:w-[356px]"
+                }`}
                 style={{
                   backgroundColor: "var(--bg-panel)",
                   borderColor: "var(--border-subtle)",
@@ -6056,7 +6192,13 @@ export default function UraiNadaPage() {
             borderColor: "var(--border-subtle)",
           }}
         >
-          <div className="grid h-[60px] grid-cols-1 items-center gap-3 px-3 sm:px-4 md:grid-cols-[1fr_auto_1fr]">
+          <div
+            className={`grid grid-cols-1 items-center gap-3 md:grid-cols-[1fr_auto_1fr] ${
+              landscapeActive
+                ? "h-[48px] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]"
+                : "h-[60px] px-3 sm:px-4"
+            }`}
+          >
             {/* Left (1fr): Active Track + BPM Metronome + Musical Key */}
             <div className="hidden min-w-0 items-center gap-2.5 md:flex">
               <span
@@ -6332,6 +6474,75 @@ export default function UraiNadaPage() {
                   })}
                 </div>
               </div>
+
+              {/* Mobile Fullscreen Landscape Studio Mode (Hidden on Desktop) */}
+              {(isMobileClient || landscapeActive) && (
+                <div className="space-y-1.5">
+                  <div
+                    className="flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5"
+                    style={{
+                      backgroundColor: landscapeActive ? "var(--accent-soft)" : "var(--bg-canvas)",
+                      borderColor: landscapeActive ? "var(--accent)" : "var(--border-subtle)",
+                    }}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-bold">
+                        {landscapeActive ? (
+                          <Minimize2 className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent-text)" }} />
+                        ) : (
+                          <Maximize2 className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent-text)" }} />
+                        )}
+                        <span>Mode Lanskap Studio</span>
+                      </div>
+                      <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        {landscapeActive
+                          ? "Layar penuh miring aktif"
+                          : canFullscreen
+                          ? "Miring layar penuh tanpa buka kunci rotasi"
+                          : "iOS Safari membatasi layar penuh; gunakan rotasi HP"}
+                      </div>
+                    </div>
+                    {landscapeActive ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleExitLandscape()}
+                        className="shrink-0 rounded-xl border px-3 py-1.5 text-xs font-bold transition hover:opacity-85"
+                        style={{
+                          backgroundColor: "var(--bg-panel)",
+                          borderColor: "var(--border-strong)",
+                          color: "var(--text-main)",
+                        }}
+                      >
+                        Keluar
+                      </button>
+                    ) : canFullscreen ? (
+                      <button
+                        type="button"
+                        onClick={() => void handleEnterLandscape()}
+                        className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-bold text-white transition hover:opacity-90"
+                        style={{ backgroundColor: "var(--accent)" }}
+                      >
+                        Aktifkan
+                      </button>
+                    ) : (
+                      <span
+                        className="shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold"
+                        style={{
+                          backgroundColor: "var(--bg-subtle)",
+                          color: "var(--text-muted)",
+                        }}
+                      >
+                        iOS
+                      </span>
+                    )}
+                  </div>
+                  {landscapeNote && (
+                    <p className="px-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {landscapeNote}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* AI Separation Engine Selector */}
               <div className="space-y-1.5">
