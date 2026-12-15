@@ -1,36 +1,37 @@
 # UraiNada
 
-> UraiNada (Urai Nada) is a free, no-login web application for AI vocal and music stem separation (2, 4, and 6 tracks powered by HTDemucs) and a real-time local playlist audio effects player (Slowed + Reverb, Nightcore, Bass Boost, Lo-Fi, Concert, 3-Band EQ, Pitch, and Tempo). Built by ben_dev (Benedichtus Riwanta Widoro).
+> UraiNada (Urai Nada) is a free, no-login, installable PWA web application for AI vocal and music stem separation (2, 4, and 6 tracks powered by Meta HTDemucs v4) and a real-time local playlist audio effects player (Slowed + Reverb, Nightcore, Bass Boost, Lo-Fi, Concert, 3-Band EQ, Pitch, and Tempo). Built by ben_dev (Benedichtus Riwanta Widoro).
 
 - Website: https://urainada.bened.web.id
 - AI Vocal Separator Guide: https://urainada.bened.web.id/pemisah-vokal
 - Slowed + Reverb Playlist Guide: https://urainada.bened.web.id/slowed-reverb
-- About & Philosophy: https://urainada.bened.web.id/tentang
+- About & Brand Philosophy: https://urainada.bened.web.id/tentang
 - Source Repository: https://github.com/BenedichtusRW/urainada
 - Developer: https://github.com/BenedichtusRW
 - Support Developer (Server AI / VPS): https://sociabuzz.com/benedichtus
 
 ## Core Features
 
-- **AI Vocal & Instrument Separator (HTDemucs)**:
+- **AI Vocal & Instrument Separator (HTDemucs v4)**:
   - **2 Track**: Vocals (`Suara Penyanyi`) and Instrumental / Karaoke (`Musik / Instrumen`).
   - **4 Track**: Vocals, Drums (`Drum & Perkusi`), Bass, and Other Instruments.
   - **6 Track**: Vocals, Drums, Bass, Guitar (`Gitar`), Piano (`Piano & Keyboard`), and Other Instruments.
-  - Supports MP3, WAV, FLAC, OGG, and M4A up to 50 MB.
-  - Runs 100% locally offline in desktop browsers (WebGPU FP16 / multi-thread WASM Web Worker) with zero upload, and uses lightweight serverless Cloud AI on mobile devices with automatic source deletion.
+  - Supports MP3, WAV, FLAC, OGG, and M4A up to 50 MB (up to 12 minutes on Cloud AI).
+  - Runs 100% locally in desktop browsers (WebGPU FP16 / multi-thread WASM Web Worker) with zero upload, and uses serverless Cloud AI on mobile devices with immediate source deletion.
 
-- **Studio Audio Inspector & Mixer**:
-  - Per-track Volume, Pan (L-R), Mute, Solo, and waveform zoom (1x, 2x, 4x).
-  - 3-Band Equalizer (120 Hz Bass, 1 kHz Mid, 8 kHz Treble), Hall Reverb, Dynamics Limiter, Tempo & Pitch shifter, BPM & Musical Key detection, Metronome, and A-B Loop / Audio Cutter.
-  - Exports custom mixdowns in MP3 (192 kbps) or WAV (16-bit lossless).
+- **Studio Audio Inspector, Pro Per-Track Cutter, Undo/Redo & Auto-Save Drafts**:
+  - Per-track Volume, Pan (L-R), Mute, Solo, and interactive waveform zoom (1x, 2x, 4x).
+  - 3-Band Equalizer (120 Hz Bass, 1 kHz Mid, 8 kHz Treble), Hall Reverb, Dynamics Limiter, Tempo & Pitch shifter, BPM & Musical Key detection, and Metronome.
+  - Global A-B Cutter/Loop plus **Per-Track (Pro) Cutter** (independently trim start/end or mute middle sections of individual stems) with 40-step Undo/Redo (`Ctrl+Z` / `Ctrl+Y`) and automatic local draft persistence.
+  - Exports custom mixdowns in MP3 (Web Worker off-thread) or WAV (16-bit lossless).
 
-- **Pemutar Efek Playlist (Real-Time Streaming Effects Player)**:
-  - Loads 10-100 local audio files or a folder directly from the device without uploading or storing files.
+- **Pemutar Efek Playlist (Zero Server Upload + 24-Hour Local Queue Cache)**:
+  - Streams 10-100 local audio files or a folder directly on the device with zero server upload, backed by a zero-lag 24-hour local `IndexedDB` queue cache (capped at 60 MB on mobile / 150 MB on desktop) that expires automatically.
   - Global real-time DSP presets: Normal, Slowed + Reverb, Nightcore, Bass Boost, Lo-Fi, and Concert, plus manual Tempo, Pitch, Reverb, and 3-Band EQ controls.
-  - Supports Shuffle, Repeat (All / One / Off), Media Session lock-screen controls, single-track download, and bulk playlist `.zip` export in MP3 or WAV locally in the browser.
+  - Supports Shuffle, Repeat (All / One / Off), Media Session lock-screen controls, offline PWA launch, single-track download, and bulk playlist `.zip` export in MP3 or WAV locally in the browser.
 
 ## Frequently Asked Questions (Indonesian)
 
-- **Apa itu UraiNada?** UraiNada (Urai Nada) adalah aplikasi web gratis tanpa login untuk memisahkan suara penyanyi (vokal) dan instrumen musik (2, 4, dan 6 track: Vokal, Drum, Bass, Gitar, Piano, Lainnya) menggunakan AI HTDemucs langsung di browser, sekaligus pemutar playlist efek Slowed + Reverb, Nightcore, dan Bass Boost.
-- **Apakah UraiNada gratis?** Ya, UraiNada 100% gratis tanpa login dan tanpa watermark.
-- **Apakah file lagu diunggah ke server?** Pada laptop/PC dan tab Playlist, semua pemrosesan berjalan 100% lokal di perangkat pengguna. Pada mode Cloud AI untuk HP, file sumber langsung dihapus otomatis setelah pemisahan selesai.
+- **Apa itu UraiNada?** UraiNada (Urai Nada) adalah aplikasi web & PWA gratis tanpa login untuk memisahkan suara penyanyi (vokal) dan instrumen musik (2, 4, dan 6 track: Vokal, Drum, Bass, Gitar, Piano, Lainnya) menggunakan AI HTDemucs langsung di browser, dilengkapi Studio EQ, Potong Per Track (Pro), Undo/Redo, serta Pemutar Playlist efek Slowed + Reverb, Nightcore, dan Bass Boost.
+- **Apakah UraiNada gratis?** Ya, UraiNada 100% gratis tanpa login, tanpa iklan, dan tanpa watermark.
+- **Apakah file lagu diunggah ke server?** Pada laptop/PC, Studio efek lokal, dan tab Playlist, seluruh pemrosesan berjalan 100% lokal di perangkat pengguna (bahkan dapat dibuka offline lewat PWA). Pada mode Cloud AI untuk HP, file sumber langsung dihapus otomatis begitu pemisahan selesai.
