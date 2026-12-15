@@ -7,10 +7,21 @@ import {
 
 const DB_NAME = "urainada_ai_models_v1";
 const STORE_NAME = "models";
-const MODEL_KEY = "htdemucs_embedded_v1";
-const MODEL_URL =
-  "https://huggingface.co/timcsy/demucs-web-onnx/resolve/main/htdemucs_embedded.onnx";
+const MODEL_FP16 = {
+  key: "htdemucs_fp16_v1",
+  url: "https://huggingface.co/kreiners/htdemucs-fp16-web-onnx/resolve/main/htdemucs_fp16.onnx",
+  sizeBytes: 91_721_923,
+  sizeLabel: "~88 MB",
+} as const;
+const MODEL_FP32 = {
+  key: "htdemucs_embedded_v1",
+  url: "https://huggingface.co/timcsy/demucs-web-onnx/resolve/main/htdemucs_embedded.onnx",
+  sizeBytes: 180_534_758,
+  sizeLabel: "~172 MB",
+} as const;
 const ORT_WASM_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+
+type ModelSpec = typeof MODEL_FP16 | typeof MODEL_FP32;
 
 export interface BrowserAiProgress {
   phase: "cache" | "download" | "init" | "resample" | "separate" | "done";
@@ -59,12 +70,12 @@ function openModelDb(): Promise<IDBDatabase> {
   });
 }
 
-async function getCachedModelBuffer(): Promise<ArrayBuffer | null> {
+async function getCachedModelBuffer(modelKey: string): Promise<ArrayBuffer | null> {
   try {
     const db = await openModelDb();
     return await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readonly");
-      const req = tx.objectStore(STORE_NAME).get(MODEL_KEY);
+      const req = tx.objectStore(STORE_NAME).get(modelKey);
       req.onsuccess = () => {
         const res = req.result;
         resolve(res instanceof ArrayBuffer ? res : null);
@@ -76,12 +87,16 @@ async function getCachedModelBuffer(): Promise<ArrayBuffer | null> {
   }
 }
 
-async function saveModelBufferToCache(buffer: ArrayBuffer): Promise<void> {
+async function saveModelBufferToCache(modelKey: string, buffer: ArrayBuffer): Promise<void> {
   try {
     const db = await openModelDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).put(buffer, MODEL_KEY);
+      const store = tx.objectStore(STORE_NAME);
+      // Remove legacy/alternate variant so browser storage only holds one model file
+      const otherKey = modelKey === MODEL_FP16.key ? MODEL_FP32.key : MODEL_FP16.key;
+      store.delete(otherKey);
+      store.put(buffer, modelKey);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -90,19 +105,64 @@ async function saveModelBufferToCache(buffer: ArrayBuffer): Promise<void> {
   }
 }
 
-export async function isBrowserModelCached(): Promise<boolean> {
+export async function detectWebGpuCapabilities(): Promise<{
+  hasWebGpu: boolean;
+  hasShaderF16: boolean;
+}> {
+  if (typeof navigator === "undefined") {
+    return { hasWebGpu: false, hasShaderF16: false };
+  }
+  const nav = navigator as Navigator & {
+    gpu?: {
+      requestAdapter: () => Promise<{ features?: { has: (f: string) => boolean } } | null>;
+    };
+  };
+  if (!nav.gpu) return { hasWebGpu: false, hasShaderF16: false };
+  try {
+    const adapter = await nav.gpu.requestAdapter();
+    if (!adapter) return { hasWebGpu: false, hasShaderF16: false };
+    const hasShaderF16 = Boolean(adapter.features && adapter.features.has("shader-f16"));
+    return { hasWebGpu: true, hasShaderF16 };
+  } catch {
+    return { hasWebGpu: false, hasShaderF16: false };
+  }
+}
+
+export interface BrowserModelInfo {
+  variant: "fp16" | "fp32";
+  sizeLabel: string;
+  cached: boolean;
+}
+
+export async function getBrowserModelInfo(): Promise<BrowserModelInfo> {
+  const { hasWebGpu, hasShaderF16 } = await detectWebGpuCapabilities();
+  const preferred: ModelSpec = hasWebGpu && hasShaderF16 ? MODEL_FP16 : MODEL_FP32;
+  const cached = await isModelKeyCached(preferred.key);
+  return {
+    variant: preferred.key === MODEL_FP16.key ? "fp16" : "fp32",
+    sizeLabel: preferred.sizeLabel,
+    cached,
+  };
+}
+
+async function isModelKeyCached(modelKey: string): Promise<boolean> {
   if (typeof indexedDB === "undefined") return false;
   try {
     const db = await openModelDb();
     return await new Promise((resolve) => {
       const tx = db.transaction(STORE_NAME, "readonly");
-      const req = tx.objectStore(STORE_NAME).count(MODEL_KEY);
+      const req = tx.objectStore(STORE_NAME).count(modelKey);
       req.onsuccess = () => resolve(req.result > 0);
       req.onerror = () => resolve(false);
     });
   } catch {
     return false;
   }
+}
+
+export async function isBrowserModelCached(): Promise<boolean> {
+  const info = await getBrowserModelInfo();
+  return info.cached;
 }
 
 export async function clearBrowserModelCache(): Promise<void> {
@@ -112,7 +172,9 @@ export async function clearBrowserModelCache(): Promise<void> {
     const db = await openModelDb();
     await new Promise<void>((resolve) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).delete(MODEL_KEY);
+      const store = tx.objectStore(STORE_NAME);
+      store.delete(MODEL_FP16.key);
+      store.delete(MODEL_FP32.key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
@@ -122,24 +184,26 @@ export async function clearBrowserModelCache(): Promise<void> {
 }
 
 async function downloadModelWithProgress(
+  spec: ModelSpec,
   onProgress: (p: BrowserAiProgress) => void
 ): Promise<ArrayBuffer> {
   onProgress({
     phase: "download",
     percent: 2,
-    message: "Langkah 1/3 · Mengunduh model AI (sekali saja, ~172 MB)...",
+    message: `Langkah 1/3 · Mengunduh model AI (sekali saja, ${spec.sizeLabel})...`,
   });
 
-  const res = await fetch(MODEL_URL, { mode: "cors" });
+  const res = await fetch(spec.url, { mode: "cors" });
   if (!res.ok) {
     throw new Error(`Gagal mengunduh model AI (HTTP ${res.status}). Periksa koneksi internet.`);
   }
 
   const contentLength = res.headers.get("Content-Length");
-  const total = contentLength ? parseInt(contentLength, 10) : 180_500_000;
+  const total = contentLength ? parseInt(contentLength, 10) : spec.sizeBytes;
 
   if (!res.body) {
     const buf = await res.arrayBuffer();
+    await saveModelBufferToCache(spec.key, buf);
     onProgress({ phase: "download", percent: 55, message: "Langkah 1/3 · Model AI selesai diunduh." });
     return buf;
   }
@@ -184,22 +248,8 @@ async function downloadModelWithProgress(
     message: "Langkah 1/3 · Menyimpan model AI ke cache browser...",
   });
 
-  await saveModelBufferToCache(combined.buffer);
+  await saveModelBufferToCache(spec.key, combined.buffer);
   return combined.buffer;
-}
-
-async function detectWebGpuAvailable(): Promise<boolean> {
-  if (typeof navigator === "undefined") return false;
-  const nav = navigator as Navigator & {
-    gpu?: { requestAdapter: () => Promise<unknown | null> };
-  };
-  if (!nav.gpu) return false;
-  try {
-    const adapter = await nav.gpu.requestAdapter();
-    return Boolean(adapter);
-  } catch {
-    return false;
-  }
 }
 
 async function resampleToStereo44100(
@@ -256,30 +306,34 @@ export async function separateInBrowserWithDemucs(
   const lowMem = isLowMemoryDevice();
   let baseSepPct = 15;
 
-  // 1. Load & initialize ONNX Runtime + DemucsProcessor
+  // 1. Load & initialize ONNX Runtime + DemucsProcessor (auto FP16 87.5 MB on WebGPU shader-f16, FP32 fallback)
   if (!cachedProcessor) {
     onProgress({
       phase: "cache",
       percent: 2,
-      message: "Memeriksa cache model AI di browser...",
+      message: "Memeriksa dukungan GPU & cache model AI...",
     });
 
-    let modelBuffer: ArrayBuffer | null = await getCachedModelBuffer();
+    const isSecure = typeof self !== "undefined" && Boolean(self.isSecureContext);
+    const { hasWebGpu, hasShaderF16 } = await detectWebGpuCapabilities();
+    const isIsolated = typeof self !== "undefined" && Boolean(self.crossOriginIsolated);
+    const useFp16 = hasWebGpu && hasShaderF16;
+    const primarySpec: ModelSpec = useFp16 ? MODEL_FP16 : MODEL_FP32;
+
+    let modelBuffer: ArrayBuffer | null = await getCachedModelBuffer(primarySpec.key);
     if (!modelBuffer) {
-      modelBuffer = await downloadModelWithProgress(onProgress);
+      modelBuffer = await downloadModelWithProgress(primarySpec, onProgress);
       baseSepPct = 70;
     } else {
       baseSepPct = 20;
     }
 
-    const isSecure = typeof self !== "undefined" && Boolean(self.isSecureContext);
-    const hasWebGpu = await detectWebGpuAvailable();
-    const isIsolated = typeof self !== "undefined" && Boolean(self.crossOriginIsolated);
-
     onProgress({
       phase: "init",
       percent: baseSepPct - 10,
-      message: hasWebGpu
+      message: useFp16
+        ? "Langkah 2/3 · Memuat runtime WebGPU FP16 hemat RAM (sekitar 3-10 detik)..."
+        : hasWebGpu
         ? "Langkah 2/3 · Memuat runtime WebGPU & menyusun graf AI (sekitar 5-15 detik)..."
         : isSecure
         ? "Langkah 2/3 · Memuat runtime WASM & menyusun graf AI..."
@@ -295,14 +349,27 @@ export async function separateInBrowserWithDemucs(
     ]);
 
     ort.env.wasm.wasmPaths = ORT_WASM_CDN;
-    const maxThreads = lowMem ? 2 : 4;
-    ort.env.wasm.numThreads = isIsolated
-      ? Math.min(maxThreads, Math.max(1, navigator.hardwareConcurrency || 2))
-      : 1;
+    // Keep mobile WASM single-threaded to avoid SharedArrayBuffer multi-worker heap spikes
+    ort.env.wasm.numThreads =
+      !lowMem && isIsolated
+        ? Math.min(4, Math.max(1, navigator.hardwareConcurrency || 2))
+        : 1;
     ort.env.wasm.simd = true;
 
-    const providers = hasWebGpu ? ["webgpu", "wasm"] : ["wasm"];
-    cachedProviderLabel = hasWebGpu ? "WebGPU" : isIsolated ? "WASM Multi-Thread" : "WASM";
+    const baseSessionFlags = {
+      graphOptimizationLevel: "basic",
+      enableCpuMemArena: !lowMem,
+      enableMemPattern: !lowMem,
+    };
+
+    const providers = useFp16 ? ["webgpu"] : hasWebGpu ? ["webgpu", "wasm"] : ["wasm"];
+    cachedProviderLabel = useFp16
+      ? "WebGPU FP16"
+      : hasWebGpu
+      ? "WebGPU"
+      : !lowMem && isIsolated
+      ? "WASM Multi-Thread"
+      : "WASM";
 
     const reportSegment = (ev: import("demucs-web").DemucsProgressEvent) => {
       const span = 99 - baseSepPct;
@@ -317,37 +384,44 @@ export async function separateInBrowserWithDemucs(
     const processor = new DemucsProcessor({
       ort,
       sessionOptions: {
+        ...baseSessionFlags,
         executionProviders: providers,
-        graphOptimizationLevel: "basic",
       },
       onProgress: reportSegment,
     });
 
     try {
       await processor.loadModel(modelBuffer);
+      cachedProcessor = processor;
     } catch {
       if (hasWebGpu) {
-        cachedProviderLabel = isIsolated ? "WASM Multi-Thread" : "WASM";
+        // Release failed buffer first before attempting WASM FP32 fallback
+        modelBuffer = null;
+        cachedProviderLabel = !lowMem && isIsolated ? "WASM Multi-Thread" : "WASM";
+        let fp32Buffer: ArrayBuffer | null = await getCachedModelBuffer(MODEL_FP32.key);
+        if (!fp32Buffer) {
+          fp32Buffer = await downloadModelWithProgress(MODEL_FP32, onProgress);
+        }
         const wasmProcessor = new DemucsProcessor({
           ort,
           sessionOptions: {
+            ...baseSessionFlags,
             executionProviders: ["wasm"],
-            graphOptimizationLevel: "basic",
           },
           onProgress: reportSegment,
         });
-        await wasmProcessor.loadModel(modelBuffer);
-        cachedProcessor = wasmProcessor;
+        try {
+          await wasmProcessor.loadModel(fp32Buffer);
+          cachedProcessor = wasmProcessor;
+        } finally {
+          fp32Buffer = null;
+        }
       } else {
         throw new Error("Gagal menginisialisasi mesin AI ONNX di browser.");
       }
     } finally {
-      // Release 172 MB raw ArrayBuffer immediately before running heavy inference
+      // Release raw model ArrayBuffer immediately before running inference
       modelBuffer = null;
-    }
-
-    if (!cachedProcessor) {
-      cachedProcessor = processor;
     }
   } else {
     baseSepPct = 10;

@@ -54,7 +54,7 @@ import {
 } from "@/lib/audioEngine";
 import {
   clearBrowserModelCache,
-  isBrowserModelCached,
+  getBrowserModelInfo,
   separateInBrowserWithDemucs,
 } from "@/lib/browserAi";
 import {
@@ -211,6 +211,8 @@ export default function UraiNadaPage() {
   // Engine & Server Config (Default: 100% Free Browser AI — Zero Server Needed!)
   const [engineSource, setEngineSource] = useState<EngineSource>("browser");
   const [modelCached, setModelCached] = useState(false);
+  const [modelSizeLabel, setModelSizeLabel] = useState("~88 MB");
+  const [modelVariant, setModelVariant] = useState<"fp16" | "fp32">("fp16");
   const [apiBaseUrl, setApiBaseUrl] = useState(DEFAULT_API_BASE);
   const [apiKey, setApiKey] = useState("");
   const [serverHealth, setServerHealth] = useState<ServerHealth>("checking");
@@ -382,7 +384,11 @@ export default function UraiNadaPage() {
       // ignore
     }
 
-    isBrowserModelCached().then(setModelCached);
+    getBrowserModelInfo().then((info) => {
+      setModelCached(info.cached);
+      setModelSizeLabel(info.sizeLabel);
+      setModelVariant(info.variant);
+    });
     listLocalHistoryMeta().then(setLocalHistory);
     engineRef.current = new StudioAudioEngine();
 
@@ -3463,7 +3469,9 @@ export default function UraiNadaPage() {
               }}
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-bold">Status Model Pemisah Audio</span>
+                <span className="font-bold">
+                  Status Model Pemisah Audio ({modelVariant === "fp16" ? "FP16 Cepat" : "FP32"})
+                </span>
                 <span
                   className="rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold"
                   style={{
@@ -3471,11 +3479,11 @@ export default function UraiNadaPage() {
                     color: modelCached ? "#10b981" : "var(--text-muted)",
                   }}
                 >
-                  {modelCached ? "SIAP DI PERANGKAT" : "UNDUH SAAT PAKAI (~172 MB)"}
+                  {modelCached ? "SIAP DI PERANGKAT" : `UNDUH SAAT PAKAI (${modelSizeLabel})`}
                 </span>
               </div>
               <p className="leading-relaxed" style={{ color: "var(--text-muted)" }}>
-                Model AI hanya diunduh satu kali saat pemisahan pertama, lalu disimpan otomatis di penyimpanan browser agar pemakaian berikutnya lebih cepat dan hemat kuota.
+                Model AI ({modelSizeLabel}) hanya diunduh satu kali saat pemisahan pertama, lalu disimpan otomatis di penyimpanan browser agar pemakaian berikutnya lebih cepat dan hemat kuota.
               </p>
               {modelCached && (
                 <button
@@ -3492,7 +3500,7 @@ export default function UraiNadaPage() {
                   }}
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  Hapus Cache Model (~172 MB)
+                  Hapus Cache Model ({modelSizeLabel})
                 </button>
               )}
             </div>
