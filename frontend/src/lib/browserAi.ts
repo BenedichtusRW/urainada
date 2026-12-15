@@ -29,8 +29,9 @@ export interface BrowserAiProgress {
   message: string;
 }
 
-// Keep loaded processor in memory across splits in the same tab session (desktop)
-let cachedProcessor: import("demucs-web").DemucsProcessor | null = null;
+// Keep loaded ONNX InferenceSession in memory across splits in the same tab session (desktop)
+let cachedSession: import("onnxruntime-web").InferenceSession | null = null;
+let cachedOrt: typeof import("onnxruntime-web") | null = null;
 let cachedProviderLabel: string = "WASM";
 
 export function isLowMemoryDevice(): boolean {
@@ -40,17 +41,12 @@ export function isLowMemoryDevice(): boolean {
   return uaMobile || (typeof devMem === "number" && devMem <= 4);
 }
 
-async function releaseCachedProcessor(): Promise<void> {
-  if (!cachedProcessor) return;
-  const proc = cachedProcessor as unknown as {
-    session?: { release?: () => Promise<void> } | null;
-  };
-  cachedProcessor = null;
+async function releaseCachedSession(): Promise<void> {
+  if (!cachedSession) return;
+  const sess = cachedSession;
+  cachedSession = null;
   try {
-    if (proc.session && typeof proc.session.release === "function") {
-      await proc.session.release();
-    }
-    proc.session = null;
+    await sess.release();
   } catch {
     // ignore release errors
   }
@@ -166,7 +162,7 @@ export async function isBrowserModelCached(): Promise<boolean> {
 }
 
 export async function clearBrowserModelCache(): Promise<void> {
-  await releaseCachedProcessor();
+  await releaseCachedSession();
   if (typeof indexedDB === "undefined") return;
   try {
     const db = await openModelDb();
@@ -199,7 +195,8 @@ async function downloadModelWithProgress(
   }
 
   const contentLength = res.headers.get("Content-Length");
-  const total = contentLength ? parseInt(contentLength, 10) : spec.sizeBytes;
+  const exactTotal = contentLength ? parseInt(contentLength, 10) : 0;
+  const total = exactTotal > 0 ? exactTotal : spec.sizeBytes;
 
   if (!res.body) {
     const buf = await res.arrayBuffer();
@@ -209,7 +206,9 @@ async function downloadModelWithProgress(
   }
 
   const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
+  // Pre-allocate single buffer when Content-Length is known to avoid 2x RAM spike during concat
+  let directBuf: Uint8Array | null = exactTotal > 0 ? new Uint8Array(exactTotal) : null;
+  const fallbackChunks: Uint8Array[] = [];
   let loaded = 0;
   let lastReport = 0;
 
@@ -217,7 +216,17 @@ async function downloadModelWithProgress(
     const { done, value } = await reader.read();
     if (done) break;
     if (value) {
-      chunks.push(value);
+      if (directBuf) {
+        if (loaded + value.length <= directBuf.length) {
+          directBuf.set(value, loaded);
+        } else {
+          // Unexpectedly larger than Content-Length -> switch safely to chunk list
+          fallbackChunks.push(directBuf.subarray(0, loaded), value);
+          directBuf = null;
+        }
+      } else {
+        fallbackChunks.push(value);
+      }
       loaded += value.length;
       const now = performance.now();
       if (now - lastReport > 120 || loaded >= total) {
@@ -235,11 +244,17 @@ async function downloadModelWithProgress(
     }
   }
 
-  const combined = new Uint8Array(loaded);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.length;
+  let finalBytes: Uint8Array;
+  if (directBuf) {
+    finalBytes = loaded === directBuf.length ? directBuf : directBuf.slice(0, loaded);
+  } else {
+    finalBytes = new Uint8Array(loaded);
+    let offset = 0;
+    for (const chunk of fallbackChunks) {
+      finalBytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    fallbackChunks.length = 0;
   }
 
   onProgress({
@@ -248,8 +263,9 @@ async function downloadModelWithProgress(
     message: "Langkah 1/3 · Menyimpan model AI ke cache browser...",
   });
 
-  await saveModelBufferToCache(spec.key, combined.buffer);
-  return combined.buffer;
+  const finalBuffer = finalBytes.buffer as ArrayBuffer;
+  await saveModelBufferToCache(spec.key, finalBuffer);
+  return finalBuffer;
 }
 
 async function resampleToStereo44100(
@@ -297,6 +313,216 @@ export interface BrowserSeparationResult {
   lowMemory: boolean;
 }
 
+interface ZeroLeakSeparated {
+  vocals: { left: Float32Array; right: Float32Array };
+  instrumental?: { left: Float32Array; right: Float32Array };
+  drums?: { left: Float32Array; right: Float32Array };
+  bass?: { left: Float32Array; right: Float32Array };
+  other?: { left: Float32Array; right: Float32Array };
+}
+
+/**
+ * Custom zero-leak segment inference loop replacing demucs-web's DemucsProcessor.separate().
+ * Fixes the ~69 MB/segment (~2 GB/song) undisposed ort.Tensor memory leak, avoids allocating
+ * 4 full-song buffers in mobile 2-stem mode, eliminates per-segment intermediate array copies,
+ * and yields cleanly between segments so V8/WebGPU GC reclaims temporary buffers on Android.
+ */
+async function runZeroLeakSeparate(
+  ort: typeof import("onnxruntime-web"),
+  session: import("onnxruntime-web").InferenceSession,
+  leftChannel: Float32Array,
+  rightChannel: Float32Array,
+  collapseToTwoStems: boolean,
+  lowMem: boolean,
+  onSegmentProgress: (current: number, total: number) => void
+): Promise<ZeroLeakSeparated> {
+  const { CONSTANTS, prepareModelInput, standaloneMask, standaloneIspec } = await import(
+    "demucs-web"
+  );
+  const { TRAINING_SAMPLES, MODEL_SPEC_BINS, MODEL_SPEC_FRAMES, SEGMENT_OVERLAP } = CONSTANTS;
+
+  const totalSamples = leftChannel.length;
+  const stride = Math.floor(TRAINING_SAMPLES * (1 - SEGMENT_OVERLAP));
+  const numSegments = Math.max(1, Math.ceil(Math.max(0, totalSamples - TRAINING_SAMPLES) / stride) + 1);
+
+  // Allocate ONLY 2 stereo buffers (vocals + instrumental) when collapseToTwoStems is true!
+  const outCount = collapseToTwoStems ? 2 : 4;
+  const outputs = Array.from({ length: outCount }, () => ({
+    left: new Float32Array(totalSamples),
+    right: new Float32Array(totalSamples),
+  }));
+  const weights = new Float32Array(totalSamples);
+
+  // Reuse a single pair of segment buffers across all segments
+  const segLeft = new Float32Array(TRAINING_SAMPLES);
+  const segRight = new Float32Array(TRAINING_SAMPLES);
+  const overlapWindow = new Float32Array(TRAINING_SAMPLES);
+
+  let segmentIdx = 0;
+
+  for (let start = 0; start < totalSamples; start += stride) {
+    const end = Math.min(start + TRAINING_SAMPLES, totalSamples);
+    const segmentLength = end - start;
+
+    segLeft.fill(0);
+    segRight.fill(0);
+    segLeft.set(leftChannel.subarray(start, end), 0);
+    segRight.set(rightChannel.subarray(start, end), 0);
+
+    const input = prepareModelInput(segLeft, segRight);
+
+    let waveformTensor: import("onnxruntime-web").Tensor | null = null;
+    let magSpecTensor: import("onnxruntime-web").Tensor | null = null;
+    let inferResults: Record<string, import("onnxruntime-web").Tensor> | null = null;
+
+    try {
+      waveformTensor = new ort.Tensor("float32", input.waveform, [1, 2, TRAINING_SAMPLES]);
+      magSpecTensor = new ort.Tensor("float32", input.magSpec, [
+        1,
+        4,
+        MODEL_SPEC_BINS,
+        MODEL_SPEC_FRAMES,
+      ]);
+
+      const feeds: Record<string, import("onnxruntime-web").Tensor> = {};
+      feeds[session.inputNames[0]] = waveformTensor;
+      if (session.inputNames.length > 1) {
+        feeds[session.inputNames[1]] = magSpecTensor;
+      }
+
+      inferResults = await session.run(feeds);
+
+      // Immediately release input GPU/WASM tensors once session.run completes
+      waveformTensor.dispose();
+      waveformTensor = null;
+      magSpecTensor.dispose();
+      magSpecTensor = null;
+
+      let timeData: Float32Array | null = null;
+      let timeShape: readonly number[] | null = null;
+      let freqData: Float32Array | null = null;
+
+      for (const name of session.outputNames) {
+        const tensor = inferResults[name];
+        if (!tensor) continue;
+        if (tensor.dims.length === 4 && tensor.dims[2] === 2) {
+          timeData = tensor.data as Float32Array;
+          timeShape = tensor.dims;
+        } else if (tensor.dims.length === 5 && tensor.dims[2] === 4) {
+          freqData = tensor.data as Float32Array;
+        }
+      }
+
+      if (!timeData || !timeShape) {
+        throw new Error("Tensor keluaran audio tidak ditemukan.");
+      }
+
+      const numTracks = timeShape[1]; // 4: 0=drums, 1=bass, 2=other, 3=vocals
+      const numChannels = timeShape[2];
+      const samples = timeShape[3];
+
+      const halfStride = stride * 0.5;
+      for (let i = 0; i < segmentLength; i++) {
+        const fadeIn = Math.min(i / halfStride, 1);
+        const fadeOut = Math.min((segmentLength - i) / halfStride, 1);
+        overlapWindow[i] = Math.min(fadeIn, fadeOut);
+      }
+
+      const trackSpecs = freqData ? standaloneMask(freqData) : null;
+
+      // Process and accumulate 1 track at a time (avoids holding all 4 iSTFT outputs simultaneously)
+      for (let t = 0; t < numTracks; t++) {
+        const freqOut = trackSpecs ? standaloneIspec(trackSpecs[t], TRAINING_SAMPLES) : null;
+        if (trackSpecs) {
+          // Allow GC of this track's spectrogram immediately after iSTFT
+          (trackSpecs as unknown as Array<unknown>)[t] = null;
+        }
+
+        // Map Demucs track index (0=drums, 1=bass, 2=other, 3=vocals) into output slot
+        const outSlot = collapseToTwoStems ? (t === 3 ? 0 : 1) : t;
+        const dstL = outputs[outSlot].left;
+        const dstR = outputs[outSlot].right;
+        const baseL = t * numChannels * samples;
+        const baseR = baseL + samples;
+
+        if (freqOut) {
+          const fL = freqOut.left;
+          const fR = freqOut.right;
+          for (let i = 0; i < segmentLength && start + i < totalSamples; i++) {
+            const w = overlapWindow[i];
+            dstL[start + i] += (timeData[baseL + i] + (fL[i] || 0)) * w;
+            dstR[start + i] += (timeData[baseR + i] + (fR[i] || 0)) * w;
+          }
+        } else {
+          for (let i = 0; i < segmentLength && start + i < totalSamples; i++) {
+            const w = overlapWindow[i];
+            dstL[start + i] += timeData[baseL + i] * w;
+            dstR[start + i] += timeData[baseR + i] * w;
+          }
+        }
+      }
+
+      for (let i = 0; i < segmentLength && start + i < totalSamples; i++) {
+        weights[start + i] += overlapWindow[i];
+      }
+    } finally {
+      // CRITICAL: Dispose EVERY input and output ONNX tensor on every single segment!
+      try {
+        waveformTensor?.dispose();
+      } catch {
+        // ignore
+      }
+      try {
+        magSpecTensor?.dispose();
+      } catch {
+        // ignore
+      }
+      if (inferResults) {
+        for (const key of Object.keys(inferResults)) {
+          try {
+            inferResults[key]?.dispose();
+          } catch {
+            // ignore
+          }
+        }
+        inferResults = null;
+      }
+    }
+
+    segmentIdx++;
+    onSegmentProgress(segmentIdx, numSegments);
+
+    // Yield cleanly so UI paints progress & V8/WebGPU GC reclaims segment buffers
+    await new Promise((r) => setTimeout(r, lowMem ? 25 : 4));
+  }
+
+  for (let s = 0; s < outCount; s++) {
+    const outL = outputs[s].left;
+    const outR = outputs[s].right;
+    for (let i = 0; i < totalSamples; i++) {
+      const w = weights[i];
+      if (w > 0) {
+        outL[i] = Math.max(-1, Math.min(1, outL[i] / w));
+        outR[i] = Math.max(-1, Math.min(1, outR[i] / w));
+      }
+    }
+  }
+
+  if (collapseToTwoStems) {
+    return {
+      vocals: outputs[0],
+      instrumental: outputs[1],
+    };
+  }
+
+  return {
+    drums: outputs[0],
+    bass: outputs[1],
+    other: outputs[2],
+    vocals: outputs[3],
+  };
+}
+
 export async function separateInBrowserWithDemucs(
   audioCtx: AudioContext,
   sourceBuffer: AudioBuffer,
@@ -306,8 +532,8 @@ export async function separateInBrowserWithDemucs(
   const lowMem = isLowMemoryDevice();
   let baseSepPct = 15;
 
-  // 1. Load & initialize ONNX Runtime + DemucsProcessor (auto FP16 87.5 MB on WebGPU shader-f16, FP32 fallback)
-  if (!cachedProcessor) {
+  // 1. Load & initialize ONNX InferenceSession (auto FP16 87.5 MB on WebGPU shader-f16, FP32 fallback)
+  if (!cachedSession || !cachedOrt) {
     onProgress({
       phase: "cache",
       percent: 2,
@@ -343,10 +569,8 @@ export async function separateInBrowserWithDemucs(
     // Yield 1 frame so UI paints the status before heavy initialization
     await new Promise((r) => setTimeout(r, 30));
 
-    const [ort, { DemucsProcessor }] = await Promise.all([
-      import("onnxruntime-web"),
-      import("demucs-web"),
-    ]);
+    const ort = await import("onnxruntime-web");
+    cachedOrt = ort;
 
     ort.env.wasm.wasmPaths = ORT_WASM_CDN;
     // Keep mobile WASM single-threaded to avoid SharedArrayBuffer multi-worker heap spikes
@@ -356,13 +580,17 @@ export async function separateInBrowserWithDemucs(
         : 1;
     ort.env.wasm.simd = true;
 
-    const baseSessionFlags = {
+    const baseSessionFlags: import("onnxruntime-web").InferenceSession.SessionOptions = {
       graphOptimizationLevel: "basic",
       enableCpuMemArena: !lowMem,
       enableMemPattern: !lowMem,
     };
 
-    const providers = useFp16 ? ["webgpu"] : hasWebGpu ? ["webgpu", "wasm"] : ["wasm"];
+    const providers: import("onnxruntime-web").InferenceSession.ExecutionProviderConfig[] = useFp16
+      ? ["webgpu"]
+      : hasWebGpu
+      ? ["webgpu", "wasm"]
+      : ["wasm"];
     cachedProviderLabel = useFp16
       ? "WebGPU FP16"
       : hasWebGpu
@@ -371,28 +599,11 @@ export async function separateInBrowserWithDemucs(
       ? "WASM Multi-Thread"
       : "WASM";
 
-    const reportSegment = (ev: import("demucs-web").DemucsProgressEvent) => {
-      const span = 99 - baseSepPct;
-      const uiPct = Math.min(99, Math.round(baseSepPct + ev.progress * span));
-      onProgress({
-        phase: "separate",
-        percent: uiPct,
-        message: `Langkah 3/3 · Memisahkan audio (${cachedProviderLabel}) — bagian ${ev.currentSegment}/${ev.totalSegments}`,
-      });
-    };
-
-    const processor = new DemucsProcessor({
-      ort,
-      sessionOptions: {
+    try {
+      cachedSession = await ort.InferenceSession.create(modelBuffer, {
         ...baseSessionFlags,
         executionProviders: providers,
-      },
-      onProgress: reportSegment,
-    });
-
-    try {
-      await processor.loadModel(modelBuffer);
-      cachedProcessor = processor;
+      });
     } catch {
       if (hasWebGpu) {
         // Release failed buffer first before attempting WASM FP32 fallback
@@ -402,17 +613,11 @@ export async function separateInBrowserWithDemucs(
         if (!fp32Buffer) {
           fp32Buffer = await downloadModelWithProgress(MODEL_FP32, onProgress);
         }
-        const wasmProcessor = new DemucsProcessor({
-          ort,
-          sessionOptions: {
+        try {
+          cachedSession = await ort.InferenceSession.create(fp32Buffer, {
             ...baseSessionFlags,
             executionProviders: ["wasm"],
-          },
-          onProgress: reportSegment,
-        });
-        try {
-          await wasmProcessor.loadModel(fp32Buffer);
-          cachedProcessor = wasmProcessor;
+          });
         } finally {
           fp32Buffer = null;
         }
@@ -425,16 +630,6 @@ export async function separateInBrowserWithDemucs(
     }
   } else {
     baseSepPct = 10;
-    (cachedProcessor as unknown as { onProgress: (ev: import("demucs-web").DemucsProgressEvent) => void }).onProgress =
-      (ev) => {
-        const span = 99 - baseSepPct;
-        const uiPct = Math.min(99, Math.round(baseSepPct + ev.progress * span));
-        onProgress({
-          phase: "separate",
-          percent: uiPct,
-          message: `Memisahkan audio (${cachedProviderLabel}) — bagian ${ev.currentSegment}/${ev.totalSegments}`,
-        });
-      };
   }
 
   // 2. Resample to 44.1kHz stereo
@@ -447,20 +642,37 @@ export async function separateInBrowserWithDemucs(
   let resampled: { left: Float32Array; right: Float32Array } | null =
     await resampleToStereo44100(sourceBuffer);
 
-  // 3. Run HTDemucs AI inference in browser
-  const separated = await cachedProcessor.separate(resampled.left, resampled.right);
-  // Release resampled input buffer (~85 MB on 4-min song) immediately
+  // 3. Run zero-leak HTDemucs AI inference in browser
+  const collapseToTwo = lowMem && mode === "2stems";
+  const separated = await runZeroLeakSeparate(
+    cachedOrt,
+    cachedSession,
+    resampled.left,
+    resampled.right,
+    collapseToTwo,
+    lowMem,
+    (currentSegment, totalSegments) => {
+      const span = 99 - baseSepPct;
+      const uiPct = Math.min(99, Math.round(baseSepPct + (currentSegment / totalSegments) * span));
+      onProgress({
+        phase: "separate",
+        percent: uiPct,
+        message: `Langkah 3/3 · Memisahkan audio (${cachedProviderLabel}) — bagian ${currentSegment}/${totalSegments}`,
+      });
+    }
+  );
+  // Release resampled input buffer immediately
   resampled = null;
 
-  // On mobile / low-memory devices, release the ~450 MB ONNX session BEFORE allocating AudioBuffers
+  // On mobile / low-memory devices, release the ONNX session BEFORE allocating AudioBuffers
   if (lowMem) {
     onProgress({
       phase: "separate",
       percent: 99,
       message: "Merapikan memori & menyusun track audio...",
     });
-    await releaseCachedProcessor();
-    await new Promise((r) => setTimeout(r, 60));
+    await releaseCachedSession();
+    await new Promise((r) => setTimeout(r, 80));
   }
 
   const makeTrack = (key: StemKey, l: Float32Array, r: Float32Array): StemTrack => {
@@ -481,44 +693,39 @@ export async function separateInBrowserWithDemucs(
     };
   };
 
+  if (collapseToTwo && separated.instrumental) {
+    const vocalsTrack = makeTrack("vocals", separated.vocals.left, separated.vocals.right);
+    const instrumentalTrack = makeTrack(
+      "instrumental",
+      separated.instrumental.left,
+      separated.instrumental.right
+    );
+    const tracks2: StemTrack[] = [vocalsTrack, instrumentalTrack];
+
+    onProgress({
+      phase: "done",
+      percent: 100,
+      message: "Pemisahan AI selesai.",
+    });
+    return {
+      tracks: tracks2,
+      tracks2,
+      tracks4: null,
+      provider: cachedProviderLabel,
+      lowMemory: true,
+    };
+  }
+
+  const drumsRaw = separated.drums!;
+  const bassRaw = separated.bass!;
+  const otherRaw = separated.other!;
+
   if (lowMem) {
-    // Low-memory mobile path: allocate ONLY the requested stems (avoids 5-buffer OOM crash)
-    if (mode === "2stems") {
-      // Sum instrumental IN-PLACE inside drums arrays (0 bytes extra allocation!)
-      const len = separated.vocals.left.length;
-      const instL = separated.drums.left;
-      const instR = separated.drums.right;
-      const bassL = separated.bass.left;
-      const bassR = separated.bass.right;
-      const otherL = separated.other.left;
-      const otherR = separated.other.right;
-      for (let i = 0; i < len; i++) {
-        instL[i] = Math.max(-1, Math.min(1, instL[i] + bassL[i] + otherL[i]));
-        instR[i] = Math.max(-1, Math.min(1, instR[i] + bassR[i] + otherR[i]));
-      }
-      const vocalsTrack = makeTrack("vocals", separated.vocals.left, separated.vocals.right);
-      const instrumentalTrack = makeTrack("instrumental", instL, instR);
-      const tracks2: StemTrack[] = [vocalsTrack, instrumentalTrack];
-
-      onProgress({
-        phase: "done",
-        percent: 100,
-        message: "Pemisahan AI selesai.",
-      });
-      return {
-        tracks: tracks2,
-        tracks2,
-        tracks4: null,
-        provider: cachedProviderLabel,
-        lowMemory: true,
-      };
-    }
-
     const tracks4: StemTrack[] = [
       makeTrack("vocals", separated.vocals.left, separated.vocals.right),
-      makeTrack("drums", separated.drums.left, separated.drums.right),
-      makeTrack("bass", separated.bass.left, separated.bass.right),
-      makeTrack("other", separated.other.left, separated.other.right),
+      makeTrack("drums", drumsRaw.left, drumsRaw.right),
+      makeTrack("bass", bassRaw.left, bassRaw.right),
+      makeTrack("other", otherRaw.left, otherRaw.right),
     ];
     onProgress({
       phase: "done",
@@ -536,22 +743,16 @@ export async function separateInBrowserWithDemucs(
 
   // Desktop path: build both 4-stem and 2-stem views for instant 0ms switching
   const vocalsTrack = makeTrack("vocals", separated.vocals.left, separated.vocals.right);
-  const drumsTrack = makeTrack("drums", separated.drums.left, separated.drums.right);
-  const bassTrack = makeTrack("bass", separated.bass.left, separated.bass.right);
-  const otherTrack = makeTrack("other", separated.other.left, separated.other.right);
+  const drumsTrack = makeTrack("drums", drumsRaw.left, drumsRaw.right);
+  const bassTrack = makeTrack("bass", bassRaw.left, bassRaw.right);
+  const otherTrack = makeTrack("other", otherRaw.left, otherRaw.right);
 
   const len = separated.vocals.left.length;
   const instL = new Float32Array(len);
   const instR = new Float32Array(len);
   for (let i = 0; i < len; i++) {
-    instL[i] = Math.max(
-      -1,
-      Math.min(1, separated.drums.left[i] + separated.bass.left[i] + separated.other.left[i])
-    );
-    instR[i] = Math.max(
-      -1,
-      Math.min(1, separated.drums.right[i] + separated.bass.right[i] + separated.other.right[i])
-    );
+    instL[i] = Math.max(-1, Math.min(1, drumsRaw.left[i] + bassRaw.left[i] + otherRaw.left[i]));
+    instR[i] = Math.max(-1, Math.min(1, drumsRaw.right[i] + bassRaw.right[i] + otherRaw.right[i]));
   }
   const instrumentalTrack = makeTrack("instrumental", instL, instR);
 

@@ -38,6 +38,33 @@ declare module "demucs-web" {
     onDownloadProgress?: (loaded: number, total: number) => void;
   }
 
+  export interface DemucsPreparedInput {
+    waveform: Float32Array;
+    magSpec: Float32Array;
+    numBins: number;
+    numFrames: number;
+    originalLength: number;
+  }
+
+  export interface DemucsTrackSpec {
+    leftReal: Float32Array;
+    leftImag: Float32Array;
+    rightReal: Float32Array;
+    rightImag: Float32Array;
+  }
+
+  export function prepareModelInput(
+    leftChannel: Float32Array,
+    rightChannel: Float32Array
+  ): DemucsPreparedInput;
+
+  export function standaloneMask(freqOutput: Float32Array): DemucsTrackSpec[];
+
+  export function standaloneIspec(
+    trackSpec: DemucsTrackSpec,
+    targetLength: number
+  ): DemucsStereoOutput;
+
   export class DemucsProcessor {
     constructor(options?: DemucsProcessorOptions);
     loadModel(modelPathOrBuffer?: string | ArrayBuffer): Promise<unknown>;
