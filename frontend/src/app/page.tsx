@@ -68,6 +68,18 @@ import {
   saveLocalHistorySession,
   type LocalHistoryMeta,
 } from "@/lib/localHistory";
+import {
+  applyDraftToTracks,
+  buildStudioDraftRecord,
+  clearAllStudioDrafts,
+  deleteStudioDraft,
+  getStudioDraft,
+  hasMeaningfulStudioEdits,
+  listStudioDrafts,
+  normalizeDraftKey,
+  saveStudioDraft,
+  type StudioDraftRecord,
+} from "@/lib/studioDrafts";
 import SpectrumVisualizer from "@/components/SpectrumVisualizer";
 import TrackWaveformCanvas from "@/components/TrackWaveformCanvas";
 import TrimRangeBar from "@/components/TrimRangeBar";
@@ -530,6 +542,75 @@ export default function UraiNadaPage() {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [localHistory, setLocalHistory] = useState<LocalHistoryMeta[]>([]);
   const [restoringHistoryId, setRestoringHistoryId] = useState<string | null>(null);
+  const [studioDrafts, setStudioDrafts] = useState<StudioDraftRecord[]>([]);
+  const [draftSavedNotice, setDraftSavedNotice] = useState(false);
+  const [dismissedResumeBanner, setDismissedResumeBanner] = useState(false);
+  const exportedRevisionRef = useRef<string | null>(null);
+
+  const draftKeysSet = useMemo(
+    () => new Set(studioDrafts.map((d) => d.draftKey)),
+    [studioDrafts]
+  );
+
+  const resumableDraft = useMemo(() => {
+    for (const draft of studioDrafts) {
+      const matched = localHistory.find(
+        (item) => normalizeDraftKey(item.fileName) === draft.draftKey
+      );
+      if (matched) return { draft, historyItem: matched };
+    }
+    return null;
+  }, [studioDrafts, localHistory]);
+
+  const buildCurrentDraftSnapshot = useCallback((): {
+    draft: StudioDraftRecord;
+    meaningful: boolean;
+    signature: string;
+  } | null => {
+    if (tracks.length === 0 || duration <= 0 || projectSource === "CONTOH") return null;
+    const draft = buildStudioDraftRecord({
+      fileName: projectTitle,
+      separationMode,
+      trimStart,
+      trimEnd,
+      loopEnabled,
+      cutterScope,
+      eq,
+      fx,
+      speed,
+      pitch,
+      tracks,
+    });
+    const meaningful = hasMeaningfulStudioEdits(draft, duration);
+    const signature = JSON.stringify({
+      fileName: draft.draftKey,
+      separationMode: draft.separationMode,
+      trimStart: draft.trimStart,
+      trimEnd: draft.trimEnd,
+      loopEnabled: draft.loopEnabled,
+      cutterScope: draft.cutterScope,
+      eq: draft.eq,
+      fx: draft.fx,
+      speed: draft.speed,
+      pitch: draft.pitch,
+      trackEdits: draft.trackEdits,
+    });
+    return { draft, meaningful, signature };
+  }, [
+    tracks,
+    duration,
+    projectSource,
+    projectTitle,
+    separationMode,
+    trimStart,
+    trimEnd,
+    loopEnabled,
+    cutterScope,
+    eq,
+    fx,
+    speed,
+    pitch,
+  ]);
 
   const normalizedBaseUrl = useMemo(() => DEFAULT_API_BASE.trim().replace(/\/+$/, ""), []);
 
@@ -673,6 +754,10 @@ export default function UraiNadaPage() {
 
   const recordPublicStat = useCallback(
     async (event: "view" | "separate" | "export", fileName?: string) => {
+      if (event === "export") {
+        const snap = buildCurrentDraftSnapshot();
+        if (snap) exportedRevisionRef.current = snap.signature;
+      }
       if (event === "separate" || event === "export") {
         openCompletionModal(event, fileName);
       }
@@ -694,7 +779,7 @@ export default function UraiNadaPage() {
       }
       setPublicStats(bumpLocalFallbackStats(event));
     },
-    [openCompletionModal]
+    [openCompletionModal, buildCurrentDraftSnapshot]
   );
 
   useEffect(() => {
@@ -732,6 +817,7 @@ export default function UraiNadaPage() {
       setModelVariant(info.variant);
     });
     listLocalHistoryMeta().then(setLocalHistory);
+    setStudioDrafts(listStudioDrafts());
     engineRef.current = new StudioAudioEngine();
 
     let alreadyVisited = false;
@@ -804,6 +890,53 @@ export default function UraiNadaPage() {
   useEffect(() => {
     engineRef.current?.setLoop(loopEnabled, trimStart, trimEnd);
   }, [loopEnabled, trimStart, trimEnd]);
+
+  // Auto-save Studio edit draft per song (400ms debounced, max 5 songs in localStorage)
+  useEffect(() => {
+    const snap = buildCurrentDraftSnapshot();
+    if (!snap) {
+      setDraftSavedNotice(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (snap.meaningful) {
+        setStudioDrafts(saveStudioDraft(snap.draft));
+        setDraftSavedNotice(true);
+      } else {
+        setStudioDrafts((prev) =>
+          prev.some((d) => d.draftKey === snap.draft.draftKey)
+            ? deleteStudioDraft(snap.draft.fileName)
+            : prev
+        );
+        setDraftSavedNotice(false);
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [buildCurrentDraftSnapshot]);
+
+  // Flush draft synchronously on pagehide & warn before accidental refresh/close while editing
+  useEffect(() => {
+    const flushDraftNow = () => {
+      const snap = buildCurrentDraftSnapshot();
+      if (snap && snap.meaningful) {
+        saveStudioDraft(snap.draft);
+      }
+    };
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      const snap = buildCurrentDraftSnapshot();
+      if (!snap || !snap.meaningful) return;
+      saveStudioDraft(snap.draft);
+      if (exportedRevisionRef.current === snap.signature) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("pagehide", flushDraftNow);
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("pagehide", flushDraftNow);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [buildCurrentDraftSnapshot]);
 
   useEffect(() => {
     engineRef.current?.setMetronome(metronomeOn, customBpm);
@@ -1507,19 +1640,51 @@ export default function UraiNadaPage() {
         solo: false,
       };
 
-      eng.setTracks([masterTrack]);
-      setTracks([masterTrack]);
+      const savedLocalDraft = getStudioDraft(file.name);
+      const hasLocalDraft = Boolean(savedLocalDraft && savedLocalDraft.trackEdits.original);
+      const readyTracks = hasLocalDraft && savedLocalDraft
+        ? applyDraftToTracks([masterTrack], savedLocalDraft, audioBuf.duration)
+        : [masterTrack];
+
+      eng.setTracks(readyTracks);
+      if (hasLocalDraft) {
+        eng.updateTrackMixer(readyTracks);
+      }
+      setTracks(readyTracks);
       clearStudioUndoHistory();
+      exportedRevisionRef.current = null;
       setDuration(audioBuf.duration);
       setCurrentTime(0);
-      setTrimStart(0);
-      setTrimEnd(audioBuf.duration);
+      if (hasLocalDraft && savedLocalDraft) {
+        const safeStart = Math.max(0, Math.min(Math.max(0, audioBuf.duration - 0.5), savedLocalDraft.trimStart));
+        const safeEnd =
+          savedLocalDraft.trimEnd > safeStart + 0.4
+            ? Math.min(audioBuf.duration, savedLocalDraft.trimEnd)
+            : audioBuf.duration;
+        setTrimStart(safeStart);
+        setTrimEnd(safeEnd);
+        setLoopEnabled(savedLocalDraft.loopEnabled);
+        setCutterScope("global");
+        setEq({ ...savedLocalDraft.eq });
+        setFx({ ...savedLocalDraft.fx });
+        setSpeed(savedLocalDraft.speed);
+        setPitch(savedLocalDraft.pitch);
+        setStatusMessage("Draft editan terakhir berhasil dipulihkan.");
+      } else {
+        setTrimStart(0);
+        setTrimEnd(audioBuf.duration);
+        setLoopEnabled(false);
+        setCutterScope("global");
+        setEq({ bass: 0, mid: 0, treble: 0 });
+        setFx((prev) => ({ ...prev, reverbWet: 0, karaokeCenterCut: false }));
+        setSpeed(1.0);
+        setPitch(0);
+      }
       setIsPlaying(false);
       setProjectTitle(file.name);
       setProjectSource("LOKAL");
       setWorkspaceView("mixer");
       setJobStatus("idle");
-      setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
     } catch {
       setErrorMessage("Gagal membaca file audio. Pastikan file tidak rusak.");
     } finally {
@@ -2210,7 +2375,8 @@ export default function UraiNadaPage() {
       };
       cloudSessionRef.current = null;
 
-      const desiredMode = restored.meta.preferredMode;
+      const savedDraft = getStudioDraft(restored.meta.fileName);
+      const desiredMode = savedDraft?.separationMode ?? restored.meta.preferredMode;
       const chosenTracks =
         (desiredMode === "6stems"
           ? restored.tracks6
@@ -2235,16 +2401,48 @@ export default function UraiNadaPage() {
       setSeparationMode(resolvedMode);
       separationModeRef.current = resolvedMode;
 
-      const activeTracks = chosenTracks.map((t) => ({ ...t }));
-      const maxDur = activeTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
+      const baseTracks = chosenTracks.map((t) => ({ ...t }));
+      const maxDur = baseTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
+      const activeTracks = savedDraft
+        ? applyDraftToTracks(baseTracks, savedDraft, maxDur)
+        : baseTracks;
 
       eng.setTracks(activeTracks);
+      if (savedDraft) {
+        eng.updateTrackMixer(activeTracks);
+      }
       setTracks(activeTracks);
       clearStudioUndoHistory();
+      exportedRevisionRef.current = null;
       setDuration(maxDur);
       setCurrentTime(0);
-      setTrimStart(0);
-      setTrimEnd(maxDur);
+      if (savedDraft) {
+        const safeStart = Math.max(0, Math.min(Math.max(0, maxDur - 0.5), savedDraft.trimStart));
+        const safeEnd =
+          savedDraft.trimEnd > safeStart + 0.4
+            ? Math.min(maxDur, savedDraft.trimEnd)
+            : maxDur;
+        setTrimStart(safeStart);
+        setTrimEnd(safeEnd);
+        setLoopEnabled(savedDraft.loopEnabled);
+        setCutterScope(activeTracks.length > 1 ? savedDraft.cutterScope : "global");
+        setEq({ ...savedDraft.eq });
+        setFx({ ...savedDraft.fx, karaokeCenterCut: false });
+        setSpeed(savedDraft.speed);
+        setPitch(savedDraft.pitch);
+        if (savedDraft.cutterScope === "pro" && activeTracks.length > 1) {
+          setInspector("cutter");
+        }
+      } else {
+        setTrimStart(0);
+        setTrimEnd(maxDur);
+        setLoopEnabled(false);
+        setCutterScope("global");
+        setEq({ bass: 0, mid: 0, treble: 0 });
+        setFx((prev) => ({ ...prev, reverbWet: 0, karaokeCenterCut: false }));
+        setSpeed(1.0);
+        setPitch(0);
+      }
       setUploadedFile(null);
       sourceBufferRef.current = null;
       setProjectTitle(restored.meta.fileName);
@@ -2257,11 +2455,14 @@ export default function UraiNadaPage() {
         sampleRate: 44100,
       });
       setCustomBpm(restored.meta.bpm);
-      setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
       setWorkspaceView("mixer");
       setJobStatus("done");
       setProgressPercent(100);
-      setStatusMessage("Dimuat instan dari Riwayat browser.");
+      setStatusMessage(
+        savedDraft
+          ? "Draft editan terakhir berhasil dipulihkan."
+          : "Dimuat instan dari Riwayat browser."
+      );
       try {
         playlistPlayerRef.current?.pause();
         await eng.play(0);
@@ -2339,13 +2540,19 @@ export default function UraiNadaPage() {
   };
 
   const handleDeleteLocalHistoryItem = async (id: string) => {
+    const target = localHistory.find((item) => item.id === id);
     const next = await deleteLocalHistorySession(id);
     setLocalHistory(next);
+    if (target) {
+      setStudioDrafts(deleteStudioDraft(target.fileName));
+    }
   };
 
   const handleClearAllHistory = async () => {
     await clearLocalHistory();
+    clearAllStudioDrafts();
     setLocalHistory([]);
+    setStudioDrafts([]);
     setHistory([]);
     try {
       localStorage.removeItem(HISTORY_KEY);
@@ -3870,11 +4077,25 @@ export default function UraiNadaPage() {
                     borderColor: "var(--border-subtle)",
                   }}
                 >
-                  {/* Left: Song Title + Quick Mix Pills */}
+                  {/* Left: Song Title + Auto-Saved Draft Dot + Quick Mix Pills */}
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="mr-1.5 max-w-[180px] truncate text-xs font-extrabold sm:text-sm">
+                    <span className="mr-1 max-w-[180px] truncate text-xs font-extrabold sm:text-sm">
                       {projectTitle}
                     </span>
+                    {draftSavedNotice && (
+                      <span
+                        title="Editan otomatis tersimpan di browser jika halaman tidak sengaja ter-refresh"
+                        className="mr-1 hidden items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold sm:inline-flex"
+                        style={{
+                          backgroundColor: "var(--bg-panel)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--text-muted)",
+                        }}
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                        <span>Draft</span>
+                      </span>
+                    )}
 
                     {tracks.length > 1 &&
                       [
@@ -4166,7 +4387,52 @@ export default function UraiNadaPage() {
                         {loadingAudioLabel}
                       </div>
                     ) : tracks.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center px-6 py-12 text-center sm:py-16">
+                      <div className="flex flex-col items-center justify-center px-6 py-10 text-center sm:py-14">
+                        {resumableDraft && !dismissedResumeBanner && (
+                          <div
+                            className="mb-6 flex w-full max-w-xl items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left"
+                            style={{
+                              backgroundColor: "var(--accent-soft)",
+                              borderColor: "var(--accent)",
+                            }}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 text-[11px] font-bold" style={{ color: "var(--accent-text)" }}>
+                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                <span>Draft editan terakhir tersimpan</span>
+                              </div>
+                              <p className="mt-0.5 truncate text-xs font-extrabold" style={{ color: "var(--text-main)" }}>
+                                {resumableDraft.historyItem.fileName}
+                              </p>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenLocalHistory(resumableDraft.historyItem.id)}
+                                disabled={restoringHistoryId !== null}
+                                className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold text-white transition hover:opacity-90 disabled:opacity-50"
+                                style={{ backgroundColor: "var(--accent)" }}
+                              >
+                                {restoringHistoryId === resumableDraft.historyItem.id ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <RotateCcw className="h-3.5 w-3.5" />
+                                )}
+                                <span>Lanjutkan</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDismissedResumeBanner(true)}
+                                aria-label="Tutup banner draft"
+                                className="rounded-lg p-1 opacity-70 transition hover:opacity-100"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
                         <div
                           className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl"
                           style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
@@ -4295,9 +4561,27 @@ export default function UraiNadaPage() {
                                   }}
                                 >
                                   <div className="min-w-0">
-                                    <p className="truncate text-xs font-bold">{item.fileName}</p>
+                                    <div className="flex items-center gap-1.5">
+                                      <p className="truncate text-xs font-bold">{item.fileName}</p>
+                                      {draftKeysSet.has(normalizeDraftKey(item.fileName)) && (
+                                        <span
+                                          className="shrink-0 rounded px-1.5 py-0.2 font-mono text-[9px] font-extrabold uppercase"
+                                          style={{
+                                            backgroundColor: "var(--accent-soft)",
+                                            color: "var(--accent-text)",
+                                          }}
+                                        >
+                                          Draft
+                                        </span>
+                                      )}
+                                    </div>
                                     <p className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
-                                      {item.preferredMode === "2stems" ? "2 Track" : "4 Track"} · {item.bpm} BPM · {formatClock(item.duration)}
+                                      {item.preferredMode === "6stems"
+                                        ? "6 Track"
+                                        : item.preferredMode === "2stems"
+                                        ? "2 Track"
+                                        : "4 Track"}{" "}
+                                      · {item.bpm} BPM · {formatClock(item.duration)}
                                     </p>
                                   </div>
                                   {restoringHistoryId === item.id ? (
@@ -4630,7 +4914,20 @@ export default function UraiNadaPage() {
                               disabled={restoringHistoryId === item.id}
                               className="min-w-0 flex-1 text-left transition hover:opacity-80 disabled:opacity-50"
                             >
-                              <p className="truncate text-sm font-bold">{item.fileName}</p>
+                              <div className="flex items-center gap-1.5">
+                                <p className="truncate text-sm font-bold">{item.fileName}</p>
+                                {draftKeysSet.has(normalizeDraftKey(item.fileName)) && (
+                                  <span
+                                    className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-extrabold uppercase"
+                                    style={{
+                                      backgroundColor: "var(--accent-soft)",
+                                      color: "var(--accent-text)",
+                                    }}
+                                  >
+                                    Draft
+                                  </span>
+                                )}
+                              </div>
                               <p className="mt-0.5 font-mono text-[11px]" style={{ color: "var(--text-faint)" }}>
                                 {(item.availableModes && item.availableModes.length > 0
                                   ? item.availableModes.map((m) => m.replace("stems", "")).join("/") + " Track"
@@ -4692,7 +4989,20 @@ export default function UraiNadaPage() {
                               disabled={restoringHistoryId !== null}
                               className="min-w-0 flex-1 text-left transition hover:opacity-80 disabled:opacity-50"
                             >
-                              <p className="truncate text-sm font-bold">{item.fileName}</p>
+                              <div className="flex items-center gap-1.5">
+                                <p className="truncate text-sm font-bold">{item.fileName}</p>
+                                {draftKeysSet.has(normalizeDraftKey(item.fileName)) && (
+                                  <span
+                                    className="shrink-0 rounded px-1.5 py-0.5 font-mono text-[9px] font-extrabold uppercase"
+                                    style={{
+                                      backgroundColor: "var(--accent-soft)",
+                                      color: "var(--accent-text)",
+                                    }}
+                                  >
+                                    Draft
+                                  </span>
+                                )}
+                              </div>
                               <p className="mt-0.5 font-mono text-[11px]" style={{ color: "var(--text-faint)" }}>
                                 CLOUD · {item.mode === "2stems" ? "2 Track" : item.mode === "6stems" ? "6 Track" : "4 Track"} · {item.createdAt}
                               </p>
