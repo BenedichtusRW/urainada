@@ -157,7 +157,7 @@ WORKER_MEMORY = 8192 if USE_GPU else 8192
     volumes={"/data": jobs_vol},
 )
 def separate_on_gpu(job_id: str, input_rel_path: str, mode: str) -> None:
-    """Runs Demucs v4 htdemucs_6s ONCE and produces ready-to-switch 2, 4, and 6 Track 256kbps MP3 stems."""
+    """Runs Demucs v4 htdemucs_6s ONCE and produces compact 128kbps MP3 stems for fast 2/4/6 Track switching."""
     import numpy as np
     import soundfile as sf
     import torch
@@ -245,7 +245,7 @@ def separate_on_gpu(job_id: str, input_rel_path: str, mode: str) -> None:
                     "-codec:a",
                     "libmp3lame",
                     "-b:a",
-                    "256k",
+                    "128k",
                     str(mp3_out),
                 ],
                 capture_output=True,

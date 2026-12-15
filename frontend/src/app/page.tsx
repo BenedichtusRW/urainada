@@ -212,6 +212,7 @@ export default function UraiNadaPage() {
     title: string;
     modeStems: Partial<Record<SeparationMode, Record<string, string>>>;
     decodedByUrl: Map<string, StemTrack>;
+    rawMp3ByUrl: Map<string, ArrayBuffer>;
   } | null>(null);
 
   // Universal UX Preferences
@@ -236,6 +237,7 @@ export default function UraiNadaPage() {
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [isDraggingGlobal, setIsDraggingGlobal] = useState(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
+  const [loadingAudioLabel, setLoadingAudioLabel] = useState("Memuat gelombang suara...");
 
   // Telemetry & Metronome
   const [metrics, setMetrics] = useState<AudioMetrics>({
@@ -636,6 +638,7 @@ export default function UraiNadaPage() {
           const loaded = await loadRemoteStems(targetStemMap, cloudSession.title, {
             preservePlayback: true,
             cacheMap: cloudSession.decodedByUrl,
+            rawMp3Map: cloudSession.rawMp3ByUrl,
           });
           if (loaded) {
             setStatusMessage(
@@ -761,6 +764,7 @@ export default function UraiNadaPage() {
         autoPlay?: boolean;
         preservePlayback?: boolean;
         cacheMap?: Map<string, StemTrack>;
+        rawMp3Map?: Map<string, ArrayBuffer>;
       }
     ): Promise<{ loaded: StemTrack[]; detected: AudioMetrics; maxDur: number } | null> => {
       const eng = engineRef.current;
@@ -770,6 +774,7 @@ export default function UraiNadaPage() {
       const autoPlay = options?.autoPlay ?? false;
       const preservePlayback = options?.preservePlayback ?? false;
       const cacheMap = options?.cacheMap;
+      const rawMp3Map = options?.rawMp3Map;
 
       if (lowMem) {
         // Free original decoded buffer (~45 MB) before loading separated stems on mobile
@@ -780,6 +785,7 @@ export default function UraiNadaPage() {
       const prevPos = preservePlayback ? eng.getCurrentTime() : 0;
 
       setIsLoadingAudio(true);
+      setLoadingAudioLabel("Menyiapkan track audio...");
       setErrorMessage(null);
       try {
         const orderedKeys: StemKey[] = [
@@ -798,38 +804,82 @@ export default function UraiNadaPage() {
         if (entries.length === 0) throw new Error("Hasil pemisahan tidak ditemukan.");
 
         const neededUrls = new Set<string>();
-        const fetchAndDecode = async ([key, relOrAbsUrl]: [StemKey, string]): Promise<StemTrack> => {
-          const fullUrl = relOrAbsUrl.startsWith("http")
-            ? relOrAbsUrl
-            : `${normalizedBaseUrl}${relOrAbsUrl}`;
-          neededUrls.add(fullUrl);
+        const total = entries.length;
+        let downloadedCount = 0;
 
-          const cachedTrack = cacheMap?.get(fullUrl);
-          if (cachedTrack) {
-            return { ...cachedTrack, key };
+        const fetchRawWithTimeout = async (url: string, headers: HeadersInit): Promise<Response> => {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 35000);
+          try {
+            return await fetch(url, { headers, signal: controller.signal });
+          } catch (err) {
+            if (err instanceof DOMException && err.name === "AbortError") {
+              throw new Error("Koneksi unduh track timeout (>35 detik). Coba tekan mode track lagi.");
+            }
+            throw err;
+          } finally {
+            clearTimeout(timer);
           }
+        };
 
-          let authHeaders = await getCloudAuthHeaders();
-          let res = await fetch(fullUrl, { headers: authHeaders });
-          if (res.status === 403) {
-            authHeaders = await getCloudAuthHeaders(true);
-            res = await fetch(fullUrl, { headers: authHeaders });
+        // Step 1: Fetch all missing compressed MP3s in parallel (tiny ~3 MB each, fast over HTTP/2!)
+        const sharedAuthHeaders = await getCloudAuthHeaders();
+        const rawItems = await Promise.all(
+          entries.map(async ([key, relOrAbsUrl]) => {
+            const fullUrl = relOrAbsUrl.startsWith("http")
+              ? relOrAbsUrl
+              : `${normalizedBaseUrl}${relOrAbsUrl}`;
+            neededUrls.add(fullUrl);
+
+            const cachedTrack = cacheMap?.get(fullUrl);
+            if (cachedTrack) {
+              downloadedCount += 1;
+              return { key, fullUrl, cachedTrack, rawBuf: null as ArrayBuffer | null };
+            }
+
+            const cachedRaw = rawMp3Map?.get(fullUrl);
+            if (cachedRaw) {
+              downloadedCount += 1;
+              return { key, fullUrl, cachedTrack: null as StemTrack | null, rawBuf: cachedRaw };
+            }
+
+            setLoadingAudioLabel(`Mengunduh track (${downloadedCount}/${total})...`);
+            let res = await fetchRawWithTimeout(fullUrl, sharedAuthHeaders);
+            if (res.status === 403) {
+              const freshHeaders = await getCloudAuthHeaders(true);
+              res = await fetchRawWithTimeout(fullUrl, freshHeaders);
+            }
+            if (res.status === 404) {
+              throw new Error(
+                "File sementara di cloud sudah kedaluwarsa (>30 menit). Silakan unggah ulang lagu untuk memisahkan lagi."
+              );
+            }
+            if (!res.ok) throw new Error(`Gagal memuat track ${key} (HTTP ${res.status})`);
+            const buf = await res.arrayBuffer();
+            rawMp3Map?.set(fullUrl, buf);
+            downloadedCount += 1;
+            setLoadingAudioLabel(`Mengunduh track (${downloadedCount}/${total})...`);
+            return { key, fullUrl, cachedTrack: null as StemTrack | null, rawBuf: buf };
+          })
+        );
+
+        // Step 2: Decode AudioBuffers (sequentially on mobile to keep peak RAM tiny, parallel on desktop)
+        const buildTrack = async (
+          item: { key: StemKey; fullUrl: string; cachedTrack: StemTrack | null; rawBuf: ArrayBuffer | null },
+          idx: number
+        ): Promise<StemTrack> => {
+          if (item.cachedTrack) {
+            return { ...item.cachedTrack, key: item.key };
           }
-          if (res.status === 404) {
-            throw new Error(
-              "File sementara di cloud sudah kedaluwarsa (>30 menit). Silakan unggah ulang lagu untuk memisahkan lagi."
-            );
-          }
-          if (!res.ok) throw new Error(`Gagal memuat track ${key} (HTTP ${res.status})`);
-          const buf = await res.arrayBuffer();
-          const decoded = await eng.decodeArrayBuffer(buf);
-          const preset = STEM_PRESETS[key];
+          const preset = STEM_PRESETS[item.key];
+          setLoadingAudioLabel(`Memuat gelombang ${idx + 1}/${total} (${preset.label})...`);
+          const decoded = await eng.decodeArrayBuffer(item.rawBuf!);
           const built: StemTrack = {
-            key,
+            key: item.key,
             label: preset.label,
             subtitle: preset.subtitle,
             color: preset.color,
-            downloadUrl: fullUrl,
+            downloadUrl: item.fullUrl,
             downloadName: preset.downloadName,
             buffer: decoded,
             peaks: extractPeaks(decoded, 640),
@@ -838,25 +888,24 @@ export default function UraiNadaPage() {
             muted: false,
             solo: false,
           };
-          cacheMap?.set(fullUrl, built);
+          cacheMap?.set(item.fullUrl, built);
           return built;
         };
 
         let loaded: StemTrack[];
         if (lowMem) {
-          // Decode sequentially on mobile so peak WebAudio decode RAM stays minimal
           loaded = [];
-          for (const entry of entries) {
-            loaded.push(await fetchAndDecode(entry));
+          for (let i = 0; i < rawItems.length; i++) {
+            loaded.push(await buildTrack(rawItems[i], i));
           }
-          // Trim non-active cached buffers on mobile to avoid hoarding RAM across 2/4/6 switches
+          // Trim non-active heavy PCM buffers on mobile (compressed ~3MB MP3 stays in rawMp3Map for 0-byte re-switch!)
           if (cacheMap) {
             for (const url of Array.from(cacheMap.keys())) {
               if (!neededUrls.has(url)) cacheMap.delete(url);
             }
           }
         } else {
-          loaded = await Promise.all(entries.map(fetchAndDecode));
+          loaded = await Promise.all(rawItems.map((it, i) => buildTrack(it, i)));
         }
 
         const maxDur = loaded.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
@@ -909,6 +958,7 @@ export default function UraiNadaPage() {
         return null;
       } finally {
         setIsLoadingAudio(false);
+        setLoadingAudioLabel("Memuat gelombang suara...");
       }
     },
     [normalizedBaseUrl, getCloudAuthHeaders]
@@ -1083,6 +1133,7 @@ export default function UraiNadaPage() {
         const loaded = await loadRemoteStems(cachedCloudStems, existingCloud.title, {
           preservePlayback: false,
           cacheMap: existingCloud.decodedByUrl,
+          rawMp3Map: existingCloud.rawMp3ByUrl,
         });
         if (loaded) {
           setJobStatus("done");
@@ -1199,12 +1250,14 @@ export default function UraiNadaPage() {
             if (!allModeStems[activeMode]) allModeStems[activeMode] = stemMap;
 
             const decodedByUrl = new Map<string, StemTrack>();
+            const rawMp3ByUrl = new Map<string, ArrayBuffer>();
             cloudSessionRef.current = {
               jobId,
               fileKey,
               title: targetFile.name,
               modeStems: allModeStems,
               decodedByUrl,
+              rawMp3ByUrl,
             };
 
             const newItem: HistoryItem = {
@@ -1230,6 +1283,7 @@ export default function UraiNadaPage() {
 
             const loadedResult = await loadRemoteStems(stemMap, targetFile.name, {
               cacheMap: decodedByUrl,
+              rawMp3Map: rawMp3ByUrl,
             });
             setProgressPercent(100);
             setStatusMessage("Selesai! Bebas ganti 2, 4, atau 6 Track kapan saja tanpa proses ulang.");
@@ -1376,6 +1430,7 @@ export default function UraiNadaPage() {
     setErrorMessage(null);
     try {
       const decodedByUrl = new Map<string, StemTrack>();
+      const rawMp3ByUrl = new Map<string, ArrayBuffer>();
       const modeStems: Partial<Record<SeparationMode, Record<string, string>>> =
         item.modeStems ? { ...item.modeStems } : { [item.mode]: item.stems };
       const initialMode = item.modeStems?.["2stems"] && isLikelyMobileDevice() ? "2stems" : item.mode;
@@ -1387,12 +1442,14 @@ export default function UraiNadaPage() {
         title: item.fileName,
         modeStems,
         decodedByUrl,
+        rawMp3ByUrl,
       };
       separatedCacheRef.current = null;
 
       const loaded = await loadRemoteStems(initialStems, item.fileName, {
         autoPlay: true,
         cacheMap: decodedByUrl,
+        rawMp3Map: rawMp3ByUrl,
       });
       if (loaded) {
         setSeparationMode(initialMode);
@@ -2292,7 +2349,7 @@ export default function UraiNadaPage() {
                   {isLoadingAudio ? (
                     <div className="flex h-36 items-center justify-center text-sm" style={{ color: "var(--text-muted)" }}>
                       <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      Menyiapkan audio...
+                      {loadingAudioLabel}
                     </div>
                   ) : (
                     <div className="space-y-2.5">
@@ -2925,7 +2982,7 @@ export default function UraiNadaPage() {
                         style={{ color: "var(--text-muted)" }}
                       >
                         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        Memuat gelombang suara...
+                        {loadingAudioLabel}
                       </div>
                     ) : tracks.length === 0 ? (
                       <div className="flex flex-col items-center justify-center px-6 py-12 text-center sm:py-16">
