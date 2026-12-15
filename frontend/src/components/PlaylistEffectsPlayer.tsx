@@ -23,6 +23,7 @@ import {
   Repeat,
   Repeat1,
   RotateCcw,
+  Shield,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -38,6 +39,7 @@ import {
   computeEffectivePitchSemitones,
   computeEffectiveRate,
   DEFAULT_PLAYLIST_FX,
+  PLAYLIST_EQ_PRESETS,
   PLAYLIST_FX_PRESETS,
   PlaylistEffectsEngine,
   renderPlaylistFileWithFx,
@@ -645,6 +647,16 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
 
     const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
 
+    // Live EQ curve coordinates (exact Studio EqPanel geometry)
+    const mapEqY = (db: number) => 50 - (db / 12) * 35;
+    const eqYBass = mapEqY(fx.bass);
+    const eqYMid = mapEqY(fx.mid);
+    const eqYTreble = mapEqY(fx.treble);
+    const eqPathD = `M 0 ${eqYBass} C 50 ${eqYBass}, 95 ${eqYBass}, 140 ${eqYMid} C 185 ${eqYMid}, 220 ${eqYTreble}, 280 ${eqYTreble}`;
+    const eqAreaD = `${eqPathD} L 280 100 L 0 100 Z`;
+    const eqGridStroke = theme === "light" ? "rgba(24,24,22,0.08)" : "rgba(255,255,255,0.08)";
+    const eqMidStroke = theme === "light" ? "rgba(24,24,22,0.18)" : "rgba(255,255,255,0.18)";
+
     return (
       <main
         className="mx-auto w-full max-w-7xl flex-1 space-y-5 px-4 py-5 sm:px-6 sm:py-7 lg:px-8"
@@ -1170,44 +1182,178 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                   />
                 </div>
 
-                {/* 3-Band EQ */}
-                <div
-                  className="grid grid-cols-1 gap-3.5 rounded-2xl border p-3.5 sm:col-span-2 sm:grid-cols-3"
-                  style={{
-                    backgroundColor: "var(--bg-canvas)",
-                    borderColor: "var(--border-subtle)",
-                  }}
-                >
-                  {(
-                    [
-                      { key: "bass", label: "Bass (120 Hz)" },
-                      { key: "mid", label: "Mid (1 kHz)" },
-                      { key: "treble", label: "Treble (8 kHz)" },
-                    ] as const
-                  ).map((band) => (
-                    <div key={band.key} className="space-y-1.5">
-                      <div className="flex justify-between text-[11px] font-bold">
-                        <span>{band.label}</span>
-                        <span className="font-mono" style={{ color: "var(--text-muted)" }}>
-                          {fx[band.key] > 0 ? `+${fx[band.key]}` : fx[band.key]} dB
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={-12}
-                        max={12}
-                        step={1}
-                        value={fx[band.key]}
-                        onChange={(e) =>
-                          setFx((prev) => ({
-                            ...prev,
-                            [band.key]: Number(e.target.value),
-                          }))
-                        }
-                        className="h-1.5 w-full cursor-pointer"
+                {/* Studio-Grade Equalizer Curve + Quick EQ Presets + 3-Band Sliders */}
+                <div className="space-y-3 sm:col-span-2">
+                  {/* Live Frequency Response Curve (120Hz · 1kHz · 8kHz) */}
+                  <div
+                    className="overflow-hidden rounded-2xl border p-2.5"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    <svg viewBox="0 0 280 100" className="h-24 w-full" preserveAspectRatio="none">
+                      <defs>
+                        <linearGradient id="eqFillPlaylistWarm" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="#df4a26" stopOpacity="0.24" />
+                          <stop offset="100%" stopColor="#df4a26" stopOpacity="0.0" />
+                        </linearGradient>
+                      </defs>
+                      <line
+                        x1="0"
+                        y1="15"
+                        x2="280"
+                        y2="15"
+                        stroke={eqGridStroke}
+                        strokeDasharray="3 3"
                       />
+                      <line x1="0" y1="50" x2="280" y2="50" stroke={eqMidStroke} />
+                      <line
+                        x1="0"
+                        y1="85"
+                        x2="280"
+                        y2="85"
+                        stroke={eqGridStroke}
+                        strokeDasharray="3 3"
+                      />
+                      <path d={eqAreaD} fill="url(#eqFillPlaylistWarm)" />
+                      <path d={eqPathD} fill="none" stroke="#df4a26" strokeWidth="2.25" />
+                      <circle cx="48" cy={eqYBass} r="4" fill="#df4a26" />
+                      <circle cx="140" cy={eqYMid} r="4" fill="#df4a26" />
+                      <circle cx="232" cy={eqYTreble} r="4" fill="#df4a26" />
+                    </svg>
+                    <div
+                      className="mt-1 flex justify-between px-2 font-mono text-[10px]"
+                      style={{ color: "var(--text-faint)" }}
+                    >
+                      <span>120Hz</span>
+                      <span>1kHz</span>
+                      <span>8kHz</span>
                     </div>
-                  ))}
+                  </div>
+
+                  {/* Quick EQ Presets (Combinable with Slowed + Reverb / Nightcore!) */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span
+                      className="mr-1 font-mono text-[10px] font-bold uppercase tracking-wider"
+                      style={{ color: "var(--text-faint)" }}
+                    >
+                      EQ
+                    </span>
+                    {PLAYLIST_EQ_PRESETS.map((p) => {
+                      const isSelected =
+                        fx.bass === p.bass && fx.mid === p.mid && fx.treble === p.treble;
+                      return (
+                        <button
+                          key={p.name}
+                          type="button"
+                          onClick={() =>
+                            setFx((prev) => ({
+                              ...prev,
+                              bass: p.bass,
+                              mid: p.mid,
+                              treble: p.treble,
+                            }))
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition"
+                          style={{
+                            backgroundColor: isSelected ? "var(--ink-bg)" : "var(--bg-subtle)",
+                            borderColor: isSelected ? "var(--ink-bg)" : "var(--border-subtle)",
+                            color: isSelected ? "var(--ink-fg)" : "var(--text-main)",
+                          }}
+                        >
+                          {isSelected && (
+                            <span
+                              className="h-1.5 w-1.5 rounded-full"
+                              style={{ backgroundColor: "var(--accent)" }}
+                            />
+                          )}
+                          {p.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* 3-Band EQ Sliders */}
+                  <div
+                    className="grid grid-cols-1 gap-3.5 rounded-2xl border p-3.5 sm:grid-cols-3"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                    }}
+                  >
+                    {(
+                      [
+                        { key: "bass", label: "Bass (120 Hz)" },
+                        { key: "mid", label: "Vokal / Tengah (1 kHz)" },
+                        { key: "treble", label: "Treble / Jernih (8 kHz)" },
+                      ] as const
+                    ).map((band) => (
+                      <div key={band.key} className="space-y-1.5">
+                        <div className="flex justify-between text-[11px] font-bold">
+                          <span>{band.label}</span>
+                          <span className="font-mono" style={{ color: "var(--accent)" }}>
+                            {fx[band.key] > 0 ? `+${fx[band.key]}` : fx[band.key]} dB
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-12}
+                          max={12}
+                          step={1}
+                          value={fx[band.key]}
+                          onChange={(e) =>
+                            setFx((prev) => ({
+                              ...prev,
+                              [band.key]: Number(e.target.value),
+                            }))
+                          }
+                          className="h-1.5 w-full cursor-pointer"
+                        />
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Anti-Clip Limiter Toggle (Matches Studio EqPanel) */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFx((prev) => ({ ...prev, limiterEnabled: !prev.limiterEnabled }))
+                    }
+                    className="flex w-full items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left transition"
+                    style={{
+                      backgroundColor: fx.limiterEnabled
+                        ? "var(--accent-soft)"
+                        : "var(--bg-canvas)",
+                      borderColor: fx.limiterEnabled ? "var(--accent)" : "var(--border-subtle)",
+                    }}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <Shield
+                        className="h-4 w-4 shrink-0"
+                        style={{
+                          color: fx.limiterEnabled ? "var(--accent)" : "var(--text-muted)",
+                        }}
+                      />
+                      <div>
+                        <p className="text-xs font-bold">Penjaga Volume (Limiter)</p>
+                        <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                          Mencegah suara pecah saat Bass Boost atau Reverb dinaikkan
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className="rounded-md px-2 py-0.5 font-mono text-[10px] font-bold"
+                      style={{
+                        backgroundColor: fx.limiterEnabled
+                          ? "var(--accent)"
+                          : "var(--bg-subtle)",
+                        color: fx.limiterEnabled ? "#ffffff" : "var(--text-muted)",
+                      }}
+                    >
+                      {fx.limiterEnabled ? "ON" : "OFF"}
+                    </span>
+                  </button>
                 </div>
               </div>
             </section>

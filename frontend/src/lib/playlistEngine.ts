@@ -14,7 +14,23 @@ export interface PlaylistFxState {
   mid: number;              // -12 .. +12 dB @ 1000Hz
   treble: number;           // -12 .. +12 dB @ 8000Hz
   reverbWet: number;        // 0 .. 0.85
+  limiterEnabled: boolean;  // true = DynamicsCompressor anti-clip guard
 }
+
+export interface PlaylistEqPreset {
+  name: string;
+  bass: number;
+  mid: number;
+  treble: number;
+}
+
+export const PLAYLIST_EQ_PRESETS: PlaylistEqPreset[] = [
+  { name: "Netral", bass: 0, mid: 0, treble: 0 },
+  { name: "Bass Kuat", bass: 7, mid: -1, treble: 2 },
+  { name: "Vokal Jernih", bass: -2, mid: 5, treble: 4 },
+  { name: "Hangat", bass: 5, mid: 1, treble: 4 },
+  { name: "Radio", bass: -6, mid: 4, treble: -7 },
+];
 
 export interface PlaylistPreset {
   id: string;
@@ -31,6 +47,7 @@ export const DEFAULT_PLAYLIST_FX: PlaylistFxState = {
   mid: 0,
   treble: 0,
   reverbWet: 0,
+  limiterEnabled: true,
 };
 
 export const PLAYLIST_FX_PRESETS: PlaylistPreset[] = [
@@ -52,6 +69,7 @@ export const PLAYLIST_FX_PRESETS: PlaylistPreset[] = [
       mid: 0,
       treble: -1,
       reverbWet: 0.48,
+      limiterEnabled: true,
     },
   },
   {
@@ -66,6 +84,7 @@ export const PLAYLIST_FX_PRESETS: PlaylistPreset[] = [
       mid: 1,
       treble: 3,
       reverbWet: 0.1,
+      limiterEnabled: true,
     },
   },
   {
@@ -80,6 +99,7 @@ export const PLAYLIST_FX_PRESETS: PlaylistPreset[] = [
       mid: -1,
       treble: 2,
       reverbWet: 0.08,
+      limiterEnabled: true,
     },
   },
   {
@@ -94,6 +114,7 @@ export const PLAYLIST_FX_PRESETS: PlaylistPreset[] = [
       mid: 2,
       treble: -8,
       reverbWet: 0.34,
+      limiterEnabled: true,
     },
   },
   {
@@ -108,6 +129,7 @@ export const PLAYLIST_FX_PRESETS: PlaylistPreset[] = [
       mid: 1,
       treble: 2,
       reverbWet: 0.62,
+      limiterEnabled: true,
     },
   },
 ];
@@ -322,6 +344,19 @@ export class PlaylistEffectsEngine {
     const wet = Math.max(0, Math.min(0.85, this.fx.reverbWet));
     this.dryGain?.gain.setTargetAtTime(1 - wet * 0.3, now, 0.025);
     this.wetGain?.gain.setTargetAtTime(wet * 0.95, now, 0.025);
+
+    if (this.limiter) {
+      if (this.fx.limiterEnabled) {
+        this.limiter.threshold.setTargetAtTime(-5.5, now, 0.02);
+        this.limiter.knee.setTargetAtTime(10, now, 0.02);
+        this.limiter.ratio.setTargetAtTime(6, now, 0.02);
+      } else {
+        this.limiter.threshold.setTargetAtTime(0, now, 0.02);
+        this.limiter.knee.setTargetAtTime(0, now, 0.02);
+        this.limiter.ratio.setTargetAtTime(1, now, 0.02);
+      }
+    }
+
     this.masterGain?.gain.setTargetAtTime(this.volume, now, 0.02);
   }
 
@@ -514,9 +549,15 @@ export async function renderPlaylistFileWithFx(
   convolver.buffer = createHallImpulse(offline);
 
   const limiter = offline.createDynamicsCompressor();
-  limiter.threshold.value = -5.5;
-  limiter.knee.value = 10;
-  limiter.ratio.value = 6;
+  if (fx.limiterEnabled) {
+    limiter.threshold.value = -5.5;
+    limiter.knee.value = 10;
+    limiter.ratio.value = 6;
+  } else {
+    limiter.threshold.value = 0;
+    limiter.knee.value = 0;
+    limiter.ratio.value = 1;
+  }
   limiter.attack.value = 0.004;
   limiter.release.value = 0.14;
 
