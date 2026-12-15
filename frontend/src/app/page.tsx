@@ -606,7 +606,16 @@ export default function UraiNadaPage() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || showSettingsModal) return;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        showSettingsModal ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey
+      ) {
+        return;
+      }
       if (viewMode === "playlist") {
         if (e.code === "Space") {
           e.preventDefault();
@@ -4143,12 +4152,21 @@ export default function UraiNadaPage() {
                     <button
                       type="button"
                       onClick={() => setMetronomeOn((p) => !p)}
-                      title="Nyalakan / Matikan Metronome (C)"
-                      className="inline-flex items-center gap-1 font-bold transition"
-                      style={{ color: metronomeOn ? "var(--accent)" : "var(--text-muted)" }}
+                      title={
+                        metronomeOn
+                          ? "Metronome sedang aktif — klik untuk mematikan (C)"
+                          : "Nyalakan / Matikan Metronome (C)"
+                      }
+                      className={`inline-flex items-center gap-1 font-bold transition ${
+                        metronomeOn ? "rounded px-1.5 py-0.5 text-white" : ""
+                      }`}
+                      style={{
+                        backgroundColor: metronomeOn ? "var(--accent)" : "transparent",
+                        color: metronomeOn ? "#ffffff" : "var(--text-muted)",
+                      }}
                     >
                       <Activity className="h-3 w-3" />
-                      <span>{customBpm} BPM</span>
+                      <span>{metronomeOn ? `Metronome ON · ${customBpm} BPM` : `${customBpm} BPM`}</span>
                     </button>
                     <span>·</span>
                     <span>{metrics.musicalKey}</span>
