@@ -4648,7 +4648,7 @@ export default function UraiNadaPage() {
                 </div>
                 <p className="leading-relaxed" style={{ color: "var(--text-muted)" }}>
                   {modelCached && model6sCached
-                    ? `Model 2/4 Track (${modelSizeLabel}) dan 6 Track (~130 MB) tersimpan permanen di browser laptop.`
+                    ? `Total ${modelVariant === "fp16" ? "~218 MB" : "~302 MB"} tersimpan permanen di browser laptop (2/4 Track ${modelSizeLabel} + 6 Track ~130 MB).`
                     : model6sCached
                     ? `Model 6 Track (~130 MB) tersimpan permanen di browser laptop; model 2/4 Track (${modelSizeLabel}) akan diunduh jika dipakai.`
                     : modelCached
@@ -4673,7 +4673,9 @@ export default function UraiNadaPage() {
                     <Trash2 className="h-3.5 w-3.5" />
                     Hapus Cache Model (
                     {modelCached && model6sCached
-                      ? `${modelSizeLabel} + ~130 MB`
+                      ? modelVariant === "fp16"
+                        ? "~218 MB"
+                        : "~302 MB"
                       : model6sCached
                       ? "~130 MB"
                       : modelSizeLabel}
