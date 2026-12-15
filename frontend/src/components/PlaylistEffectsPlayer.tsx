@@ -815,9 +815,11 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
         <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
           {/* LEFT COLUMN (7 cols): Now Playing Deck + Global Effects Rack */}
           <div className="space-y-5 lg:col-span-7">
-            {/* NOW PLAYING CARD */}
+            {/* NOW PLAYING CARD (Hidden on mobile when queue is empty so upload card appears first!) */}
             <section
-              className="space-y-4 rounded-3xl border p-5 sm:p-6"
+              className={`space-y-4 rounded-3xl border p-5 sm:p-6 ${
+                queue.length === 0 ? "hidden lg:block" : "block"
+              }`}
               style={{
                 backgroundColor: "var(--bg-panel)",
                 borderColor: "var(--border-subtle)",
@@ -897,8 +899,8 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
               </div>
 
               {/* Transport Controls */}
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                <div className="flex items-center gap-1.5 sm:gap-2">
+              <div className="flex flex-col gap-3 pt-1 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                <div className="flex w-full items-center justify-between gap-1.5 sm:w-auto sm:justify-start sm:gap-2">
                   <button
                     type="button"
                     onClick={() => setShuffle((prev) => !prev)}
@@ -984,12 +986,12 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                 </div>
 
                 {/* Master Volume */}
-                <div className="flex items-center gap-2">
+                <div className="flex w-full items-center gap-2.5 sm:w-auto">
                   <button
                     type="button"
                     onClick={() => setMuted((prev) => !prev)}
                     title={muted ? "Nyalakan suara" : "Bisukan suara"}
-                    className="flex h-8 w-8 items-center justify-center rounded-lg border transition"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition"
                     style={{
                       backgroundColor: "var(--bg-subtle)",
                       borderColor: "var(--border-subtle)",
@@ -1012,7 +1014,7 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                       setMuted(false);
                       setVolume(Number(e.target.value));
                     }}
-                    className="h-1.5 w-24 cursor-pointer"
+                    className="h-1.5 flex-1 cursor-pointer sm:w-24 sm:flex-none"
                     aria-label="Volume utama"
                   />
                 </div>
@@ -1454,9 +1456,11 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
             </section>
           </div>
 
-          {/* RIGHT COLUMN (5 cols): Playlist Queue */}
+          {/* RIGHT COLUMN (5 cols): Playlist Queue (Appears FIRST on mobile when empty!) */}
           <section
-            className="flex flex-col space-y-4 rounded-3xl border p-5 sm:p-6 lg:col-span-5"
+            className={`flex flex-col space-y-4 rounded-3xl border p-5 sm:p-6 lg:col-span-5 ${
+              queue.length === 0 ? "order-first lg:order-none" : ""
+            }`}
             style={{
               backgroundColor: "var(--bg-panel)",
               borderColor: isDragging ? "var(--accent)" : "var(--border-subtle)",

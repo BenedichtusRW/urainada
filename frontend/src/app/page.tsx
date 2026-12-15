@@ -2329,7 +2329,7 @@ export default function UraiNadaPage() {
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <div className="flex items-center gap-2">
               <UraiNadaLogo className="h-7 w-7 shrink-0 sm:h-8 sm:w-8" />
-              <span className="hidden text-sm font-extrabold tracking-tight min-[420px]:inline sm:text-base">
+              <span className="hidden text-sm font-extrabold tracking-tight md:inline sm:text-base">
                 UraiNada
               </span>
             </div>
@@ -2420,7 +2420,8 @@ export default function UraiNadaPage() {
               type="button"
               onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
               title={theme === "light" ? "Ubah ke tema gelap" : "Ubah ke tema terang"}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2 text-xs font-bold transition hover:opacity-90 sm:px-2.5"
+              aria-label={theme === "light" ? "Ubah ke tema gelap" : "Ubah ke tema terang"}
+              className="inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-lg border text-xs font-bold transition hover:opacity-90 md:w-auto md:px-2.5"
               style={{
                 backgroundColor: theme === "light" ? "#18181b" : "#ffffff",
                 borderColor: theme === "light" ? "#18181b" : "#e4e6eb",
@@ -2428,7 +2429,7 @@ export default function UraiNadaPage() {
               }}
             >
               {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
-              <span className="hidden sm:inline">{theme === "light" ? "Gelap" : "Terang"}</span>
+              <span className="hidden md:inline">{theme === "light" ? "Gelap" : "Terang"}</span>
             </button>
 
             <button
@@ -2462,7 +2463,9 @@ export default function UraiNadaPage() {
                 type="button"
                 onClick={() => setShowExportMenu((prev) => !prev)}
                 disabled={tracks.length === 0 || isExporting}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-bold transition disabled:opacity-40 sm:px-3"
+                title="Simpan Audio (MP3 / WAV)"
+                aria-label="Simpan Audio"
+                className="inline-flex h-8 w-8 items-center justify-center gap-1.5 rounded-lg text-xs font-bold transition disabled:opacity-40 sm:w-auto sm:px-3"
                 style={{
                   backgroundColor: "var(--ink-bg)",
                   color: "var(--ink-fg)",
@@ -2473,9 +2476,8 @@ export default function UraiNadaPage() {
                 ) : (
                   <Download className="h-3.5 w-3.5" />
                 )}
-                <span className="sm:hidden">Simpan</span>
                 <span className="hidden sm:inline">Simpan Audio</span>
-                <ChevronDown className="h-3 w-3 opacity-75" />
+                <ChevronDown className="hidden h-3 w-3 opacity-75 sm:inline" />
               </button>
 
               {showExportMenu && (
@@ -3435,7 +3437,7 @@ export default function UraiNadaPage() {
                   <button
                     type="button"
                     onClick={() => handleViewModeChange("playlist")}
-                    className="flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition hover:opacity-85"
+                    className="hidden shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition hover:opacity-85 md:flex"
                     style={{
                       backgroundColor: "transparent",
                       color: "var(--text-muted)",
