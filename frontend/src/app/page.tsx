@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import dynamic from "next/dynamic";
 import {
   Activity,
   CheckCircle2,
@@ -89,9 +90,7 @@ import TrimRangeBar from "@/components/TrimRangeBar";
 import EqPanel from "@/components/EqPanel";
 import UraiNadaLogo from "@/components/UraiNadaLogo";
 import BrandMicroIntro from "@/components/BrandMicroIntro";
-import PlaylistEffectsPlayer, {
-  type PlaylistEffectsPlayerHandle,
-} from "@/components/PlaylistEffectsPlayer";
+import type { PlaylistEffectsPlayerHandle } from "@/components/PlaylistEffectsPlayer";
 import SupportFooter, {
   GITHUB_PROFILE_URL,
   SOCIABUZZ_SUPPORT_URL,
@@ -110,6 +109,31 @@ type ServerHealth = "online" | "offline";
 
 const useIsomorphicLayoutEffect =
   typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+const PlaylistEffectsPlayer = dynamic(
+  () => import("@/components/PlaylistEffectsPlayer"),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="mx-auto flex w-full max-w-7xl flex-1 items-center justify-center px-4 py-16">
+        <div
+          className="inline-flex items-center gap-2.5 rounded-2xl border px-4 py-3 text-xs font-bold"
+          style={{
+            backgroundColor: "var(--bg-panel)",
+            borderColor: "var(--border-subtle)",
+            color: "var(--text-muted)",
+          }}
+        >
+          <span
+            className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-current border-t-transparent"
+            style={{ color: "var(--accent-text)" }}
+          />
+          <span>Memuat Pemutar Efek Playlist...</span>
+        </div>
+      </div>
+    ),
+  }
+);
 
 interface StatusResponse {
   status: "queued" | "processing" | "done" | "error";
@@ -348,6 +372,7 @@ export default function UraiNadaPage() {
   const [showMobileLocalWarning, setShowMobileLocalWarning] = useState(false);
   const [showProResetConfirmModal, setShowProResetConfirmModal] = useState(false);
   const [playlistPlaying, setPlaylistPlaying] = useState(false);
+  const [playlistEverOpened, setPlaylistEverOpened] = useState(false);
   const [completionModal, setCompletionModal] = useState<{
     kind: "separate" | "export";
     title: string;
@@ -704,6 +729,9 @@ export default function UraiNadaPage() {
 
   const handleViewModeChange = useCallback((next: ViewMode) => {
     setViewMode(next);
+    if (next === "playlist") {
+      setPlaylistEverOpened(true);
+    }
     try {
       localStorage.setItem(VIEW_KEY, next);
     } catch {
@@ -867,6 +895,9 @@ export default function UraiNadaPage() {
         resolvedView = "simple";
       } else if (savedView === "simple" || savedView === "pro" || savedView === "playlist") {
         resolvedView = savedView;
+      }
+      if (resolvedView === "playlist") {
+        setPlaylistEverOpened(true);
       }
       setViewMode(resolvedView);
     } catch {
@@ -3176,6 +3207,12 @@ export default function UraiNadaPage() {
               <button
                 type="button"
                 onClick={() => handleViewModeChange("playlist")}
+                onMouseEnter={() => {
+                  void import("@/components/PlaylistEffectsPlayer");
+                }}
+                onTouchStart={() => {
+                  void import("@/components/PlaylistEffectsPlayer");
+                }}
                 className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-bold transition sm:px-3 sm:text-xs"
                 style={{
                   backgroundColor: viewMode === "playlist" ? "var(--accent)" : "transparent",
@@ -6625,20 +6662,22 @@ export default function UraiNadaPage() {
       )}
 
       {/* ===================================================================== */}
-      {/* VIEW 3: PEMUTAR EFEK PLAYLIST (Mounted persistently to keep queue)   */}
+      {/* VIEW 3: PEMUTAR EFEK PLAYLIST (Lazy-loaded, persistent once opened)  */}
       {/* ===================================================================== */}
-      <div className={viewMode === "playlist" ? "flex flex-1 flex-col" : "hidden"}>
-        <PlaylistEffectsPlayer
-          ref={playlistPlayerRef}
-          theme={theme}
-          palette={palette}
-          compactLandscape={isCompactLandscape}
-          onBeforePlay={handlePlaylistBeforePlay}
-          onPlayingChange={setPlaylistPlaying}
-          onExportComplete={(fileName) => void recordPublicStat("export", fileName)}
-          onFilesPicked={tryReenterLandscape}
-        />
-      </div>
+      {playlistEverOpened && (
+        <div className={viewMode === "playlist" ? "flex flex-1 flex-col" : "hidden"}>
+          <PlaylistEffectsPlayer
+            playerRef={playlistPlayerRef}
+            theme={theme}
+            palette={palette}
+            compactLandscape={isCompactLandscape}
+            onBeforePlay={handlePlaylistBeforePlay}
+            onPlayingChange={setPlaylistPlaying}
+            onExportComplete={(fileName) => void recordPublicStat("export", fileName)}
+            onFilesPicked={tryReenterLandscape}
+          />
+        </div>
+      )}
 
       {/* CLOUD AI 1-CLICK CONFIRMATION MODAL (Prevents accidental Cloud quota burn) */}
       {showCloudConfirmModal && uploadedFile && (

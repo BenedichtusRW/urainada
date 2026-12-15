@@ -2,6 +2,7 @@
 
 import {
   forwardRef,
+  type RefObject,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -69,6 +70,7 @@ export interface PlaylistEffectsPlayerHandle {
 }
 
 interface PlaylistEffectsPlayerProps {
+  playerRef?: RefObject<PlaylistEffectsPlayerHandle | null>;
   theme: "light" | "dark";
   palette?: "indigo" | "teal" | "gold";
   compactLandscape?: boolean;
@@ -130,6 +132,7 @@ function fxMatchesPreset(a: PlaylistFxState, b: PlaylistFxState): boolean {
 const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEffectsPlayerProps>(
   function PlaylistEffectsPlayer(
     {
+      playerRef,
       theme,
       palette = "indigo",
       compactLandscape = false,
@@ -557,9 +560,9 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
       engineRef.current?.setVolume(muted ? 0 : volume);
     }, [volume, muted]);
 
-    // Expose pause / toggle / addFiles to parent shell
+    // Expose pause / toggle / addFiles to parent shell (supports both direct ref and next/dynamic playerRef)
     useImperativeHandle(
-      ref,
+      playerRef ?? ref,
       () => ({
         pause: () => engineRef.current?.pause(),
         togglePlay: () => {
