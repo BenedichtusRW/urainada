@@ -13,7 +13,6 @@ import {
   Gauge,
   History,
   Layers,
-  ListMusic,
   Loader2,
   Lock,
   Maximize2,
@@ -89,6 +88,7 @@ import TrackWaveformCanvas from "@/components/TrackWaveformCanvas";
 import TrimRangeBar from "@/components/TrimRangeBar";
 import EqPanel from "@/components/EqPanel";
 import UraiNadaLogo from "@/components/UraiNadaLogo";
+import BrandMicroIntro from "@/components/BrandMicroIntro";
 import PlaylistEffectsPlayer, {
   type PlaylistEffectsPlayerHandle,
 } from "@/components/PlaylistEffectsPlayer";
@@ -3035,6 +3035,7 @@ export default function UraiNadaPage() {
         if (f) handleFileImport(f);
       }}
     >
+      <BrandMicroIntro />
       <input
         ref={fileInputRef}
         type="file"
@@ -3421,53 +3422,6 @@ export default function UraiNadaPage() {
                 Unggah lagu di sebelah kiri, lalu langsung putar, atur suara, dan unduh hasilnya di sebelah kanan.
               </p>
             </div>
-            <div className={`flex flex-wrap items-center self-start sm:self-auto ${isCompactLandscape ? "gap-2" : "gap-3"}`}>
-              {localHistory.length + history.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleViewModeChange("pro");
-                    setWorkspaceView("library");
-                  }}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border font-bold transition ${
-                    isCompactLandscape ? "px-2 py-1 text-[11px]" : "px-2.5 py-1 text-xs"
-                  }`}
-                  style={{
-                    backgroundColor: "var(--bg-panel)",
-                    borderColor: "var(--border-subtle)",
-                    color: "var(--text-main)",
-                  }}
-                >
-                  <History className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                  <span>Riwayat ({localHistory.length + history.length})</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => handleViewModeChange("playlist")}
-                className={`inline-flex items-center gap-1.5 rounded-lg border font-bold transition ${
-                  isCompactLandscape ? "px-2 py-1 text-[11px]" : "px-2.5 py-1 text-xs"
-                }`}
-                style={{
-                  backgroundColor: "var(--bg-panel)",
-                  borderColor: "var(--border-subtle)",
-                  color: "var(--text-main)",
-                }}
-              >
-                <ListMusic className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                <span>Pemutar Playlist</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleViewModeChange("pro")}
-                className={`font-bold underline underline-offset-4 ${
-                  isCompactLandscape ? "text-[11px]" : "text-xs sm:text-sm"
-                }`}
-                style={{ color: "var(--accent)" }}
-              >
-                Buka Mode Studio (EQ, Reverb, Potong)
-              </button>
-            </div>
           </section>
 
           <div
@@ -3540,6 +3494,15 @@ export default function UraiNadaPage() {
                     <p className={isCompactLandscape ? "mt-0.5 text-[11px]" : "mt-1 text-xs"} style={{ color: "var(--text-muted)" }}>
                       MP3, WAV, FLAC, OGG, M4A (maks. 50 MB)
                     </p>
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-xl font-bold text-white shadow-sm transition ${
+                        isCompactLandscape ? "mt-2 px-3 py-1.5 text-[11px]" : "mt-3.5 px-4 py-2 text-xs"
+                      }`}
+                      style={{ backgroundColor: "var(--accent)" }}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      <span>Pilih File Lagu</span>
+                    </span>
                   </>
                 )}
               </div>
@@ -3625,41 +3588,41 @@ export default function UraiNadaPage() {
               </div>
               )}
 
-              {/* Actions */}
+              {/* Actions — shown once a file is selected or separation is running */}
               <div className="space-y-2 pt-1">
-                <button
-                  type="button"
-                  onClick={startSeparation}
-                  disabled={isBusy}
-                  className={`inline-flex w-full items-center justify-center gap-2 font-bold transition disabled:opacity-50 ${
-                    isCompactLandscape ? "rounded-xl px-4 py-2.5 text-xs" : "rounded-2xl px-5 py-3.5 text-sm"
-                  }`}
-                  style={
-                    uploadedFile && projectSource === "LOKAL"
-                      ? { backgroundColor: "var(--accent)", color: "#ffffff" }
-                      : {
-                          backgroundColor: "var(--ink-bg)",
-                          color: "var(--ink-fg)",
-                        }
-                  }
-                >
-                  {isBusy ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                {(uploadedFile || isBusy) && (
+                  <button
+                    type="button"
+                    onClick={startSeparation}
+                    disabled={isBusy}
+                    className={`inline-flex w-full items-center justify-center gap-2 font-bold transition disabled:opacity-50 ${
+                      isCompactLandscape ? "rounded-xl px-4 py-2.5 text-xs" : "rounded-2xl px-5 py-3.5 text-sm"
+                    }`}
+                    style={
+                      uploadedFile && projectSource === "LOKAL"
+                        ? { backgroundColor: "var(--accent)", color: "#ffffff" }
+                        : {
+                            backgroundColor: "var(--ink-bg)",
+                            color: "var(--ink-fg)",
+                          }
+                    }
+                  >
+                    {isBusy ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>
+                          Memproses... {progressPercent}% ({formatClock(elapsedSec)})
+                        </span>
+                      </>
+                    ) : (
                       <span>
-                        Memproses... {progressPercent}% ({formatClock(elapsedSec)})
+                        {uploadedFile && projectSource === "LOKAL"
+                          ? "Pisah Vokal AI"
+                          : "Pilih Lagu Lain"}
                       </span>
-                    </>
-                  ) : (
-                    <span>
-                      {uploadedFile && projectSource === "LOKAL"
-                        ? "Pisah Vokal AI"
-                        : uploadedFile
-                        ? "Pilih Lagu Lain"
-                        : "Pilih File Lagu"}
-                    </span>
-                  )}
-                </button>
+                    )}
+                  </button>
+                )}
 
                 {!isBusy && (
                   <p className="text-center text-[11px]" style={{ color: "var(--text-faint)" }}>
@@ -3799,9 +3762,22 @@ export default function UraiNadaPage() {
 
                   {localHistory.length + history.length > 0 && (
                     <div className="space-y-2">
-                      <p className="font-mono text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--text-faint)" }}>
-                        Lanjutkan dari Riwayat
-                      </p>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-mono text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--text-faint)" }}>
+                          Lanjutkan dari Riwayat
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleViewModeChange("pro");
+                            setWorkspaceView("library");
+                          }}
+                          className="text-[11px] font-bold underline-offset-4 hover:underline"
+                          style={{ color: "var(--accent-text)" }}
+                        >
+                          Lihat Semua ({localHistory.length + history.length})
+                        </button>
+                      </div>
                       <div
                         className={`grid gap-2 ${
                           localHistory.length + history.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"
@@ -3822,7 +3798,7 @@ export default function UraiNadaPage() {
                             <div className="min-w-0">
                               <p className="truncate text-xs font-bold">{item.fileName}</p>
                               <p className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
-                                {item.preferredMode === "2stems" ? "2 Track" : "4 Track"} · {formatClock(item.duration)} · {item.createdAt}
+                                {item.preferredMode === "6stems" ? "6 Track" : item.preferredMode === "2stems" ? "2 Track" : "4 Track"} · {formatClock(item.duration)} · {item.createdAt}
                               </p>
                             </div>
                             {restoringHistoryId === item.id ? (
@@ -4248,7 +4224,7 @@ export default function UraiNadaPage() {
             <div className="flex flex-col gap-2 md:items-stretch md:gap-4">
               {/* Row 1 on mobile (scrollable nav), stacked vertically on desktop */}
               <div className="flex flex-row items-center gap-1.5 overflow-x-auto md:flex-col md:items-stretch md:gap-4 md:overflow-visible">
-                {/* Single Clean File Action: Buka File Audio (solid accent) -> Ganti Audio (accent soft + border) */}
+                {/* Single Clean File Action: subtle neutral when empty dropzone owns primary CTA, emphasized once audio is loaded */}
                 <button
                   type="button"
                   onClick={openLocalFilePicker}
@@ -4267,9 +4243,9 @@ export default function UraiNadaPage() {
                           color: "var(--accent-text)",
                         }
                       : {
-                          backgroundColor: "var(--accent)",
-                          borderColor: "var(--accent)",
-                          color: "#ffffff",
+                          backgroundColor: "var(--bg-panel)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--text-main)",
                         }
                   }
                 >
@@ -5280,88 +5256,33 @@ export default function UraiNadaPage() {
                     <div>
                       <h1 className="text-xl font-extrabold tracking-tight">Riwayat & Koleksi Audio</h1>
                       <p className="text-sm" style={{ color: "var(--text-muted)" }}>
-                        Pilih lagu yang pernah dipisahkan atau buka contoh proyek untuk langsung dimuat ke Mixer.
+                        Pilih lagu yang pernah dipisahkan untuk langsung dimuat kembali ke Mixer.
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setWorkspaceView("mixer")}
-                      className="rounded-xl border px-3.5 py-2 text-xs font-bold"
-                      style={{
-                        backgroundColor: "var(--bg-panel)",
-                        borderColor: "var(--border-subtle)",
-                      }}
-                    >
-                      Kembali ke Mixer
-                    </button>
-                  </div>
-
-                  {/* Built-in Demo Project + Quick Upload */}
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div
-                      className="flex flex-col justify-between gap-4 rounded-2xl border p-5"
-                      style={{
-                        backgroundColor: "var(--bg-panel)",
-                        borderColor: "var(--border-subtle)",
-                        boxShadow: "var(--shadow-card)",
-                      }}
-                    >
-                      <div className="flex items-start gap-3">
-                        <div
-                          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
-                          style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
-                        >
-                          <Music className="h-5 w-5" />
-                        </div>
-                        <div>
-                          <h2 className="text-sm font-bold">Lagu Contoh Studio (4 Track)</h2>
-                          <p className="mt-0.5 text-xs" style={{ color: "var(--text-muted)" }}>
-                            Vokal, Drum, Bass, dan Synth · 118 BPM · A Minor. Cocok untuk menguji Mixer, EQ, dan Reverb.
-                          </p>
-                        </div>
-                      </div>
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={loadDemoSession}
-                        className="w-full rounded-xl border py-2 text-xs font-bold transition"
+                        className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition hover:opacity-85"
                         style={{
                           backgroundColor: "var(--bg-subtle)",
                           borderColor: "var(--border-subtle)",
+                          color: "var(--text-main)",
                         }}
                       >
-                        Buka di Mixer
+                        <Music className="h-3.5 w-3.5" style={{ color: "var(--accent-text)" }} />
+                        <span>Lagu Contoh</span>
                       </button>
-                    </div>
-
-                    <div
-                      className="flex flex-col justify-between gap-4 rounded-2xl border p-5"
-                      style={{
-                        backgroundColor: "var(--bg-panel)",
-                        borderColor: "var(--border-subtle)",
-                        boxShadow: "var(--shadow-card)",
-                      }}
-                    >
-                      <div className="flex items-start gap-3">
-                        <div
-                          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl"
-                          style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-main)" }}
-                        >
-                          <FolderOpen className="h-5 w-5" />
-                        </div>
-                        <div>
-                          <h2 className="text-sm font-bold">Buka Lagu Baru dari Perangkat</h2>
-                          <p className="mt-0.5 text-xs" style={{ color: "var(--text-muted)" }}>
-                            Pilih MP3, WAV, FLAC, OGG, atau M4A untuk dianalisis BPM/Nada dan dipisahkan.
-                          </p>
-                        </div>
-                      </div>
                       <button
                         type="button"
-                        onClick={openLocalFilePicker}
-                        className="w-full rounded-xl py-2 text-xs font-bold text-white transition"
-                        style={{ backgroundColor: "var(--accent)" }}
+                        onClick={() => setWorkspaceView("mixer")}
+                        className="rounded-xl border px-3.5 py-2 text-xs font-bold transition hover:opacity-85"
+                        style={{
+                          backgroundColor: "var(--bg-panel)",
+                          borderColor: "var(--border-subtle)",
+                        }}
                       >
-                        Pilih File Audio
+                        Kembali ke Mixer
                       </button>
                     </div>
                   </div>
@@ -5605,7 +5526,7 @@ export default function UraiNadaPage() {
                 <div className="flex items-center gap-1">
                   {tracks.length > 0 && (
                     <div
-                      className="mr-1 inline-flex items-center gap-0.5 rounded-lg border p-0.5"
+                      className="mr-1 inline-flex items-center gap-0.5 rounded-lg border p-0.5 md:hidden"
                       style={{
                         backgroundColor: "var(--bg-subtle)",
                         borderColor: "var(--border-subtle)",

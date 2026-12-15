@@ -1653,31 +1653,31 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                 </h3>
               </div>
 
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold text-white transition hover:opacity-90"
-                  style={{ backgroundColor: "var(--accent)" }}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>Lagu</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => folderInputRef.current?.click()}
-                  title="Pilih satu folder lagu sekaligus (Desktop)"
-                  className="hidden items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition hover:opacity-85 sm:inline-flex"
-                  style={{
-                    backgroundColor: "var(--bg-subtle)",
-                    borderColor: "var(--border-subtle)",
-                    color: "var(--text-main)",
-                  }}
-                >
-                  <FolderPlus className="h-3.5 w-3.5" />
-                  <span>Folder</span>
-                </button>
-                {queue.length > 0 && (
+              {queue.length > 0 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold text-white transition hover:opacity-90"
+                    style={{ backgroundColor: "var(--accent)" }}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Lagu</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => folderInputRef.current?.click()}
+                    title="Pilih satu folder lagu sekaligus (Desktop)"
+                    className="hidden items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition hover:opacity-85 sm:inline-flex"
+                    style={{
+                      backgroundColor: "var(--bg-subtle)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-main)",
+                    }}
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    <span>Folder</span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleClearQueue}
@@ -1690,8 +1690,8 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
-                )}
-              </div>
+                </div>
+              )}
             </div>
 
             {queue.length === 0 ? (
@@ -1716,7 +1716,7 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                   style={{ color: "var(--text-muted)" }}
                 >
                   Tandai 10 sampai 100 lagu dari File Manager HP atau laptop. Lagu diputar
-                  langsung secara lokal tanpa diunggah atau disimpan.
+                  langsung secara lokal tanpa diunggah ke server.
                 </p>
                 <div className={`flex flex-wrap items-center justify-center gap-2 ${compactLandscape ? "mt-3" : "mt-5"}`}>
                   <button
