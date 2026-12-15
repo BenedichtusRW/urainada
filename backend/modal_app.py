@@ -7,6 +7,7 @@ import secrets
 import shutil
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Tuple
 
@@ -38,6 +39,7 @@ ALLOWED_OUTPUT_FILES = {
     "guitar.mp3",
     "piano.mp3",
     "other.mp3",
+    "other_4s.mp3",
 }
 JOB_ID_PATTERN = re.compile(r"^[a-f0-9]{24}$")
 
@@ -155,7 +157,9 @@ WORKER_MEMORY = 8192 if USE_GPU else 8192
     volumes={"/data": jobs_vol},
 )
 def separate_on_gpu(job_id: str, input_rel_path: str, mode: str) -> None:
-    """Runs Demucs v4 (CUDA T4 GPU if unlocked, or 8-core CPU) and writes 256kbps MP3 stems to shared Volume."""
+    """Runs Demucs v4 htdemucs_6s ONCE and produces ready-to-switch 2, 4, and 6 Track 256kbps MP3 stems."""
+    import numpy as np
+    import soundfile as sf
     import torch
 
     jobs_vol.reload()
@@ -166,6 +170,7 @@ def separate_on_gpu(job_id: str, input_rel_path: str, mode: str) -> None:
     has_cuda = torch.cuda.is_available()
     device = "cuda" if has_cuda else "cpu"
     engine_label = "Modal GPU T4" if has_cuda else "Modal Cloud 8-Core CPU"
+    model_name = "htdemucs_6s"
 
     try:
         jobs_dict[job_id] = {
@@ -178,7 +183,7 @@ def separate_on_gpu(job_id: str, input_rel_path: str, mode: str) -> None:
         if not input_path.exists():
             raise FileNotFoundError("File input tidak ditemukan di volume.")
 
-        model_name = "htdemucs_6s" if mode == "6stems" else "htdemucs"
+        # Single-pass 6-stem separation yields 6 Track, 4 Track, and 2 Track at 1x compute cost
         cmd = [
             "python",
             "-m",
@@ -191,8 +196,6 @@ def separate_on_gpu(job_id: str, input_rel_path: str, mode: str) -> None:
             str(tmp_dir),
             str(input_path),
         ]
-        if mode == "2stems":
-            cmd.insert(5, "--two-stems=vocals")
 
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
         if proc.returncode != 0:
@@ -201,23 +204,36 @@ def separate_on_gpu(job_id: str, input_rel_path: str, mode: str) -> None:
 
         stem_folder = tmp_dir / model_name / input_path.stem
         if not stem_folder.exists():
-            raise RuntimeError("Folder hasil pemisahan GPU tidak ditemukan.")
+            raise RuntimeError("Folder hasil pemisahan tidak ditemukan.")
 
-        expected = (
-            ["vocals", "no_vocals"]
-            if mode == "2stems"
-            else ["vocals", "drums", "bass", "guitar", "piano", "other"]
-            if mode == "6stems"
-            else ["vocals", "drums", "bass", "other"]
-        )
+        base_stems = ["vocals", "drums", "bass", "guitar", "piano", "other"]
+        missing = [s for s in base_stems if not (stem_folder / f"{s}.wav").exists()]
+        if missing:
+            raise RuntimeError(f"Stem tidak lengkap: {', '.join(missing)}")
 
-        stems_urls: Dict[str, str] = {}
-        for stem in expected:
-            wav_file = stem_folder / f"{stem}.wav"
-            if not wav_file.exists():
-                continue
-            mp3_name = f"{stem}.mp3"
-            mp3_out = job_dir / mp3_name
+        # Build exact unity-gain mixes for 2-track (no_vocals) and 4-track (other_4s) with zero extra AI cost
+        def sum_wavs(names: List[str], out_path: Path) -> None:
+            arrays = []
+            sample_rate = 44100
+            for n in names:
+                data, sr = sf.read(str(stem_folder / f"{n}.wav"), dtype="float32", always_2d=True)
+                sample_rate = sr
+                arrays.append(data)
+            min_len = min(a.shape[0] for a in arrays)
+            mixed = np.zeros_like(arrays[0][:min_len])
+            for a in arrays:
+                mixed += a[:min_len]
+            np.clip(mixed, -1.0, 1.0, out=mixed)
+            sf.write(str(out_path), mixed, sample_rate, subtype="PCM_16")
+
+        sum_wavs(["guitar", "piano", "other"], stem_folder / "other_4s.wav")
+        sum_wavs(["drums", "bass", "guitar", "piano", "other"], stem_folder / "no_vocals.wav")
+
+        all_wav_names = ["vocals", "no_vocals", "drums", "bass", "guitar", "piano", "other", "other_4s"]
+
+        def encode_mp3(stem_name: str) -> None:
+            wav_file = stem_folder / f"{stem_name}.wav"
+            mp3_out = job_dir / f"{stem_name}.mp3"
             conv = subprocess.run(
                 [
                     "ffmpeg",
@@ -237,13 +253,33 @@ def separate_on_gpu(job_id: str, input_rel_path: str, mode: str) -> None:
                 timeout=60,
             )
             if conv.returncode != 0 or not mp3_out.exists():
-                raise RuntimeError(f"Gagal mengonversi stem {stem} ke MP3.")
+                raise RuntimeError(f"Gagal mengonversi stem {stem_name} ke MP3.")
 
-            key = "instrumental" if stem == "no_vocals" else stem
-            stems_urls[key] = f"/api/download/{job_id}/{mp3_name}"
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(encode_mp3, all_wav_names))
 
-        if not stems_urls:
-            raise RuntimeError("Tidak ada file stem yang berhasil dibuat.")
+        mode_stems: Dict[str, Dict[str, str]] = {
+            "2stems": {
+                "vocals": f"/api/download/{job_id}/vocals.mp3",
+                "instrumental": f"/api/download/{job_id}/no_vocals.mp3",
+            },
+            "4stems": {
+                "vocals": f"/api/download/{job_id}/vocals.mp3",
+                "drums": f"/api/download/{job_id}/drums.mp3",
+                "bass": f"/api/download/{job_id}/bass.mp3",
+                "other": f"/api/download/{job_id}/other_4s.mp3",
+            },
+            "6stems": {
+                "vocals": f"/api/download/{job_id}/vocals.mp3",
+                "drums": f"/api/download/{job_id}/drums.mp3",
+                "bass": f"/api/download/{job_id}/bass.mp3",
+                "guitar": f"/api/download/{job_id}/guitar.mp3",
+                "piano": f"/api/download/{job_id}/piano.mp3",
+                "other": f"/api/download/{job_id}/other.mp3",
+            },
+        }
+        selected_mode = mode if mode in mode_stems else "2stems"
+        stems_urls = mode_stems[selected_mode]
 
         # Remove uploaded original input right away to keep Volume tiny
         input_path.unlink(missing_ok=True)
@@ -252,11 +288,12 @@ def separate_on_gpu(job_id: str, input_rel_path: str, mode: str) -> None:
 
         jobs_dict[job_id] = {
             "status": "done",
-            "mode": mode,
-            "engine": f"{engine_label} · {model_name}",
+            "mode": selected_mode,
+            "engine": f"{engine_label} · {model_name} (2/4/6 Track)",
             "stems": stems_urls,
-            "vocals_url": stems_urls.get("vocals"),
-            "instrumental_url": stems_urls.get("instrumental"),
+            "mode_stems": mode_stems,
+            "vocals_url": mode_stems["2stems"]["vocals"],
+            "instrumental_url": mode_stems["2stems"]["instrumental"],
             "created_at": time.time(),
         }
     except Exception as exc:

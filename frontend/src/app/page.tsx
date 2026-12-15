@@ -92,6 +92,7 @@ interface StatusResponse {
   instrumental_url?: string;
   vocals_url?: string;
   stems?: Record<string, string>;
+  mode_stems?: Partial<Record<SeparationMode, Record<string, string>>>;
   detail?: string;
 }
 
@@ -101,6 +102,7 @@ interface HistoryItem {
   mode: SeparationMode;
   createdAt: string;
   stems: Record<string, string>;
+  modeStems?: Partial<Record<SeparationMode, Record<string, string>>>;
 }
 
 interface PublicStats {
@@ -204,6 +206,13 @@ export default function UraiNadaPage() {
   const separationModeRef = useRef<SeparationMode>("2stems");
   const timelineScrollersRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const cloudTicketRef = useRef<{ ticket: string; exp: number } | null>(null);
+  const cloudSessionRef = useRef<{
+    jobId: string;
+    fileKey: string;
+    title: string;
+    modeStems: Partial<Record<SeparationMode, Record<string, string>>>;
+    decodedByUrl: Map<string, StemTrack>;
+  } | null>(null);
 
   // Universal UX Preferences
   const [theme, setTheme] = useState<ThemeMode>("light");
@@ -241,6 +250,7 @@ export default function UraiNadaPage() {
 
   // Separation Job State
   const [separationMode, setSeparationMode] = useState<SeparationMode>("2stems");
+  const [switchingMode, setSwitchingMode] = useState<SeparationMode | null>(null);
   const [jobStatus, setJobStatus] = useState<JobStatus>("idle");
   const [progressPercent, setProgressPercent] = useState(0);
   const [statusMessage, setStatusMessage] = useState("");
@@ -338,6 +348,7 @@ export default function UraiNadaPage() {
       setUploadedFile(null);
       sourceBufferRef.current = null;
       separatedCacheRef.current = null;
+      cloudSessionRef.current = null;
       setProjectTitle("Lagu Contoh Studio");
       setProjectSource("CONTOH");
       setWorkspaceView("mixer");
@@ -604,10 +615,45 @@ export default function UraiNadaPage() {
 
   const getFileCacheKey = (file: File) => `${file.name}:${file.size}:${file.lastModified}`;
 
-  const handleSeparationModeChange = (nextMode: SeparationMode) => {
+  const handleSeparationModeChange = async (nextMode: SeparationMode) => {
     setSeparationMode(nextMode);
     separationModeRef.current = nextMode;
 
+    // 1) Cloud All-in-One session: switch 2 / 4 / 6 Track live with 0 extra AI compute
+    const cloudSession = cloudSessionRef.current;
+    if (
+      cloudSession &&
+      projectSource === "TERPISAH" &&
+      cloudSession.modeStems[nextMode] &&
+      switchingMode === null
+    ) {
+      const targetStemMap = cloudSession.modeStems[nextMode];
+      if (targetStemMap) {
+        engineRef.current?.unlock();
+        setSwitchingMode(nextMode);
+        setErrorMessage(null);
+        try {
+          const loaded = await loadRemoteStems(targetStemMap, cloudSession.title, {
+            preservePlayback: true,
+            cacheMap: cloudSession.decodedByUrl,
+          });
+          if (loaded) {
+            setStatusMessage(
+              nextMode === "2stems"
+                ? "Beralih ke 2 Track (Vokal & Instrumen · 0 kredit tambahan)."
+                : nextMode === "4stems"
+                ? "Beralih ke 4 Track (Vokal, Drum, Bass, Instrumen · 0 kredit tambahan)."
+                : "Beralih ke 6 Track (Vokal, Drum, Bass, Gitar, Piano, Lainnya · 0 kredit tambahan)."
+            );
+          }
+        } finally {
+          setSwitchingMode(null);
+        }
+        return;
+      }
+    }
+
+    // 2) Browser AI session: instant 0ms switch between 2 Track and 4 Track
     const cached = separatedCacheRef.current;
     if (
       cached &&
@@ -654,6 +700,7 @@ export default function UraiNadaPage() {
     setIsLoadingAudio(true);
     setUploadedFile(file);
     separatedCacheRef.current = null;
+    cloudSessionRef.current = null;
 
     let decodedBuffer: AudioBuffer | null = null;
     try {
@@ -710,16 +757,27 @@ export default function UraiNadaPage() {
     async (
       stemMap: Record<string, string>,
       title: string,
-      autoPlay = false
+      options?: {
+        autoPlay?: boolean;
+        preservePlayback?: boolean;
+        cacheMap?: Map<string, StemTrack>;
+      }
     ): Promise<{ loaded: StemTrack[]; detected: AudioMetrics; maxDur: number } | null> => {
       const eng = engineRef.current;
       if (!eng) return null;
 
       const lowMem = isLikelyMobileDevice();
+      const autoPlay = options?.autoPlay ?? false;
+      const preservePlayback = options?.preservePlayback ?? false;
+      const cacheMap = options?.cacheMap;
+
       if (lowMem) {
         // Free original decoded buffer (~45 MB) before loading separated stems on mobile
         sourceBufferRef.current = null;
       }
+
+      const wasPlaying = preservePlayback ? eng.getIsPlaying() : false;
+      const prevPos = preservePlayback ? eng.getCurrentTime() : 0;
 
       setIsLoadingAudio(true);
       setErrorMessage(null);
@@ -739,10 +797,18 @@ export default function UraiNadaPage() {
 
         if (entries.length === 0) throw new Error("Hasil pemisahan tidak ditemukan.");
 
+        const neededUrls = new Set<string>();
         const fetchAndDecode = async ([key, relOrAbsUrl]: [StemKey, string]): Promise<StemTrack> => {
           const fullUrl = relOrAbsUrl.startsWith("http")
             ? relOrAbsUrl
             : `${normalizedBaseUrl}${relOrAbsUrl}`;
+          neededUrls.add(fullUrl);
+
+          const cachedTrack = cacheMap?.get(fullUrl);
+          if (cachedTrack) {
+            return { ...cachedTrack, key };
+          }
+
           let authHeaders = await getCloudAuthHeaders();
           let res = await fetch(fullUrl, { headers: authHeaders });
           if (res.status === 403) {
@@ -758,7 +824,7 @@ export default function UraiNadaPage() {
           const buf = await res.arrayBuffer();
           const decoded = await eng.decodeArrayBuffer(buf);
           const preset = STEM_PRESETS[key];
-          return {
+          const built: StemTrack = {
             key,
             label: preset.label,
             subtitle: preset.subtitle,
@@ -772,6 +838,8 @@ export default function UraiNadaPage() {
             muted: false,
             solo: false,
           };
+          cacheMap?.set(fullUrl, built);
+          return built;
         };
 
         let loaded: StemTrack[];
@@ -780,6 +848,12 @@ export default function UraiNadaPage() {
           loaded = [];
           for (const entry of entries) {
             loaded.push(await fetchAndDecode(entry));
+          }
+          // Trim non-active cached buffers on mobile to avoid hoarding RAM across 2/4/6 switches
+          if (cacheMap) {
+            for (const url of Array.from(cacheMap.keys())) {
+              if (!neededUrls.has(url)) cacheMap.delete(url);
+            }
           }
         } else {
           loaded = await Promise.all(entries.map(fetchAndDecode));
@@ -795,15 +869,30 @@ export default function UraiNadaPage() {
         eng.setTracks(loaded);
         setTracks(loaded);
         setDuration(maxDur);
-        setCurrentTime(0);
-        setTrimStart(0);
-        setTrimEnd(maxDur);
+        const resumePos = preservePlayback ? Math.min(prevPos, Math.max(0, maxDur - 0.1)) : 0;
+        setCurrentTime(resumePos);
+        if (!preservePlayback) {
+          setTrimStart(0);
+          setTrimEnd(maxDur);
+        }
         setProjectTitle(title);
         setProjectSource("TERPISAH");
         setWorkspaceView("mixer");
         setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
 
-        if (autoPlay) {
+        if (preservePlayback) {
+          eng.seek(resumePos);
+          if (wasPlaying) {
+            try {
+              await eng.play(resumePos);
+              setIsPlaying(true);
+            } catch {
+              setIsPlaying(false);
+            }
+          } else {
+            setIsPlaying(false);
+          }
+        } else if (autoPlay) {
           try {
             await eng.play(0);
             setIsPlaying(true);
@@ -983,7 +1072,29 @@ export default function UraiNadaPage() {
       return;
     }
 
-    // --- JALUR UTAMA (DEFAULT): SERVER CLOUD AI (RINGAN DI HP · 2/4/6 TRACK) ---
+    // --- JALUR UTAMA (DEFAULT): SERVER CLOUD AI (1x PROSES -> BEBAS 2/4/6 TRACK) ---
+    const fileKey = getFileCacheKey(targetFile);
+    const existingCloud =
+      cloudSessionRef.current?.fileKey === fileKey ? cloudSessionRef.current : null;
+    const cachedCloudStems = existingCloud?.modeStems[targetMode];
+    if (existingCloud && cachedCloudStems) {
+      setSwitchingMode(targetMode);
+      try {
+        const loaded = await loadRemoteStems(cachedCloudStems, existingCloud.title, {
+          preservePlayback: false,
+          cacheMap: existingCloud.decodedByUrl,
+        });
+        if (loaded) {
+          setJobStatus("done");
+          setProgressPercent(100);
+          setStatusMessage("Dimuat instan tanpa proses AI ulang (0 kredit tambahan).");
+        }
+      } finally {
+        setSwitchingMode(null);
+      }
+      return;
+    }
+
     setElapsedSec(0);
     setProgressPercent(8);
     elapsedTimerRef.current = setInterval(() => {
@@ -991,13 +1102,7 @@ export default function UraiNadaPage() {
     }, 1000);
 
     setJobStatus("uploading");
-    const modeLabel =
-      targetMode === "2stems"
-        ? "Karaoke & Vokal (2 Track)"
-        : targetMode === "4stems"
-        ? "Band Lengkap (4 Track)"
-        : "Studio Lengkap (6 Track)";
-    setStatusMessage(`Mengunggah lagu untuk ${modeLabel}...`);
+    setStatusMessage("Mengunggah lagu untuk pemisahan lengkap (2, 4, & 6 Track)...");
 
     try {
       engineRef.current?.pause();
@@ -1082,19 +1187,36 @@ export default function UraiNadaPage() {
             setProgressPercent(96);
             setStatusMessage("Selesai dipisahkan. Mengunduh hasil track audio...");
 
-            const stemMap: Record<string, string> = job.stems ? { ...job.stems } : {};
-            if (!stemMap.instrumental && job.instrumental_url) stemMap.instrumental = job.instrumental_url;
+            const allModeStems: Partial<Record<SeparationMode, Record<string, string>>> =
+              job.mode_stems ? { ...job.mode_stems } : {};
+            const activeMode = separationModeRef.current;
+            const stemMap: Record<string, string> =
+              allModeStems[activeMode] ?? (job.stems ? { ...job.stems } : {});
+            if (!stemMap.instrumental && job.instrumental_url && activeMode === "2stems") {
+              stemMap.instrumental = job.instrumental_url;
+            }
             if (!stemMap.vocals && job.vocals_url) stemMap.vocals = job.vocals_url;
+            if (!allModeStems[activeMode]) allModeStems[activeMode] = stemMap;
+
+            const decodedByUrl = new Map<string, StemTrack>();
+            cloudSessionRef.current = {
+              jobId,
+              fileKey,
+              title: targetFile.name,
+              modeStems: allModeStems,
+              decodedByUrl,
+            };
 
             const newItem: HistoryItem = {
               id: jobId,
               fileName: targetFile.name,
-              mode: targetMode,
+              mode: activeMode,
               createdAt: new Date().toLocaleTimeString("id-ID", {
                 hour: "2-digit",
                 minute: "2-digit",
               }),
               stems: stemMap,
+              modeStems: allModeStems,
             };
             setHistory((prev) => {
               const next = [newItem, ...prev.filter((h) => h.id !== jobId)].slice(0, 8);
@@ -1106,13 +1228,14 @@ export default function UraiNadaPage() {
               return next;
             });
 
-            const loadedResult = await loadRemoteStems(stemMap, targetFile.name);
+            const loadedResult = await loadRemoteStems(stemMap, targetFile.name, {
+              cacheMap: decodedByUrl,
+            });
             setProgressPercent(100);
-            setStatusMessage("Selesai. Semua track audio siap diputar.");
+            setStatusMessage("Selesai! Bebas ganti 2, 4, atau 6 Track kapan saja tanpa proses ulang.");
             void recordPublicStat("separate");
 
-            if (loadedResult && targetMode === "4stems" && !isLikelyMobileDevice()) {
-              const fileKey = getFileCacheKey(targetFile);
+            if (loadedResult && activeMode === "4stems" && !isLikelyMobileDevice()) {
               setTimeout(() => {
                 void saveLocalHistorySession({
                   fileName: targetFile.name,
@@ -1197,6 +1320,7 @@ export default function UraiNadaPage() {
         tracks2: restored.tracks2,
         tracks4: restored.tracks4,
       };
+      cloudSessionRef.current = null;
       const targetMode = restored.meta.preferredMode;
       setSeparationMode(targetMode);
       separationModeRef.current = targetMode;
@@ -1251,13 +1375,35 @@ export default function UraiNadaPage() {
     setRestoringHistoryId(item.id);
     setErrorMessage(null);
     try {
-      const loaded = await loadRemoteStems(item.stems, item.fileName, true);
+      const decodedByUrl = new Map<string, StemTrack>();
+      const modeStems: Partial<Record<SeparationMode, Record<string, string>>> =
+        item.modeStems ? { ...item.modeStems } : { [item.mode]: item.stems };
+      const initialMode = item.modeStems?.["2stems"] && isLikelyMobileDevice() ? "2stems" : item.mode;
+      const initialStems = modeStems[initialMode] ?? item.stems;
+
+      cloudSessionRef.current = {
+        jobId: item.id,
+        fileKey: `history:${item.id}`,
+        title: item.fileName,
+        modeStems,
+        decodedByUrl,
+      };
+      separatedCacheRef.current = null;
+
+      const loaded = await loadRemoteStems(initialStems, item.fileName, {
+        autoPlay: true,
+        cacheMap: decodedByUrl,
+      });
       if (loaded) {
-        setSeparationMode(item.mode);
-        separationModeRef.current = item.mode;
+        setSeparationMode(initialMode);
+        separationModeRef.current = initialMode;
         setJobStatus("done");
         setProgressPercent(100);
-        setStatusMessage("Dimuat dari Riwayat cloud.");
+        setStatusMessage(
+          item.modeStems
+            ? "Dimuat dari Riwayat cloud (bebas ganti 2, 4, atau 6 Track)."
+            : "Dimuat dari Riwayat cloud."
+        );
       }
     } finally {
       setRestoringHistoryId(null);
@@ -1672,7 +1818,7 @@ export default function UraiNadaPage() {
             >
               <div className="flex items-center justify-between">
                 <span className="font-mono text-[11px] font-bold uppercase tracking-wider" style={{ color: "var(--text-faint)" }}>
-                  1. Pilih Lagu & Jenis Pemisahan
+                  1. Pilih Lagu
                 </span>
                 {uploadedFile && (
                   <span
@@ -1721,7 +1867,24 @@ export default function UraiNadaPage() {
                 )}
               </div>
 
-              {/* Vertical Clean Goal Selector */}
+              {/* Clean Mode Info / Live Switcher */}
+              {engineSource === "server" && projectSource !== "TERPISAH" ? (
+                <div
+                  className="rounded-2xl border px-4 py-3 text-xs"
+                  style={{
+                    backgroundColor: "var(--bg-subtle)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  <p className="font-bold" style={{ color: "var(--text-main)" }}>
+                    1x Proses Otomatis Lengkap (2 · 4 · 6 Track)
+                  </p>
+                  <p className="mt-0.5 leading-relaxed">
+                    Tidak perlu pilih mode di awal — setelah selesai, bebas pindah kapan saja antara <strong>2 Track</strong> (Karaoke), <strong>4 Track</strong> (Band), atau <strong>6 Track</strong> (Gitar &amp; Piano) tanpa proses ulang.
+                  </p>
+                </div>
+              ) : (
               <div className="space-y-2">
                 {[
                   {
@@ -1752,8 +1915,9 @@ export default function UraiNadaPage() {
                     <button
                       key={opt.id}
                       type="button"
-                      onClick={() => handleSeparationModeChange(opt.id)}
-                      className="flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition"
+                      disabled={switchingMode !== null}
+                      onClick={() => void handleSeparationModeChange(opt.id)}
+                      className="flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition disabled:opacity-60"
                       style={{
                         backgroundColor: selected ? "var(--accent-soft)" : "var(--bg-subtle)",
                         borderColor: selected ? "var(--accent)" : "var(--border-subtle)",
@@ -1766,18 +1930,20 @@ export default function UraiNadaPage() {
                         </p>
                       </div>
                       <span
-                        className="shrink-0 rounded-md px-2 py-0.5 font-mono text-[11px] font-bold"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] font-bold"
                         style={{
                           backgroundColor: selected ? "var(--accent)" : "var(--bg-panel)",
                           color: selected ? "#ffffff" : "var(--text-muted)",
                         }}
                       >
+                        {switchingMode === opt.id && <Loader2 className="h-3 w-3 animate-spin" />}
                         {opt.count}
                       </span>
                     </button>
                   );
                 })}
               </div>
+              )}
 
               {/* Actions */}
               <div className="space-y-2 pt-1">
@@ -2022,7 +2188,41 @@ export default function UraiNadaPage() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {projectSource === "TERPISAH" && (
+                        <div
+                          className="inline-flex select-none rounded-xl border p-0.5"
+                          style={{
+                            backgroundColor: "var(--bg-subtle)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        >
+                          {(
+                            [
+                              { id: "2stems" as const, label: "2 Track" },
+                              { id: "4stems" as const, label: "4 Track" },
+                              ...(engineSource === "server"
+                                ? [{ id: "6stems" as const, label: "6 Track" }]
+                                : []),
+                            ]
+                          ).map((m) => (
+                            <button
+                              key={m.id}
+                              type="button"
+                              disabled={switchingMode !== null}
+                              onClick={() => void handleSeparationModeChange(m.id)}
+                              className="inline-flex select-none items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold transition disabled:opacity-60"
+                              style={{
+                                backgroundColor: separationMode === m.id ? "var(--bg-panel)" : "transparent",
+                                color: separationMode === m.id ? "var(--text-main)" : "var(--text-muted)",
+                              }}
+                            >
+                              {switchingMode === m.id && <Loader2 className="h-3 w-3 animate-spin" />}
+                              {m.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleSeek(0)}
@@ -2589,13 +2789,15 @@ export default function UraiNadaPage() {
                         <button
                           key={m.id}
                           type="button"
-                          onClick={() => handleSeparationModeChange(m.id)}
-                          className="select-none rounded-md px-2 py-1 text-[11px] font-bold transition"
+                          disabled={switchingMode !== null || isBusy}
+                          onClick={() => void handleSeparationModeChange(m.id)}
+                          className="inline-flex select-none items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold transition disabled:opacity-60"
                           style={{
                             backgroundColor: separationMode === m.id ? "var(--bg-panel)" : "transparent",
                             color: separationMode === m.id ? "var(--text-main)" : "var(--text-muted)",
                           }}
                         >
+                          {switchingMode === m.id && <Loader2 className="h-3 w-3 animate-spin" />}
                           {m.label}
                         </button>
                       ))}
@@ -2743,38 +2945,49 @@ export default function UraiNadaPage() {
                           Seret file lagu ke sini atau klik tombol di bawah. Mendukung MP3, WAV, FLAC, OGG, dan M4A hingga 50 MB — ringan untuk HP maupun laptop.
                         </p>
 
-                        {/* Compact Mode Picker inside Empty State (Zero duplicate top toolbar!) */}
-                        <div
-                          className="mt-5 inline-flex select-none rounded-xl border p-1"
-                          style={{
-                            backgroundColor: "var(--bg-subtle)",
-                            borderColor: "var(--border-subtle)",
-                          }}
-                        >
-                          {(
-                            [
-                              { id: "2stems" as const, label: "2 Track (Karaoke)" },
-                              { id: "4stems" as const, label: "4 Track (Band)" },
-                              ...(engineSource === "server"
-                                ? [{ id: "6stems" as const, label: "6 Track" }]
-                                : []),
-                            ]
-                          ).map((m) => (
-                            <button
-                              key={m.id}
-                              type="button"
-                              onClick={() => handleSeparationModeChange(m.id)}
-                              className="select-none rounded-lg px-3 py-1.5 text-xs font-bold transition"
-                              style={{
-                                backgroundColor: separationMode === m.id ? "var(--bg-panel)" : "transparent",
-                                color: separationMode === m.id ? "var(--text-main)" : "var(--text-muted)",
-                                boxShadow: separationMode === m.id ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
-                              }}
-                            >
-                              {m.label}
-                            </button>
-                          ))}
-                        </div>
+                        {/* Cloud 1-Pass Info Chip (No pre-choice friction!) vs Browser Mode Picker */}
+                        {engineSource === "server" ? (
+                          <div
+                            className="mt-5 inline-flex items-center gap-2 rounded-full border px-3.5 py-1.5 text-[11px] font-semibold"
+                            style={{
+                              backgroundColor: "var(--bg-subtle)",
+                              borderColor: "var(--border-subtle)",
+                              color: "var(--text-muted)",
+                            }}
+                          >
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                            <span>1x proses · langsung bebas ganti 2, 4, atau 6 Track (Gitar &amp; Piano)</span>
+                          </div>
+                        ) : (
+                          <div
+                            className="mt-5 inline-flex select-none rounded-xl border p-1"
+                            style={{
+                              backgroundColor: "var(--bg-subtle)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            {(
+                              [
+                                { id: "2stems" as const, label: "2 Track (Karaoke)" },
+                                { id: "4stems" as const, label: "4 Track (Band)" },
+                              ]
+                            ).map((m) => (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => void handleSeparationModeChange(m.id)}
+                                className="select-none rounded-lg px-3 py-1.5 text-xs font-bold transition"
+                                style={{
+                                  backgroundColor: separationMode === m.id ? "var(--bg-panel)" : "transparent",
+                                  color: separationMode === m.id ? "var(--text-main)" : "var(--text-muted)",
+                                  boxShadow: separationMode === m.id ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
+                                }}
+                              >
+                                {m.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
 
                         <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
                           <button
