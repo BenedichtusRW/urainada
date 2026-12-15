@@ -99,6 +99,11 @@ const STRUCTURED_DATA = {
       name: "UraiNada",
       alternateName: ["Urai Nada", "Nada Urai", "UraiNada Vocal Remover"],
       url: SITE_URL,
+      sameAs: [
+        "https://github.com/BenedichtusRW/urainada",
+        "https://github.com/BenedichtusRW",
+        "https://sociabuzz.com/benedichtus",
+      ],
       applicationCategory: "MultimediaApplication",
       operatingSystem: "Web, Android, iOS, Windows, macOS",
       inLanguage: "id",
