@@ -6,7 +6,6 @@ export interface PlaylistFxState {
   mid: number;              // -12 .. +12 dB @ 1000Hz
   treble: number;           // -12 .. +12 dB @ 8000Hz
   reverbWet: number;        // 0 .. 0.85
-  karaokeCenterCut: boolean;
 }
 
 export interface PlaylistPreset {
@@ -24,7 +23,6 @@ export const DEFAULT_PLAYLIST_FX: PlaylistFxState = {
   mid: 0,
   treble: 0,
   reverbWet: 0,
-  karaokeCenterCut: false,
 };
 
 export const PLAYLIST_FX_PRESETS: PlaylistPreset[] = [
@@ -46,7 +44,6 @@ export const PLAYLIST_FX_PRESETS: PlaylistPreset[] = [
       mid: 0,
       treble: -1,
       reverbWet: 0.48,
-      karaokeCenterCut: false,
     },
   },
   {
@@ -61,7 +58,6 @@ export const PLAYLIST_FX_PRESETS: PlaylistPreset[] = [
       mid: 1,
       treble: 3,
       reverbWet: 0.1,
-      karaokeCenterCut: false,
     },
   },
   {
@@ -76,7 +72,6 @@ export const PLAYLIST_FX_PRESETS: PlaylistPreset[] = [
       mid: -1,
       treble: 2,
       reverbWet: 0.08,
-      karaokeCenterCut: false,
     },
   },
   {
@@ -91,7 +86,6 @@ export const PLAYLIST_FX_PRESETS: PlaylistPreset[] = [
       mid: 2,
       treble: -8,
       reverbWet: 0.34,
-      karaokeCenterCut: false,
     },
   },
   {
@@ -106,22 +100,6 @@ export const PLAYLIST_FX_PRESETS: PlaylistPreset[] = [
       mid: 1,
       treble: 2,
       reverbWet: 0.62,
-      karaokeCenterCut: false,
-    },
-  },
-  {
-    id: "karaoke",
-    label: "Karaoke Cepat",
-    hint: "Redam vokal tengah real-time tanpa AI",
-    fx: {
-      speed: 1.0,
-      pitch: 0,
-      preservesPitch: true,
-      bass: 2,
-      mid: 0,
-      treble: 1,
-      reverbWet: 0.18,
-      karaokeCenterCut: true,
     },
   },
 ];
@@ -176,9 +154,6 @@ export class PlaylistEffectsEngine {
   private audio: MediaElementPitchCompat | null = null;
   private ctx: AudioContext | null = null;
   private mediaSource: MediaElementAudioSourceNode | null = null;
-
-  private normalPathGain: GainNode | null = null;
-  private karaokeOutGain: GainNode | null = null;
 
   private eqBass: BiquadFilterNode | null = null;
   private eqMid: BiquadFilterNode | null = null;
@@ -237,47 +212,6 @@ export class PlaylistEffectsEngine {
     const source = ctx.createMediaElementSource(audio);
     this.mediaSource = source;
 
-    // Branch A: Normal full stereo
-    const normalPathGain = ctx.createGain();
-    this.normalPathGain = normalPathGain;
-
-    // Branch B: Real-time Mid-Side Center Vocal Reduction + <180Hz Mono Bass Keep
-    const splitter = ctx.createChannelSplitter(2);
-    const invertRight = ctx.createGain();
-    invertRight.gain.value = -1;
-
-    const sideSum = ctx.createGain();
-    sideSum.gain.value = 0.85;
-
-    const sideHighpass = ctx.createBiquadFilter();
-    sideHighpass.type = "highpass";
-    sideHighpass.frequency.value = 165;
-    sideHighpass.Q.value = 0.707;
-
-    const bassKeep = ctx.createBiquadFilter();
-    bassKeep.type = "lowpass";
-    bassKeep.frequency.value = 180;
-    bassKeep.Q.value = 0.707;
-
-    const bassKeepGain = ctx.createGain();
-    bassKeepGain.gain.value = 0.78;
-
-    const karaokeOutGain = ctx.createGain();
-    this.karaokeOutGain = karaokeOutGain;
-
-    source.connect(normalPathGain);
-
-    source.connect(splitter);
-    splitter.connect(sideSum, 0);
-    splitter.connect(invertRight, 1);
-    invertRight.connect(sideSum);
-    sideSum.connect(sideHighpass);
-    sideHighpass.connect(karaokeOutGain);
-
-    source.connect(bassKeep);
-    bassKeep.connect(bassKeepGain);
-    bassKeepGain.connect(karaokeOutGain);
-
     // 3-Band EQ
     const eqBass = ctx.createBiquadFilter();
     eqBass.type = "lowshelf";
@@ -295,8 +229,7 @@ export class PlaylistEffectsEngine {
     eqTreble.frequency.value = 8000;
     this.eqTreble = eqTreble;
 
-    normalPathGain.connect(eqBass);
-    karaokeOutGain.connect(eqBass);
+    source.connect(eqBass);
     eqBass.connect(eqMid);
     eqMid.connect(eqTreble);
 
@@ -373,9 +306,6 @@ export class PlaylistEffectsEngine {
     const ctx = this.ctx;
     if (!ctx) return;
     const now = ctx.currentTime;
-
-    this.normalPathGain?.gain.setTargetAtTime(this.fx.karaokeCenterCut ? 0 : 1, now, 0.025);
-    this.karaokeOutGain?.gain.setTargetAtTime(this.fx.karaokeCenterCut ? 1 : 0, now, 0.025);
 
     this.eqBass?.gain.setTargetAtTime(this.fx.bass, now, 0.02);
     this.eqMid?.gain.setTargetAtTime(this.fx.mid, now, 0.02);

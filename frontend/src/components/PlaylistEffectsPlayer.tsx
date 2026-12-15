@@ -13,7 +13,6 @@ import {
   FolderPlus,
   ListMusic,
   Lock,
-  MicOff,
   Music2,
   Pause,
   Play,
@@ -97,8 +96,7 @@ function fxMatchesPreset(a: PlaylistFxState, b: PlaylistFxState): boolean {
     a.bass === b.bass &&
     a.mid === b.mid &&
     a.treble === b.treble &&
-    Math.abs(a.reverbWet - b.reverbWet) < 0.01 &&
-    a.karaokeCenterCut === b.karaokeCenterCut
+    Math.abs(a.reverbWet - b.reverbWet) < 0.01
   );
 }
 
@@ -576,7 +574,7 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
             </h1>
             <p className="mt-1 text-sm sm:text-base" style={{ color: "var(--text-muted)" }}>
               Pilih banyak lagu dari perangkat lalu putar terus-menerus dengan Slowed + Reverb,
-              Nightcore, Bass Boost, EQ, atau Karaoke — tanpa unggah dan tanpa simpan.
+              Nightcore, Bass Boost, Lo-Fi, Konser, atau EQ — tanpa unggah dan tanpa simpan.
             </p>
           </div>
           <div
@@ -887,101 +885,59 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                 })}
               </div>
 
-              {/* Quick Mode Toggles */}
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFx((prev) => ({ ...prev, karaokeCenterCut: !prev.karaokeCenterCut }))
-                  }
-                  className="flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left transition"
-                  style={{
-                    backgroundColor: fx.karaokeCenterCut
-                      ? "var(--accent-soft)"
-                      : "var(--bg-canvas)",
-                    borderColor: fx.karaokeCenterCut ? "var(--accent)" : "var(--border-subtle)",
-                  }}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <MicOff
+              {/* Pitch / Tape Mode Toggle */}
+              <button
+                type="button"
+                onClick={() =>
+                  setFx((prev) => ({
+                    ...prev,
+                    preservesPitch: !prev.preservesPitch,
+                    pitch: !prev.preservesPitch ? 0 : prev.pitch,
+                  }))
+                }
+                className="flex w-full items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left transition"
+                style={{
+                  backgroundColor: fx.preservesPitch
+                    ? "var(--bg-canvas)"
+                    : "var(--accent-soft)",
+                  borderColor: fx.preservesPitch ? "var(--border-subtle)" : "var(--accent)",
+                }}
+              >
+                <div className="flex items-center gap-2.5">
+                  {fx.preservesPitch ? (
+                    <Lock
                       className="h-4 w-4 shrink-0"
-                      style={{
-                        color: fx.karaokeCenterCut ? "var(--accent)" : "var(--text-muted)",
-                      }}
+                      style={{ color: "var(--text-muted)" }}
                     />
-                    <div>
-                      <p className="text-xs font-bold">Karaoke Cepat Lokal</p>
-                      <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        Redam vokal tengah langsung (0 AI)
-                      </p>
-                    </div>
+                  ) : (
+                    <Unlock
+                      className="h-4 w-4 shrink-0"
+                      style={{ color: "var(--accent)" }}
+                    />
+                  )}
+                  <div>
+                    <p className="text-xs font-bold">
+                      {fx.preservesPitch ? "Nada Terkunci" : "Mode Pita / Vinyl"}
+                    </p>
+                    <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {fx.preservesPitch
+                        ? "Tempo berubah tanpa ubah nada"
+                        : "Nada ikut turun/naik (Slowed & Nightcore)"}
+                    </p>
                   </div>
-                  <span
-                    className="rounded-md px-2 py-0.5 font-mono text-[10px] font-bold"
-                    style={{
-                      backgroundColor: fx.karaokeCenterCut
-                        ? "var(--accent)"
-                        : "var(--bg-subtle)",
-                      color: fx.karaokeCenterCut ? "#ffffff" : "var(--text-muted)",
-                    }}
-                  >
-                    {fx.karaokeCenterCut ? "ON" : "OFF"}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFx((prev) => ({
-                      ...prev,
-                      preservesPitch: !prev.preservesPitch,
-                      pitch: !prev.preservesPitch ? 0 : prev.pitch,
-                    }))
-                  }
-                  className="flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left transition"
+                </div>
+                <span
+                  className="rounded-md px-2 py-0.5 font-mono text-[10px] font-bold"
                   style={{
                     backgroundColor: fx.preservesPitch
-                      ? "var(--bg-canvas)"
-                      : "var(--accent-soft)",
-                    borderColor: fx.preservesPitch ? "var(--border-subtle)" : "var(--accent)",
+                      ? "var(--bg-subtle)"
+                      : "var(--accent)",
+                    color: fx.preservesPitch ? "var(--text-muted)" : "#ffffff",
                   }}
                 >
-                  <div className="flex items-center gap-2.5">
-                    {fx.preservesPitch ? (
-                      <Lock
-                        className="h-4 w-4 shrink-0"
-                        style={{ color: "var(--text-muted)" }}
-                      />
-                    ) : (
-                      <Unlock
-                        className="h-4 w-4 shrink-0"
-                        style={{ color: "var(--accent)" }}
-                      />
-                    )}
-                    <div>
-                      <p className="text-xs font-bold">
-                        {fx.preservesPitch ? "Nada Terkunci" : "Mode Pita / Vinyl"}
-                      </p>
-                      <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                        {fx.preservesPitch
-                          ? "Tempo berubah tanpa ubah nada"
-                          : "Nada ikut turun/naik (Slowed & Nightcore)"}
-                      </p>
-                    </div>
-                  </div>
-                  <span
-                    className="rounded-md px-2 py-0.5 font-mono text-[10px] font-bold"
-                    style={{
-                      backgroundColor: fx.preservesPitch
-                        ? "var(--bg-subtle)"
-                        : "var(--accent)",
-                      color: fx.preservesPitch ? "var(--text-muted)" : "#ffffff",
-                    }}
-                  >
-                    {fx.preservesPitch ? "KUNCI" : "BEBAS"}
-                  </span>
-                </button>
-              </div>
+                  {fx.preservesPitch ? "KUNCI" : "BEBAS"}
+                </span>
+              </button>
 
               {/* Fine-Tune Sliders */}
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
