@@ -1,3 +1,11 @@
+import {
+  audioBufferToMp3Blob,
+  audioBufferToWavBlob,
+  type ExportFormat,
+} from "@/lib/audioEngine";
+
+export type { ExportFormat };
+
 export interface PlaylistFxState {
   speed: number;            // 0.5 .. 1.5
   pitch: number;            // -6 .. +6 semitones (effective when preservesPitch=false)
@@ -117,7 +125,7 @@ export function computeEffectivePitchSemitones(fx: PlaylistFxState): number {
   return Math.round(12 * Math.log2(rate) * 10) / 10;
 }
 
-function createHallImpulse(ctx: AudioContext, seconds = 2.25, decay = 2.5): AudioBuffer {
+function createHallImpulse(ctx: BaseAudioContext, seconds = 2.25, decay = 2.5): AudioBuffer {
   const length = Math.floor(ctx.sampleRate * seconds);
   const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
   for (let ch = 0; ch < 2; ch++) {
@@ -432,4 +440,239 @@ export class PlaylistEffectsEngine {
     this.ctx = null;
     this.currentUrl = null;
   }
+}
+
+export function sanitizeExportFilename(raw: string): string {
+  const cleaned = raw
+    .replace(/[\\/:*?"<>|]+/g, "_")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned || "urainada_track";
+}
+
+/**
+ * Renders a local audio File through the exact Playlist DSP chain offline (Speed/Pitch, 3-Band EQ,
+ * Hall Reverb, Dynamics Limiter) and encodes to MP3 (192 kbps) or WAV (16-bit lossless) 100% locally ($0).
+ */
+export async function renderPlaylistFileWithFx(
+  file: File,
+  fx: PlaylistFxState,
+  format: ExportFormat,
+  kbps = 192
+): Promise<Blob> {
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const decodeCtx = new AudioCtx();
+  let decoded: AudioBuffer;
+  try {
+    const rawBuf = await file.arrayBuffer();
+    decoded = await decodeCtx.decodeAudioData(rawBuf.slice(0));
+  } finally {
+    await decodeCtx.close().catch(() => {});
+  }
+
+  const rate = computeEffectiveRate(fx);
+  const sampleRate = 44100;
+  const tailSec = fx.reverbWet > 0.01 ? 2.4 : 0.12;
+  const outDuration = decoded.duration / rate + tailSec;
+  const totalFrames = Math.max(1, Math.ceil(outDuration * sampleRate));
+
+  const offline = new OfflineAudioContext(2, totalFrames, sampleRate);
+  const source = offline.createBufferSource();
+  source.buffer = decoded;
+  source.playbackRate.value = rate;
+
+  const eqBass = offline.createBiquadFilter();
+  eqBass.type = "lowshelf";
+  eqBass.frequency.value = 120;
+  eqBass.gain.value = fx.bass;
+
+  const eqMid = offline.createBiquadFilter();
+  eqMid.type = "peaking";
+  eqMid.frequency.value = 1000;
+  eqMid.Q.value = 1.0;
+  eqMid.gain.value = fx.mid;
+
+  const eqTreble = offline.createBiquadFilter();
+  eqTreble.type = "highshelf";
+  eqTreble.frequency.value = 8000;
+  eqTreble.gain.value = fx.treble;
+
+  const wet = Math.max(0, Math.min(0.85, fx.reverbWet));
+  const dryGain = offline.createGain();
+  dryGain.gain.value = 1 - wet * 0.3;
+
+  const wetGain = offline.createGain();
+  wetGain.gain.value = wet * 0.95;
+
+  const reverbHighpass = offline.createBiquadFilter();
+  reverbHighpass.type = "highpass";
+  reverbHighpass.frequency.value = 190;
+
+  const convolver = offline.createConvolver();
+  convolver.buffer = createHallImpulse(offline);
+
+  const limiter = offline.createDynamicsCompressor();
+  limiter.threshold.value = -5.5;
+  limiter.knee.value = 10;
+  limiter.ratio.value = 6;
+  limiter.attack.value = 0.004;
+  limiter.release.value = 0.14;
+
+  source.connect(eqBass);
+  eqBass.connect(eqMid);
+  eqMid.connect(eqTreble);
+
+  eqTreble.connect(dryGain);
+  dryGain.connect(limiter);
+
+  if (wet > 0.001) {
+    eqTreble.connect(reverbHighpass);
+    reverbHighpass.connect(convolver);
+    convolver.connect(wetGain);
+    wetGain.connect(limiter);
+  }
+
+  limiter.connect(offline.destination);
+  source.start(0);
+
+  const rendered = await offline.startRendering();
+  if (format === "wav") {
+    return audioBufferToWavBlob(rendered);
+  }
+  return audioBufferToMp3Blob(rendered, kbps);
+}
+
+const CRC32_TABLE = (() => {
+  const tbl = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    tbl[i] = c >>> 0;
+  }
+  return tbl;
+})();
+
+function computeCrc32(bytes: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+export interface ZipEntryInput {
+  name: string;
+  data: Uint8Array<ArrayBuffer>;
+}
+
+/**
+ * Zero-dependency standard PKZIP builder using method 0 (STORE) + UTF-8 flag (0x0800).
+ * Fast & low-memory because MP3 files are already compressed and chunks are passed directly to Blob.
+ */
+export function buildZipBlob(entries: ZipEntryInput[]): Blob {
+  const encoder = new TextEncoder();
+  const now = new Date();
+  const dosTime =
+    ((now.getHours() & 0x1f) << 11) |
+    ((now.getMinutes() & 0x3f) << 5) |
+    ((now.getSeconds() >> 1) & 0x1f);
+  const dosDate =
+    (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) |
+    (((now.getMonth() + 1) & 0x0f) << 5) |
+    (now.getDate() & 0x1f);
+
+  const usedNames = new Set<string>();
+  const parts: BlobPart[] = [];
+  const centralParts: Uint8Array<ArrayBuffer>[] = [];
+  let localOffset = 0;
+  let centralSize = 0;
+
+  for (const entry of entries) {
+    let uniqueName = entry.name;
+    if (usedNames.has(uniqueName.toLowerCase())) {
+      const dot = entry.name.lastIndexOf(".");
+      const stem = dot > 0 ? entry.name.slice(0, dot) : entry.name;
+      const ext = dot > 0 ? entry.name.slice(dot) : "";
+      let n = 2;
+      while (usedNames.has(`${stem} (${n})${ext}`.toLowerCase())) n++;
+      uniqueName = `${stem} (${n})${ext}`;
+    }
+    usedNames.add(uniqueName.toLowerCase());
+
+    const encodedName = encoder.encode(uniqueName);
+    const nameBytes = new Uint8Array(new ArrayBuffer(encodedName.length));
+    nameBytes.set(encodedName);
+
+    const crc = computeCrc32(entry.data);
+    const size = entry.data.byteLength;
+
+    // Local File Header (30 bytes + filename)
+    const lfhBuf = new ArrayBuffer(30 + nameBytes.length);
+    const lfh = new DataView(lfhBuf);
+    lfh.setUint32(0, 0x04034b50, true);
+    lfh.setUint16(4, 20, true);
+    lfh.setUint16(6, 0x0800, true); // UTF-8 filename
+    lfh.setUint16(8, 0, true);      // STORE (no compression)
+    lfh.setUint16(10, dosTime, true);
+    lfh.setUint16(12, dosDate, true);
+    lfh.setUint32(14, crc, true);
+    lfh.setUint32(18, size, true);
+    lfh.setUint32(22, size, true);
+    lfh.setUint16(26, nameBytes.length, true);
+    lfh.setUint16(28, 0, true);
+    const lfhBytes = new Uint8Array(lfhBuf);
+    lfhBytes.set(nameBytes, 30);
+
+    parts.push(lfhBytes, entry.data);
+
+    // Central Directory Header (46 bytes + filename)
+    const cdhBuf = new ArrayBuffer(46 + nameBytes.length);
+    const cdh = new DataView(cdhBuf);
+    cdh.setUint32(0, 0x02014b50, true);
+    cdh.setUint16(4, 20, true);
+    cdh.setUint16(6, 20, true);
+    cdh.setUint16(8, 0x0800, true);
+    cdh.setUint16(10, 0, true);
+    cdh.setUint16(12, dosTime, true);
+    cdh.setUint16(14, dosDate, true);
+    cdh.setUint32(16, crc, true);
+    cdh.setUint32(20, size, true);
+    cdh.setUint32(24, size, true);
+    cdh.setUint16(28, nameBytes.length, true);
+    cdh.setUint16(30, 0, true);
+    cdh.setUint16(32, 0, true);
+    cdh.setUint16(34, 0, true);
+    cdh.setUint16(36, 0, true);
+    cdh.setUint32(38, 0, true);
+    cdh.setUint32(42, localOffset, true);
+    const cdhBytes = new Uint8Array(cdhBuf);
+    cdhBytes.set(nameBytes, 46);
+
+    centralParts.push(cdhBytes);
+    centralSize += cdhBytes.byteLength;
+    localOffset += lfhBytes.byteLength + size;
+  }
+
+  for (const cp of centralParts) {
+    parts.push(cp);
+  }
+
+  // End of Central Directory Record (22 bytes)
+  const eocdBuf = new ArrayBuffer(22);
+  const eocd = new DataView(eocdBuf);
+  eocd.setUint32(0, 0x06054b50, true);
+  eocd.setUint16(4, 0, true);
+  eocd.setUint16(6, 0, true);
+  eocd.setUint16(8, entries.length, true);
+  eocd.setUint16(10, entries.length, true);
+  eocd.setUint32(12, centralSize, true);
+  eocd.setUint32(16, localOffset, true);
+  eocd.setUint16(20, 0, true);
+  parts.push(new Uint8Array(eocdBuf));
+
+  return new Blob(parts, { type: "application/zip" });
 }

@@ -4239,6 +4239,7 @@ export default function UraiNadaPage() {
           onBeforePlay={handlePlaylistBeforePlay}
           onQueueCountChange={setPlaylistQueueCount}
           onPlayingChange={setPlaylistPlaying}
+          onExportComplete={() => void recordPublicStat("export")}
         />
       </div>
 

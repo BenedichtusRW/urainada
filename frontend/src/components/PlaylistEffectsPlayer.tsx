@@ -10,8 +10,11 @@ import {
   useState,
 } from "react";
 import {
+  Archive,
+  Download,
   FolderPlus,
   ListMusic,
+  Loader2,
   Lock,
   Music2,
   Pause,
@@ -31,12 +34,17 @@ import {
   X,
 } from "lucide-react";
 import {
+  buildZipBlob,
   computeEffectivePitchSemitones,
   computeEffectiveRate,
   DEFAULT_PLAYLIST_FX,
   PLAYLIST_FX_PRESETS,
   PlaylistEffectsEngine,
+  renderPlaylistFileWithFx,
+  sanitizeExportFilename,
+  type ExportFormat,
   type PlaylistFxState,
+  type ZipEntryInput,
 } from "@/lib/playlistEngine";
 
 export interface PlaylistEffectsPlayerHandle {
@@ -50,6 +58,7 @@ interface PlaylistEffectsPlayerProps {
   onBeforePlay?: () => void;
   onQueueCountChange?: (count: number) => void;
   onPlayingChange?: (playing: boolean) => void;
+  onExportComplete?: () => void;
 }
 
 interface PlaylistItem {
@@ -100,9 +109,20 @@ function fxMatchesPreset(a: PlaylistFxState, b: PlaylistFxState): boolean {
   );
 }
 
+function triggerFileDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
 const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEffectsPlayerProps>(
   function PlaylistEffectsPlayer(
-    { theme, onBeforePlay, onQueueCountChange, onPlayingChange },
+    { theme, onBeforePlay, onQueueCountChange, onPlayingChange, onExportComplete },
     ref
   ) {
     const engineRef = useRef<PlaylistEffectsEngine | null>(null);
@@ -120,6 +140,14 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
     const [shuffle, setShuffle] = useState(false);
     const [repeatMode, setRepeatMode] = useState<RepeatMode>("all");
     const [fx, setFx] = useState<PlaylistFxState>({ ...DEFAULT_PLAYLIST_FX });
+    const [exportFormat, setExportFormat] = useState<ExportFormat>("mp3");
+    const [exportingItemId, setExportingItemId] = useState<string | null>(null);
+    const [bulkProgress, setBulkProgress] = useState<{
+      current: number;
+      total: number;
+      title: string;
+    } | null>(null);
+    const bulkCancelRef = useRef(false);
     const [isDragging, setIsDragging] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -505,6 +533,103 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
       return () => cancelAnimationFrame(rafId);
     }, [isPlaying, theme]);
 
+    const isExporting = exportingItemId !== null || bulkProgress !== null;
+
+    const fxFileSlug = useMemo(() => {
+      if (activePresetId === "normal") return "normal";
+      if (activePresetId !== "custom") return activePresetId;
+      return "efek_kustom";
+    }, [activePresetId]);
+
+    const handleDownloadSingle = useCallback(
+      async (item: PlaylistItem) => {
+        if (exportingItemId !== null || bulkProgress !== null) return;
+        setErrorMessage(null);
+        setExportingItemId(item.id);
+        try {
+          const blob = await renderPlaylistFileWithFx(item.file, fx, exportFormat);
+          const base = sanitizeExportFilename(item.title);
+          triggerFileDownload(blob, `${base}_${fxFileSlug}.${exportFormat}`);
+          onExportComplete?.();
+        } catch (err) {
+          setErrorMessage(
+            err instanceof Error
+              ? `Gagal mengekspor "${item.title}": ${err.message}`
+              : `Gagal mengekspor "${item.title}".`
+          );
+        } finally {
+          setExportingItemId(null);
+        }
+      },
+      [exportingItemId, bulkProgress, fx, exportFormat, fxFileSlug, onExportComplete]
+    );
+
+    const handleDownloadBulkZip = useCallback(async () => {
+      const list = queueRef.current;
+      if (list.length === 0 || exportingItemId !== null || bulkProgress !== null) return;
+
+      if (list.length === 1) {
+        await handleDownloadSingle(list[0]);
+        return;
+      }
+
+      setErrorMessage(null);
+      bulkCancelRef.current = false;
+      const snapshotFx: PlaylistFxState = { ...fx };
+      const chosenFormat = exportFormat;
+      const entries: ZipEntryInput[] = [];
+      let failedCount = 0;
+
+      try {
+        for (let i = 0; i < list.length; i++) {
+          if (bulkCancelRef.current) break;
+          const item = list[i];
+          setBulkProgress({ current: i + 1, total: list.length, title: item.title });
+          // Yield a frame so UI progress bar and Cancel button stay responsive
+          await new Promise((r) => setTimeout(r, 15));
+          if (bulkCancelRef.current) break;
+
+          try {
+            const blob = await renderPlaylistFileWithFx(item.file, snapshotFx, chosenFormat);
+            const buf = await blob.arrayBuffer();
+            const safeName = `${sanitizeExportFilename(item.title)}_${fxFileSlug}.${chosenFormat}`;
+            entries.push({ name: safeName, data: new Uint8Array(buf) });
+          } catch {
+            failedCount++;
+          }
+        }
+
+        if (bulkCancelRef.current) {
+          setErrorMessage("Ekspor massal dibatalkan.");
+          return;
+        }
+        if (entries.length === 0) {
+          setErrorMessage("Semua lagu gagal dirender oleh browser. Coba format MP3 atau file lain.");
+          return;
+        }
+
+        const zipBlob = buildZipBlob(entries);
+        const zipName = `UraiNada_${fxFileSlug}_${chosenFormat.toUpperCase()}_${entries.length}lagu.zip`;
+        triggerFileDownload(zipBlob, zipName);
+        onExportComplete?.();
+
+        if (failedCount > 0) {
+          setErrorMessage(
+            `${entries.length} lagu berhasil diunduh ke .zip (${failedCount} file tidak bisa didekode browser).`
+          );
+        }
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error
+            ? `Gagal membuat arsip .zip: ${err.message}`
+            : "Gagal membuat arsip .zip playlist."
+        );
+      } finally {
+        bulkCancelRef.current = false;
+        setBulkProgress(null);
+      }
+    }, [exportingItemId, bulkProgress, fx, exportFormat, fxFileSlug, handleDownloadSingle, onExportComplete]);
+
     const cycleRepeatMode = () => {
       setRepeatMode((prev) => (prev === "all" ? "one" : prev === "one" ? "off" : "all"));
     };
@@ -815,6 +940,170 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                     aria-label="Volume utama"
                   />
                 </div>
+              </div>
+
+              {/* Local Zero-Credit Export Strip (Single Track & Bulk ZIP, Free Format Choice) */}
+              <div
+                className="space-y-2.5 border-t pt-3.5"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  {/* Format Picker: Applies to both single & bulk */}
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="font-mono text-[10px] font-bold uppercase tracking-wider"
+                      style={{ color: "var(--text-faint)" }}
+                    >
+                      Format
+                    </span>
+                    <div
+                      className="inline-flex rounded-lg border p-0.5"
+                      style={{
+                        backgroundColor: "var(--bg-subtle)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      {(
+                        [
+                          { id: "mp3" as const, label: "MP3", hint: "192 kbps · Ringan untuk HP" },
+                          { id: "wav" as const, label: "WAV", hint: "Lossless 16-bit · Kualitas penuh" },
+                        ]
+                      ).map((fmt) => (
+                        <button
+                          key={fmt.id}
+                          type="button"
+                          disabled={isExporting}
+                          onClick={() => setExportFormat(fmt.id)}
+                          title={fmt.hint}
+                          className="rounded-md px-2.5 py-1 font-mono text-[11px] font-bold transition disabled:opacity-50"
+                          style={{
+                            backgroundColor:
+                              exportFormat === fmt.id ? "var(--bg-panel)" : "transparent",
+                            color:
+                              exportFormat === fmt.id ? "var(--text-main)" : "var(--text-muted)",
+                            boxShadow:
+                              exportFormat === fmt.id ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                          }}
+                        >
+                          {fmt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Action Buttons */}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!activeTrack || isExporting}
+                      onClick={() => {
+                        if (activeTrack) void handleDownloadSingle(activeTrack);
+                      }}
+                      title={`Unduh lagu aktif dengan efek (${exportFormat.toUpperCase()})`}
+                      className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition hover:opacity-85 disabled:opacity-40"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-strong)",
+                        color: "var(--text-main)",
+                      }}
+                    >
+                      {activeTrack && exportingItemId === activeTrack.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--accent)" }} />
+                      ) : (
+                        <Download className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                      )}
+                      <span>
+                        {activeTrack && exportingItemId === activeTrack.id
+                          ? "Merender..."
+                          : `Unduh Lagu (${exportFormat.toUpperCase()})`}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={queue.length === 0 || isExporting}
+                      onClick={() => void handleDownloadBulkZip()}
+                      title={`Unduh seluruh ${queue.length} lagu sekaligus dengan efek aktif sebagai .zip (${exportFormat.toUpperCase()})`}
+                      className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition hover:opacity-90 disabled:opacity-40"
+                      style={{
+                        backgroundColor: "var(--ink-bg)",
+                        color: "var(--ink-fg)",
+                      }}
+                    >
+                      {bulkProgress ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Archive className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {bulkProgress
+                          ? `${bulkProgress.current}/${bulkProgress.total}`
+                          : queue.length > 1
+                          ? `Unduh Semua (.zip)`
+                          : `Unduh (${exportFormat.toUpperCase()})`}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Live Bulk Render Progress */}
+                {bulkProgress && (
+                  <div
+                    className="space-y-1.5 rounded-2xl border px-3.5 py-2.5"
+                    style={{
+                      backgroundColor: "var(--accent-soft)",
+                      borderColor: "var(--accent)",
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
+                        <span className="truncate">
+                          Merender {bulkProgress.current}/{bulkProgress.total} ({exportFormat.toUpperCase()}):{" "}
+                          {bulkProgress.title}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          bulkCancelRef.current = true;
+                        }}
+                        className="shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-bold"
+                        style={{
+                          backgroundColor: "var(--bg-panel)",
+                          borderColor: "var(--border-strong)",
+                          color: "var(--text-main)",
+                        }}
+                      >
+                        Batal
+                      </button>
+                    </div>
+                    <div
+                      className="h-1.5 w-full overflow-hidden rounded-full"
+                      style={{ backgroundColor: "var(--bg-panel)" }}
+                    >
+                      <div
+                        className="h-full rounded-full transition-[width] duration-200"
+                        style={{
+                          width: `${Math.round((bulkProgress.current / bulkProgress.total) * 100)}%`,
+                          backgroundColor: "var(--accent)",
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Subtle Format / Pitch Tips */}
+                {exportFormat === "wav" && queue.length >= 6 && !bulkProgress && (
+                  <p className="text-[11px]" style={{ color: "var(--text-faint)" }}>
+                    Catatan: WAV lossless berukuran sekitar 35–45 MB per lagu. Pilih MP3 jika ingin ukuran .zip ringan untuk HP.
+                  </p>
+                )}
+                {fx.preservesPitch && Math.abs(fx.speed - 1) > 0.01 && !bulkProgress && (
+                  <p className="text-[11px]" style={{ color: "var(--text-faint)" }}>
+                    Catatan ekspor: saat disimpan ke file, perubahan tempo mengikuti nada alami (gaya Slowed / Nightcore).
+                  </p>
+                )}
               </div>
             </section>
 
@@ -1194,18 +1483,38 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleRemoveTrack(idx);
-                        }}
-                        title="Hapus dari antrean"
-                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg opacity-65 transition hover:opacity-100"
-                        style={{ color: "var(--text-muted)" }}
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={isExporting}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDownloadSingle(item);
+                          }}
+                          title={`Unduh "${item.title}" dengan efek (${exportFormat.toUpperCase()})`}
+                          className="flex h-7 w-7 items-center justify-center rounded-lg opacity-70 transition hover:opacity-100 disabled:opacity-35"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {exportingItemId === item.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--accent)" }} />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={bulkProgress !== null}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRemoveTrack(idx);
+                          }}
+                          title="Hapus dari antrean"
+                          className="flex h-7 w-7 items-center justify-center rounded-lg opacity-65 transition hover:opacity-100 disabled:opacity-30"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}
