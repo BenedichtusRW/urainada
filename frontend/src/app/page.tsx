@@ -228,7 +228,6 @@ export default function UraiNadaPage() {
     tracks4: StemTrack[] | null;
     tracks6: StemTrack[] | null;
   } | null>(null);
-  const autoSeparateAfterImportRef = useRef(false);
   const separationModeRef = useRef<SeparationMode>("2stems");
   const timelineScrollersRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const cloudTicketRef = useRef<{ ticket: string; exp: number } | null>(null);
@@ -247,6 +246,7 @@ export default function UraiNadaPage() {
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("mixer");
   const [inspector, setInspector] = useState<InspectorPanel>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showCloudConfirmModal, setShowCloudConfirmModal] = useState(false);
   const [playlistPlaying, setPlaylistPlaying] = useState(false);
   const [playlistQueueCount, setPlaylistQueueCount] = useState(0);
 
@@ -610,6 +610,7 @@ export default function UraiNadaPage() {
         tag === "INPUT" ||
         tag === "TEXTAREA" ||
         showSettingsModal ||
+        showCloudConfirmModal ||
         e.ctrlKey ||
         e.metaKey ||
         e.altKey
@@ -636,7 +637,7 @@ export default function UraiNadaPage() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [viewMode, togglePlay, handleSeek, loopEnabled, trimStart, showSettingsModal]);
+  }, [viewMode, togglePlay, handleSeek, loopEnabled, trimStart, showSettingsModal, showCloudConfirmModal]);
 
   const updateTracks = useCallback((updater: (prev: StemTrack[]) => StemTrack[]) => {
     setTracks((prev) => {
@@ -757,7 +758,7 @@ export default function UraiNadaPage() {
       setSeparationMode(prevMode);
       separationModeRef.current = prevMode;
       setErrorMessage(
-        "Riwayat lama ini belum menyimpan 6 Track. Klik 'Unggah & Pisah' untuk memisahkan ulang ke 6 Track."
+        "Riwayat lama ini belum menyimpan 6 Track. Klik 'Buka Lagu' lalu 'Pisah Vokal AI' untuk memisahkan ulang ke 6 Track."
       );
       return;
     }
@@ -821,15 +822,12 @@ export default function UraiNadaPage() {
       setSeparationMode(prevMode);
       separationModeRef.current = prevMode;
       setErrorMessage(
-        "Riwayat ini baru menyimpan 2 & 4 Track. Klik 'Unggah & Pisah' dengan file lagu asli untuk membuat 6 Track."
+        "Riwayat ini baru menyimpan 2 & 4 Track. Klik 'Buka Lagu' lalu 'Pisah Vokal AI' dengan file lagu asli untuk membuat 6 Track."
       );
     }
   };
 
   const handleFileImport = async (file: File | null) => {
-    const shouldAutoSeparate = autoSeparateAfterImportRef.current;
-    autoSeparateAfterImportRef.current = false;
-
     if (!file) return;
     const maxMb = 50;
     const validation = await validateAudioFileClient(file, maxMb);
@@ -844,13 +842,11 @@ export default function UraiNadaPage() {
     separatedCacheRef.current = null;
     cloudSessionRef.current = null;
 
-    let decodedBuffer: AudioBuffer | null = null;
     try {
       const eng = engineRef.current;
       if (!eng) throw new Error("Pemutar audio belum siap.");
       const arrayBuf = await file.arrayBuffer();
       const audioBuf = await eng.decodeArrayBuffer(arrayBuf);
-      decodedBuffer = audioBuf;
       sourceBufferRef.current = audioBuf;
       const detected = analyzeAudioMetrics(audioBuf);
       setMetrics(detected);
@@ -885,13 +881,8 @@ export default function UraiNadaPage() {
       setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
     } catch {
       setErrorMessage("Gagal membaca file audio. Pastikan file tidak rusak.");
-      decodedBuffer = null;
     } finally {
       setIsLoadingAudio(false);
-    }
-
-    if (shouldAutoSeparate && decodedBuffer) {
-      void executeSeparation(file, decodedBuffer, separationModeRef.current);
     }
   };
 
@@ -1510,12 +1501,33 @@ export default function UraiNadaPage() {
     }
   };
 
+  const openLocalFilePicker = () => {
+    fileInputRef.current?.click();
+  };
+
   const startSeparation = async () => {
-    if (!uploadedFile) {
-      autoSeparateAfterImportRef.current = true;
-      fileInputRef.current?.click();
+    if (!uploadedFile || projectSource === "TERPISAH") {
+      openLocalFilePicker();
       return;
     }
+
+    if (engineSource === "server") {
+      const fileKey = getFileCacheKey(uploadedFile);
+      const alreadyCachedCloud =
+        cloudSessionRef.current?.fileKey === fileKey &&
+        Boolean(cloudSessionRef.current.modeStems[separationModeRef.current]);
+      if (!alreadyCachedCloud) {
+        setShowCloudConfirmModal(true);
+        return;
+      }
+    }
+
+    await executeSeparation(uploadedFile, sourceBufferRef.current, separationModeRef.current);
+  };
+
+  const confirmCloudSeparation = async () => {
+    setShowCloudConfirmModal(false);
+    if (!uploadedFile) return;
     await executeSeparation(uploadedFile, sourceBufferRef.current, separationModeRef.current);
   };
 
@@ -2130,8 +2142,7 @@ export default function UraiNadaPage() {
               <div
                 onClick={() => {
                   if (!isBusy) {
-                    autoSeparateAfterImportRef.current = false;
-                    fileInputRef.current?.click();
+                    openLocalFilePicker();
                   }
                 }}
                 className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-5 py-7 text-center transition"
@@ -2251,8 +2262,15 @@ export default function UraiNadaPage() {
                   type="button"
                   onClick={startSeparation}
                   disabled={isBusy}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl px-5 py-3.5 text-sm font-bold text-white transition disabled:opacity-50"
-                  style={{ backgroundColor: "var(--accent)" }}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl px-5 py-3.5 text-sm font-bold transition disabled:opacity-50"
+                  style={
+                    uploadedFile && projectSource === "LOKAL"
+                      ? { backgroundColor: "var(--accent)", color: "#ffffff" }
+                      : {
+                          backgroundColor: "var(--ink-bg)",
+                          color: "var(--ink-fg)",
+                        }
+                  }
                 >
                   {isBusy ? (
                     <>
@@ -2262,9 +2280,21 @@ export default function UraiNadaPage() {
                       </span>
                     </>
                   ) : (
-                    <span>{uploadedFile ? "Mulai Pisahkan Lagu" : "Pilih File Lagu"}</span>
+                    <span>
+                      {uploadedFile && projectSource === "LOKAL"
+                        ? "Pisah Vokal AI"
+                        : uploadedFile
+                        ? "Pilih Lagu Lain"
+                        : "Pilih File Lagu"}
+                    </span>
                   )}
                 </button>
+
+                {!isBusy && (
+                  <p className="text-center text-[11px]" style={{ color: "var(--text-faint)" }}>
+                    Hanya mau atur Tempo, EQ, atau Potong lagu? Langsung buka di Mode Studio atau tab Playlist (gratis 0 kuota AI).
+                  </p>
+                )}
 
                 {isBusy && (
                   <div
@@ -2770,10 +2800,7 @@ export default function UraiNadaPage() {
               {/* Refined Subtle Open-File Action (No competing orange button!) */}
               <button
                 type="button"
-                onClick={() => {
-                  autoSeparateAfterImportRef.current = false;
-                  fileInputRef.current?.click();
-                }}
+                onClick={openLocalFilePicker}
                 className="flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-bold transition hover:opacity-85 md:w-full"
                 style={{
                   backgroundColor: "var(--bg-panel)",
@@ -3129,16 +3156,34 @@ export default function UraiNadaPage() {
                       ))}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={startSeparation}
-                      disabled={isBusy}
-                      className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold text-white transition disabled:opacity-45"
-                      style={{ backgroundColor: "var(--accent)" }}
-                    >
-                      {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                      <span>{uploadedFile ? "Pisahkan Lagu" : "Unggah & Pisah"}</span>
-                    </button>
+                    {uploadedFile && projectSource === "LOKAL" ? (
+                      <button
+                        type="button"
+                        onClick={startSeparation}
+                        disabled={isBusy}
+                        className="inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold text-white transition disabled:opacity-45"
+                        style={{ backgroundColor: "var(--accent)" }}
+                      >
+                        {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                        <span>Pisah Vokal AI</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={openLocalFilePicker}
+                        disabled={isBusy}
+                        title="Buka file audio lokal tanpa menjalankan AI (gratis untuk EQ, Tempo & Potong)"
+                        className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition hover:opacity-85 disabled:opacity-45"
+                        style={{
+                          backgroundColor: "var(--bg-panel)",
+                          borderColor: "var(--border-strong)",
+                          color: "var(--text-main)",
+                        }}
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                        <span>{projectSource === "TERPISAH" ? "Ganti Lagu" : "Buka Lagu"}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
                 )}
@@ -3321,13 +3366,13 @@ export default function UraiNadaPage() {
                         <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
                           <button
                             type="button"
-                            onClick={startSeparation}
+                            onClick={openLocalFilePicker}
                             disabled={isBusy}
                             className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-bold text-white transition hover:opacity-90 disabled:opacity-45 sm:text-sm"
                             style={{ backgroundColor: "var(--accent)" }}
                           >
-                            <Upload className="h-4 w-4" />
-                            Unggah & Pisahkan Lagu
+                            <FolderOpen className="h-4 w-4" />
+                            Buka File Lagu
                           </button>
                           <button
                             type="button"
@@ -3343,6 +3388,9 @@ export default function UraiNadaPage() {
                             Coba Lagu Contoh (4 Track)
                           </button>
                         </div>
+                        <p className="mt-3 max-w-md text-[11px]" style={{ color: "var(--text-faint)" }}>
+                          Buka lagu terlebih dahulu secara lokal (0 kuota) untuk langsung atur EQ, Reverb, Tempo, atau Potong — pemisahan AI hanya berjalan jika kamu klik Pisah Vokal AI.
+                        </p>
 
                         {localHistory.length + history.length > 0 && (
                           <div className="mt-8 w-full max-w-xl space-y-2.5 border-t pt-6 text-left" style={{ borderColor: "var(--border-subtle)" }}>
@@ -3601,10 +3649,7 @@ export default function UraiNadaPage() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => {
-                          autoSeparateAfterImportRef.current = false;
-                          fileInputRef.current?.click();
-                        }}
+                        onClick={openLocalFilePicker}
                         className="w-full rounded-xl py-2 text-xs font-bold text-white transition"
                         style={{ backgroundColor: "var(--accent)" }}
                       >
@@ -4260,6 +4305,78 @@ export default function UraiNadaPage() {
           onExportComplete={() => void recordPublicStat("export")}
         />
       </div>
+
+      {/* CLOUD AI 1-CLICK CONFIRMATION MODAL (Prevents accidental Cloud quota burn) */}
+      {showCloudConfirmModal && uploadedFile && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
+          style={{ backgroundColor: "rgba(0,0,0,0.48)" }}
+          onClick={() => setShowCloudConfirmModal(false)}
+        >
+          <div
+            className="w-full max-w-md space-y-4 rounded-3xl border p-6"
+            style={{
+              backgroundColor: "var(--bg-panel)",
+              borderColor: "var(--border-subtle)",
+              boxShadow: "var(--shadow-card)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-extrabold">Mulai Pisah Vokal dengan Cloud AI?</h3>
+                <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                  File <strong style={{ color: "var(--text-main)" }}>{uploadedFile.name}</strong> akan
+                  diproses di server Cloud AI (1x proses langsung bebas ganti 2, 4, atau 6 Track).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCloudConfirmModal(false)}
+                className="rounded-lg p-1 opacity-70 hover:opacity-100"
+                aria-label="Tutup"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div
+              className="rounded-2xl border px-3.5 py-2.5 text-[11px] leading-relaxed"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-muted)",
+              }}
+            >
+              Jika hanya ingin mengatur <strong style={{ color: "var(--text-main)" }}>EQ, Reverb, Tempo/Nada, atau Potong &amp; Loop</strong>,
+              kamu tidak perlu memisahkan vokal AI — cukup tutup pesan ini dan langsung atur gratis tanpa kuota.
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowCloudConfirmModal(false)}
+                className="rounded-xl border px-4 py-2 text-xs font-bold transition hover:opacity-85"
+                style={{
+                  backgroundColor: "var(--bg-subtle)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-main)",
+                }}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => void confirmCloudSeparation()}
+                className="rounded-xl px-4 py-2 text-xs font-bold text-white transition hover:opacity-90"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                Mulai Pisah AI
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* PRIVACY & LOCAL STORAGE MODAL */}
       {showSettingsModal && (
