@@ -67,6 +67,7 @@ import {
 } from "@/lib/localHistory";
 import SpectrumVisualizer from "@/components/SpectrumVisualizer";
 import TrackWaveformCanvas from "@/components/TrackWaveformCanvas";
+import TrimRangeBar from "@/components/TrimRangeBar";
 import EqPanel from "@/components/EqPanel";
 import UraiNadaLogo from "@/components/UraiNadaLogo";
 import PlaylistEffectsPlayer, {
@@ -659,6 +660,78 @@ export default function UraiNadaPage() {
     setCurrentTime(time);
   }, []);
 
+  const handleSetTrimStart = useCallback(
+    (next: number) => {
+      if (duration <= 0) return;
+      const clamped = Math.max(0, Math.min(Math.max(0, trimEnd - 0.5), next));
+      setTrimStart(clamped);
+    },
+    [duration, trimEnd]
+  );
+
+  const handleSetTrimEnd = useCallback(
+    (next: number) => {
+      if (duration <= 0) return;
+      const clamped = Math.min(duration, Math.max(Math.min(duration, trimStart + 0.5), next));
+      setTrimEnd(clamped);
+    },
+    [duration, trimStart]
+  );
+
+  const handleNudgeTrimStart = useCallback(
+    (delta: number) => {
+      if (duration <= 0) return;
+      setTrimStart((prev) =>
+        Math.max(0, Math.min(Math.max(0, trimEnd - 0.5), Number((prev + delta).toFixed(2))))
+      );
+    },
+    [duration, trimEnd]
+  );
+
+  const handleNudgeTrimEnd = useCallback(
+    (delta: number) => {
+      if (duration <= 0) return;
+      setTrimEnd((prev) =>
+        Math.min(duration, Math.max(Math.min(duration, trimStart + 0.5), Number((prev + delta).toFixed(2))))
+      );
+    },
+    [duration, trimStart]
+  );
+
+  const handleMarkTrimStart = useCallback(() => {
+    if (duration <= 0.5) return;
+    const now = engineRef.current?.getCurrentTime() ?? currentTime;
+    const clampedA = Math.max(0, Math.min(duration - 0.5, Number(now.toFixed(2))));
+    setTrimStart(clampedA);
+    if (trimEnd <= clampedA + 0.5) {
+      setTrimEnd(duration);
+    }
+  }, [duration, currentTime, trimEnd]);
+
+  const handleMarkTrimEnd = useCallback(() => {
+    if (duration <= 0.5) return;
+    const now = engineRef.current?.getCurrentTime() ?? currentTime;
+    const clampedB = Math.min(duration, Math.max(0.5, Number(now.toFixed(2))));
+    setTrimEnd(clampedB);
+    if (trimStart >= clampedB - 0.5) {
+      setTrimStart(0);
+    }
+  }, [duration, currentTime, trimStart]);
+
+  const handlePreviewTrimSegment = useCallback(async () => {
+    const eng = engineRef.current;
+    if (!eng || tracks.length === 0 || duration <= 0) return;
+    eng.unlock();
+    playlistPlayerRef.current?.pause();
+    const safeStart = Math.max(0, Math.min(duration - 0.2, trimStart));
+    const safeEnd = Math.min(duration, Math.max(safeStart + 0.5, trimEnd));
+    setLoopEnabled(true);
+    eng.setLoop(true, safeStart, safeEnd);
+    await eng.play(safeStart);
+    setCurrentTime(safeStart);
+    setIsPlaying(true);
+  }, [tracks.length, duration, trimStart, trimEnd]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -690,11 +763,30 @@ export default function UraiNadaPage() {
         setLoopEnabled((prev) => !prev);
       } else if (e.key.toLowerCase() === "c") {
         setMetronomeOn((prev) => !prev);
+      } else if (e.key === "[" && tracks.length > 0 && duration > 0.5) {
+        e.preventDefault();
+        handleMarkTrimStart();
+      } else if (e.key === "]" && tracks.length > 0 && duration > 0.5) {
+        e.preventDefault();
+        handleMarkTrimEnd();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [viewMode, togglePlay, handleSeek, loopEnabled, trimStart, showSettingsModal, showCloudConfirmModal, showMobileLocalWarning]);
+  }, [
+    viewMode,
+    togglePlay,
+    handleSeek,
+    handleMarkTrimStart,
+    handleMarkTrimEnd,
+    tracks.length,
+    duration,
+    loopEnabled,
+    trimStart,
+    showSettingsModal,
+    showCloudConfirmModal,
+    showMobileLocalWarning,
+  ]);
 
   const updateTracks = useCallback((updater: (prev: StemTrack[]) => StemTrack[]) => {
     setTracks((prev) => {
@@ -1853,6 +1945,22 @@ export default function UraiNadaPage() {
     return Array.from({ length: count + 1 }, (_, i) => formatClock((duration / count) * i));
   }, [duration, zoom]);
 
+  const combinedTrimPeaks = useMemo(() => {
+    if (tracks.length === 0) return [];
+    const audible = tracks.filter((t) => (anySolo ? t.solo : !t.muted));
+    const sourceTracks = audible.length > 0 ? audible : tracks;
+    const len = sourceTracks[0]?.peaks.length ?? 0;
+    if (len === 0) return [];
+    if (sourceTracks.length === 1) return sourceTracks[0].peaks;
+    const out = new Array<number>(len).fill(0);
+    for (const tr of sourceTracks) {
+      for (let i = 0; i < len && i < tr.peaks.length; i++) {
+        if (tr.peaks[i] > out[i]) out[i] = tr.peaks[i];
+      }
+    }
+    return out;
+  }, [tracks, anySolo]);
+
   return (
     <div
       className={`flex flex-col ${viewMode === "pro" ? "min-h-screen md:h-screen md:overflow-hidden" : "min-h-screen"}`}
@@ -2909,121 +3017,124 @@ export default function UraiNadaPage() {
       {/* ===================================================================== */}
       {viewMode === "pro" && (
         <div className="flex min-h-0 flex-1 flex-col md:flex-row md:overflow-hidden">
-          {/* PANE 1: LEFT MACOS SIDEBAR */}
+          {/* PANE 1: LEFT MACOS SIDEBAR (2-Row Mobile Dock + Vertical Desktop Sidebar) */}
           <aside
-            className="flex shrink-0 flex-row items-center gap-2 overflow-x-auto border-b px-3 py-2 md:w-52 md:flex-col md:items-stretch md:justify-between md:overflow-y-auto md:border-r md:border-b-0 md:px-3 md:pt-4 md:pb-3"
+            className="flex shrink-0 flex-col gap-2 border-b px-3 py-2 md:w-52 md:items-stretch md:justify-between md:overflow-y-auto md:border-r md:border-b-0 md:px-3 md:pt-4 md:pb-3"
             style={{
               backgroundColor: theme === "light" ? "#efeee9" : "#151619",
               borderColor: "var(--border-subtle)",
             }}
           >
-            <div className="flex flex-row items-center gap-2 md:flex-col md:items-stretch md:gap-4">
-              {/* Single Clean File Action: Buka File Audio -> Ganti Audio once a song is open */}
-              <button
-                type="button"
-                onClick={openLocalFilePicker}
-                disabled={isBusy}
-                title={
-                  tracks.length > 0
-                    ? "Ganti file audio lokal tanpa menjalankan AI (gratis untuk EQ, Tempo & Potong)"
-                    : "Buka file audio lokal dari perangkat"
-                }
-                className="flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-bold transition hover:opacity-85 disabled:opacity-45 md:w-full"
-                style={{
-                  backgroundColor: "var(--bg-panel)",
-                  borderColor: "var(--border-strong)",
-                  color: "var(--text-main)",
-                }}
-              >
-                {tracks.length > 0 ? (
-                  <FolderOpen className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                ) : (
-                  <Plus className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                )}
-                <span>{tracks.length > 0 ? "Ganti Audio" : "Buka File Audio"}</span>
-              </button>
-
-              {/* Group 1: WORKSPACE (Switches Center View Immediately) */}
-              <div className="flex shrink-0 flex-row gap-1.5 md:flex-col">
-                <p
-                  className="mb-1 hidden px-2.5 font-mono text-[10px] font-bold uppercase tracking-wider md:block"
-                  style={{ color: "var(--text-faint)" }}
-                >
-                  Workspace
-                </p>
+            <div className="flex flex-col gap-2 md:items-stretch md:gap-4">
+              {/* Row 1 on mobile (scrollable nav), stacked vertically on desktop */}
+              <div className="flex flex-row items-center gap-1.5 overflow-x-auto md:flex-col md:items-stretch md:gap-4 md:overflow-visible">
+                {/* Single Clean File Action: Buka File Audio -> Ganti Audio once a song is open */}
                 <button
                   type="button"
-                  onClick={() => setWorkspaceView("mixer")}
-                  className="flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-semibold transition"
+                  onClick={openLocalFilePicker}
+                  disabled={isBusy}
+                  title={
+                    tracks.length > 0
+                      ? "Ganti file audio lokal tanpa menjalankan AI (gratis untuk EQ, Tempo & Potong)"
+                      : "Buka file audio lokal dari perangkat"
+                  }
+                  className="flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-bold transition hover:opacity-85 disabled:opacity-45 md:w-full md:gap-2"
                   style={{
-                    backgroundColor: workspaceView === "mixer" ? "var(--bg-panel)" : "transparent",
-                    color: workspaceView === "mixer" ? "var(--text-main)" : "var(--text-muted)",
-                    boxShadow: workspaceView === "mixer" ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
+                    backgroundColor: "var(--bg-panel)",
+                    borderColor: "var(--border-strong)",
+                    color: "var(--text-main)",
                   }}
                 >
-                  <Layers
-                    className="h-4 w-4 shrink-0"
-                    style={{ color: workspaceView === "mixer" ? "var(--accent)" : "var(--text-faint)" }}
-                  />
-                  <span>Mixer Track</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setWorkspaceView("library")}
-                  className="flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition"
-                  style={{
-                    backgroundColor: workspaceView === "library" ? "var(--bg-panel)" : "transparent",
-                    color: workspaceView === "library" ? "var(--text-main)" : "var(--text-muted)",
-                    boxShadow: workspaceView === "library" ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
-                  }}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <History
-                      className="h-4 w-4 shrink-0"
-                      style={{ color: workspaceView === "library" ? "var(--accent)" : "var(--text-faint)" }}
-                    />
-                    <span>Riwayat</span>
-                  </span>
-                  {localHistory.length + history.length > 0 && (
-                    <span
-                      className="rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold"
-                      style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)" }}
-                    >
-                      {localHistory.length + history.length}
-                    </span>
+                  {tracks.length > 0 ? (
+                    <FolderOpen className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                  ) : (
+                    <Plus className="h-4 w-4" style={{ color: "var(--accent)" }} />
                   )}
+                  <span>{tracks.length > 0 ? "Ganti Audio" : "Buka File Audio"}</span>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleViewModeChange("playlist")}
-                  className="flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition hover:opacity-85"
-                  style={{
-                    backgroundColor: "transparent",
-                    color: "var(--text-muted)",
-                  }}
-                >
-                  <span className="flex items-center gap-2.5">
-                    <ListMusic
+                {/* Group 1: WORKSPACE (Switches Center View Immediately) */}
+                <div className="flex shrink-0 flex-row gap-1.5 md:flex-col">
+                  <p
+                    className="mb-1 hidden px-2.5 font-mono text-[10px] font-bold uppercase tracking-wider md:block"
+                    style={{ color: "var(--text-faint)" }}
+                  >
+                    Workspace
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceView("mixer")}
+                    className="flex shrink-0 items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition md:gap-2.5"
+                    style={{
+                      backgroundColor: workspaceView === "mixer" ? "var(--bg-panel)" : "transparent",
+                      color: workspaceView === "mixer" ? "var(--text-main)" : "var(--text-muted)",
+                      boxShadow: workspaceView === "mixer" ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
+                    }}
+                  >
+                    <Layers
                       className="h-4 w-4 shrink-0"
-                      style={{ color: playlistPlaying ? "var(--accent)" : "var(--text-faint)" }}
+                      style={{ color: workspaceView === "mixer" ? "var(--accent)" : "var(--text-faint)" }}
                     />
-                    <span>Pemutar Efek</span>
-                  </span>
-                  {playlistQueueCount > 0 && (
-                    <span
-                      className="rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold"
-                      style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)" }}
-                    >
-                      {playlistQueueCount}
+                    <span>Mixer Track</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceView("library")}
+                    className="flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition"
+                    style={{
+                      backgroundColor: workspaceView === "library" ? "var(--bg-panel)" : "transparent",
+                      color: workspaceView === "library" ? "var(--text-main)" : "var(--text-muted)",
+                      boxShadow: workspaceView === "library" ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
+                    }}
+                  >
+                    <span className="flex items-center gap-2 md:gap-2.5">
+                      <History
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: workspaceView === "library" ? "var(--accent)" : "var(--text-faint)" }}
+                      />
+                      <span>Riwayat</span>
                     </span>
-                  )}
-                </button>
+                    {localHistory.length + history.length > 0 && (
+                      <span
+                        className="rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold"
+                        style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)" }}
+                      >
+                        {localHistory.length + history.length}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleViewModeChange("playlist")}
+                    className="flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition hover:opacity-85"
+                    style={{
+                      backgroundColor: "transparent",
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    <span className="flex items-center gap-2 md:gap-2.5">
+                      <ListMusic
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: playlistPlaying ? "var(--accent)" : "var(--text-faint)" }}
+                      />
+                      <span>Pemutar Efek</span>
+                    </span>
+                    {playlistQueueCount > 0 && (
+                      <span
+                        className="rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold"
+                        style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)" }}
+                      >
+                        {playlistQueueCount}
+                      </span>
+                    )}
+                  </button>
+                </div>
               </div>
 
-              {/* Group 2: INSPEKTOR KANAN (Slides Open Right Panel Immediately Beside Tracks) */}
-              <div className="flex shrink-0 flex-row gap-1.5 md:flex-col">
+              {/* Group 2: INSPEKTOR EFEK (Always-Visible 3-Column Strip on Mobile, Vertical Group on Desktop) */}
+              <div className="grid grid-cols-3 gap-1.5 md:flex md:flex-col">
                 <p
                   className="mb-1 hidden px-2.5 font-mono text-[10px] font-bold uppercase tracking-wider md:block"
                   style={{ color: "var(--text-faint)" }}
@@ -3032,9 +3143,9 @@ export default function UraiNadaPage() {
                 </p>
 
                 {[
-                  { id: "eq" as const, label: "Equalizer & Efek", icon: Sliders, activeDot: eqModified },
-                  { id: "speed" as const, label: "Tempo & Nada", icon: Gauge, activeDot: speedModified },
-                  { id: "cutter" as const, label: "Potong & Loop", icon: Scissors, activeDot: cutterModified },
+                  { id: "eq" as const, label: "Equalizer & Efek", mobileLabel: "EQ & Efek", icon: Sliders, activeDot: eqModified },
+                  { id: "speed" as const, label: "Tempo & Nada", mobileLabel: "Tempo", icon: Gauge, activeDot: speedModified },
+                  { id: "cutter" as const, label: "Potong & Loop", mobileLabel: "Potong A-B", icon: Scissors, activeDot: cutterModified },
                 ].map((tool) => {
                   const Icon = tool.icon;
                   const isOpen = inspector === tool.id && workspaceView === "mixer";
@@ -3043,19 +3154,21 @@ export default function UraiNadaPage() {
                       key={tool.id}
                       type="button"
                       onClick={() => toggleInspector(tool.id)}
-                      className="flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition"
+                      className="flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[11px] font-semibold transition md:justify-between md:border-transparent md:px-2.5 md:text-xs"
                       style={{
                         backgroundColor: isOpen ? "var(--bg-panel)" : "transparent",
+                        borderColor: isOpen ? "var(--accent)" : "var(--border-subtle)",
                         color: isOpen ? "var(--text-main)" : "var(--text-muted)",
                         boxShadow: isOpen ? "0 1px 2px rgba(0,0,0,0.06)" : "none",
                       }}
                     >
-                      <span className="flex items-center gap-2.5">
+                      <span className="flex min-w-0 items-center gap-1.5 md:gap-2.5">
                         <Icon
-                          className="h-4 w-4 shrink-0"
+                          className="h-3.5 w-3.5 shrink-0 md:h-4 md:w-4"
                           style={{ color: isOpen ? "var(--accent)" : "var(--text-faint)" }}
                         />
-                        <span>{tool.label}</span>
+                        <span className="truncate md:hidden">{tool.mobileLabel}</span>
+                        <span className="hidden md:inline">{tool.label}</span>
                       </span>
                       {tool.activeDot && (
                         <span
@@ -3129,6 +3242,10 @@ export default function UraiNadaPage() {
                 <div className="mt-1 flex justify-between">
                   <span>Metronome</span>
                   <kbd className="font-bold">C</kbd>
+                </div>
+                <div className="mt-1 flex justify-between">
+                  <span>Set Potong A / B</span>
+                  <kbd className="font-bold">[ / ]</kbd>
                 </div>
               </div>
 
@@ -3675,6 +3792,8 @@ export default function UraiNadaPage() {
                               registerScroller={registerTimelineScroller}
                               onTimelineScroll={handleTimelineScroll}
                               onSeek={handleSeek}
+                              onTrimStartChange={handleSetTrimStart}
+                              onTrimEndChange={handleSetTrimEnd}
                               onToggleMute={() =>
                                 updateTracks((prev) =>
                                   prev.map((t) =>
@@ -4001,7 +4120,7 @@ export default function UraiNadaPage() {
                 onClick={() => setInspector(null)}
               />
               <aside
-                className="fixed inset-x-0 bottom-0 z-50 flex max-h-[78vh] w-full shrink-0 flex-col rounded-t-3xl border-t shadow-2xl md:static md:inset-auto md:z-auto md:max-h-none md:w-[320px] md:rounded-none md:border-t-0 md:border-l md:shadow-none xl:w-[340px]"
+                className="fixed inset-x-0 bottom-0 z-50 flex max-h-[85vh] w-full shrink-0 flex-col rounded-t-3xl border-t shadow-2xl md:static md:inset-auto md:z-auto md:max-h-none md:w-[332px] md:rounded-none md:border-t-0 md:border-l md:shadow-none xl:w-[356px]"
                 style={{
                   backgroundColor: "var(--bg-panel)",
                   borderColor: "var(--border-subtle)",
@@ -4030,7 +4149,7 @@ export default function UraiNadaPage() {
                 </button>
               </div>
 
-              <div className="min-h-0 flex-1 overflow-y-auto p-4">
+              <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] md:pb-4">
                 {inspector === "eq" && (
                   <EqPanel
                     eq={eq}
@@ -4192,123 +4311,266 @@ export default function UraiNadaPage() {
                 )}
 
                 {inspector === "cutter" && (
-                  <div className="space-y-4">
-                    <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
-                      Area oranye di gelombang suara sebelah kiri menandakan rentang yang akan diputar berulang atau disimpan saat kamu ekspor.
-                    </p>
-
-                    <div
-                      className="space-y-3 rounded-xl border p-3.5"
-                      style={{
-                        backgroundColor: "var(--bg-canvas)",
-                        borderColor: "var(--border-subtle)",
-                      }}
-                    >
-                      <div className="space-y-1">
-                        <div className="flex justify-between text-xs">
-                          <span className="font-semibold">Titik Mulai (A)</span>
-                          <span className="font-mono font-bold" style={{ color: "var(--accent)" }}>
-                            {formatTimecode(trimStart)}
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min="0"
-                          max={Math.max(0.5, duration - 0.5)}
-                          step="0.1"
-                          value={trimStart}
-                          onChange={(e) => {
-                            const v = parseFloat(e.target.value);
-                            setTrimStart(Math.min(v, Math.max(0, trimEnd - 0.5)));
-                          }}
-                          className="h-1.5 w-full cursor-pointer"
-                        />
-                      </div>
-
-                      <div className="space-y-1">
-                        <div className="flex justify-between text-xs">
-                          <span className="font-semibold">Titik Selesai (B)</span>
-                          <span className="font-mono font-bold" style={{ color: "var(--accent)" }}>
-                            {formatTimecode(trimEnd)}
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min="0.5"
-                          max={Math.max(0.5, duration)}
-                          step="0.1"
-                          value={trimEnd}
-                          onChange={(e) => {
-                            const v = parseFloat(e.target.value);
-                            setTrimEnd(Math.max(v, trimStart + 0.5));
-                          }}
-                          className="h-1.5 w-full cursor-pointer"
-                        />
-                      </div>
-
+                  <div className="space-y-3.5">
+                    {tracks.length === 0 || duration <= 0 ? (
                       <div
-                        className="flex items-center justify-between border-t pt-2 font-mono text-[11px]"
-                        style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
-                      >
-                        <span>Durasi: {formatTimecode(Math.max(0, trimEnd - trimStart))}</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setTrimStart(0);
-                            setTrimEnd(duration);
-                          }}
-                          className="font-bold underline"
-                          style={{ color: "var(--accent)" }}
-                        >
-                          Penuh
-                        </button>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setLoopEnabled((p) => !p)}
-                      className="flex w-full items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-bold transition"
-                      style={{
-                        backgroundColor: loopEnabled ? "var(--accent-soft)" : "var(--bg-subtle)",
-                        borderColor: loopEnabled ? "var(--accent)" : "var(--border-subtle)",
-                        color: loopEnabled ? "var(--accent)" : "var(--text-main)",
-                      }}
-                    >
-                      <Repeat className="h-3.5 w-3.5" />
-                      {loopEnabled ? "Ulangi Area A-B: AKTIF" : "Aktifkan Pengulangan A-B"}
-                    </button>
-
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void handleExportCustomMix("mp3")}
-                        disabled={isExporting}
-                        className="flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold text-white transition hover:opacity-90 disabled:opacity-50"
-                        style={{ backgroundColor: "var(--accent)" }}
-                      >
-                        {isExporting ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Download className="h-3.5 w-3.5" />
-                        )}
-                        Potongan MP3
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void handleExportCustomMix("wav")}
-                        disabled={isExporting}
-                        className="flex w-full items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-bold transition hover:opacity-85 disabled:opacity-50"
+                        className="rounded-xl border p-4 text-center text-xs"
                         style={{
-                          backgroundColor: "var(--bg-subtle)",
+                          backgroundColor: "var(--bg-canvas)",
                           borderColor: "var(--border-subtle)",
-                          color: "var(--text-main)",
+                          color: "var(--text-muted)",
                         }}
                       >
-                        <Download className="h-3.5 w-3.5" />
-                        Potongan WAV
-                      </button>
-                    </div>
+                        Buka file lagu terlebih dahulu untuk memotong dan mengulang bagian A-B.
+                      </div>
+                    ) : (
+                      <>
+                        {/* Interactive Touch-First Visual A-B Waveform Bar */}
+                        <TrimRangeBar
+                          peaks={combinedTrimPeaks}
+                          duration={duration}
+                          currentTime={currentTime}
+                          trimStart={trimStart}
+                          trimEnd={trimEnd}
+                          theme={theme}
+                          onSeek={handleSeek}
+                          onTrimStartChange={handleSetTrimStart}
+                          onTrimEndChange={handleSetTrimEnd}
+                        />
+
+                        {/* Built-in Transport + 1-Tap Preview Cut (Essential for Mobile & Desktop!) */}
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={togglePlay}
+                            className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold transition hover:opacity-85"
+                            style={{
+                              backgroundColor: "var(--ink-bg)",
+                              borderColor: "var(--ink-bg)",
+                              color: "var(--ink-fg)",
+                            }}
+                          >
+                            {isPlaying ? (
+                              <Pause className="h-3.5 w-3.5 fill-current" />
+                            ) : (
+                              <Play className="h-3.5 w-3.5 fill-current" />
+                            )}
+                            <span>{isPlaying ? "Jeda" : "Putar"}</span>
+                            <span className="font-mono text-[10px] opacity-80">
+                              {formatTimecode(currentTime)}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => void handlePreviewTrimSegment()}
+                            title="Lompat ke titik A dan putar ulang potongan A-B"
+                            className="flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 py-2 text-xs font-bold transition hover:opacity-85"
+                            style={{
+                              backgroundColor: "var(--accent-soft)",
+                              borderColor: "var(--accent)",
+                              color: "var(--accent)",
+                            }}
+                          >
+                            <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
+                            <span>Putar A-B</span>
+                          </button>
+                        </div>
+
+                        {/* Precision A & B Controls */}
+                        <div
+                          className="space-y-3.5 rounded-xl border p-3.5"
+                          style={{
+                            backgroundColor: "var(--bg-canvas)",
+                            borderColor: "var(--border-subtle)",
+                          }}
+                        >
+                          {/* Titik Mulai (A) */}
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="font-bold">Titik Mulai (A)</span>
+                              <span className="font-mono font-bold tabular-nums" style={{ color: "var(--accent)" }}>
+                                {formatTimecode(trimStart)}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleNudgeTrimStart(-0.5)}
+                                className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
+                                style={{
+                                  backgroundColor: "var(--bg-panel)",
+                                  borderColor: "var(--border-subtle)",
+                                  color: "var(--text-main)",
+                                }}
+                              >
+                                -0.5s
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleNudgeTrimStart(0.5)}
+                                className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
+                                style={{
+                                  backgroundColor: "var(--bg-panel)",
+                                  borderColor: "var(--border-subtle)",
+                                  color: "var(--text-main)",
+                                }}
+                              >
+                                +0.5s
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleMarkTrimStart}
+                                title="Tetapkan titik mulai A di posisi putar sekarang (Shortcut: [)"
+                                className="flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition hover:opacity-85"
+                                style={{
+                                  backgroundColor: "var(--accent-soft)",
+                                  borderColor: "var(--accent)",
+                                  color: "var(--accent)",
+                                }}
+                              >
+                                <span>Set A di Sini</span>
+                                <kbd className="hidden font-mono text-[10px] opacity-80 md:inline">[</kbd>
+                              </button>
+                            </div>
+                            <input
+                              type="range"
+                              min="0"
+                              max={Math.max(0.5, duration - 0.5)}
+                              step="0.1"
+                              value={trimStart}
+                              onChange={(e) => handleSetTrimStart(parseFloat(e.target.value))}
+                              className="h-2 w-full cursor-pointer"
+                            />
+                          </div>
+
+                          {/* Titik Selesai (B) */}
+                          <div
+                            className="space-y-2 border-t pt-3"
+                            style={{ borderColor: "var(--border-subtle)" }}
+                          >
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="font-bold">Titik Selesai (B)</span>
+                              <span className="font-mono font-bold tabular-nums" style={{ color: "var(--accent)" }}>
+                                {formatTimecode(trimEnd)}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleNudgeTrimEnd(-0.5)}
+                                className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
+                                style={{
+                                  backgroundColor: "var(--bg-panel)",
+                                  borderColor: "var(--border-subtle)",
+                                  color: "var(--text-main)",
+                                }}
+                              >
+                                -0.5s
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleNudgeTrimEnd(0.5)}
+                                className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
+                                style={{
+                                  backgroundColor: "var(--bg-panel)",
+                                  borderColor: "var(--border-subtle)",
+                                  color: "var(--text-main)",
+                                }}
+                              >
+                                +0.5s
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleMarkTrimEnd}
+                                title="Tetapkan titik selesai B di posisi putar sekarang (Shortcut: ])"
+                                className="flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition hover:opacity-85"
+                                style={{
+                                  backgroundColor: "var(--accent-soft)",
+                                  borderColor: "var(--accent)",
+                                  color: "var(--accent)",
+                                }}
+                              >
+                                <span>Set B di Sini</span>
+                                <kbd className="hidden font-mono text-[10px] opacity-80 md:inline">]</kbd>
+                              </button>
+                            </div>
+                            <input
+                              type="range"
+                              min="0.5"
+                              max={Math.max(0.5, duration)}
+                              step="0.1"
+                              value={trimEnd}
+                              onChange={(e) => handleSetTrimEnd(parseFloat(e.target.value))}
+                              className="h-2 w-full cursor-pointer"
+                            />
+                          </div>
+
+                          <div
+                            className="flex items-center justify-between border-t pt-2.5 font-mono text-[11px]"
+                            style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
+                          >
+                            <span>Durasi potongan: {formatTimecode(Math.max(0, trimEnd - trimStart))}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setTrimStart(0);
+                                setTrimEnd(duration);
+                              }}
+                              className="font-bold underline"
+                              style={{ color: "var(--accent)" }}
+                            >
+                              Penuh
+                            </button>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setLoopEnabled((p) => !p)}
+                          className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-bold transition"
+                          style={{
+                            backgroundColor: loopEnabled ? "var(--accent-soft)" : "var(--bg-subtle)",
+                            borderColor: loopEnabled ? "var(--accent)" : "var(--border-subtle)",
+                            color: loopEnabled ? "var(--accent)" : "var(--text-main)",
+                          }}
+                        >
+                          <Repeat className="h-3.5 w-3.5" />
+                          {loopEnabled ? "Ulangi Area A-B: AKTIF" : "Aktifkan Pengulangan A-B"}
+                        </button>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleExportCustomMix("mp3")}
+                            disabled={isExporting}
+                            className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-bold text-white transition hover:opacity-90 disabled:opacity-50"
+                            style={{ backgroundColor: "var(--accent)" }}
+                          >
+                            {isExporting ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Download className="h-3.5 w-3.5" />
+                            )}
+                            Potongan MP3
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleExportCustomMix("wav")}
+                            disabled={isExporting}
+                            className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-bold transition hover:opacity-85 disabled:opacity-50"
+                            style={{
+                              backgroundColor: "var(--bg-subtle)",
+                              borderColor: "var(--border-subtle)",
+                              color: "var(--text-main)",
+                            }}
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            Potongan WAV
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>

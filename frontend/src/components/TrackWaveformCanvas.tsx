@@ -1,8 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Volume2, VolumeX } from "lucide-react";
 import type { StemTrack } from "@/lib/audioEngine";
+
+const MIN_TRIM_GAP = 0.5;
 
 interface TrackWaveformCanvasProps {
   track: StemTrack;
@@ -18,6 +20,8 @@ interface TrackWaveformCanvasProps {
   registerScroller?: (id: string, el: HTMLDivElement | null) => void;
   onTimelineScroll?: (scrollLeft: number, source: HTMLDivElement) => void;
   onSeek: (time: number) => void;
+  onTrimStartChange?: (time: number) => void;
+  onTrimEndChange?: (time: number) => void;
   onToggleMute: () => void;
   onToggleSolo: () => void;
   onVolumeChange: (val: number) => void;
@@ -39,6 +43,8 @@ export default function TrackWaveformCanvas({
   registerScroller,
   onTimelineScroll,
   onSeek,
+  onTrimStartChange,
+  onTrimEndChange,
   onToggleMute,
   onToggleSolo,
   onVolumeChange,
@@ -47,8 +53,9 @@ export default function TrackWaveformCanvas({
 }: TrackWaveformCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const draggingRef = useRef(false);
+  const dragModeRef = useRef<"none" | "seek" | "trimStart" | "trimEnd">("none");
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [hoverHandle, setHoverHandle] = useState<"none" | "trimStart" | "trimEnd">("none");
 
   useEffect(() => {
     registerScroller?.(track.key, scrollerRef.current);
@@ -98,21 +105,25 @@ export default function TrackWaveformCanvas({
     ctx.lineTo(width, midY);
     ctx.stroke();
 
-    // Trim / Loop Region Highlight
+    // Trim / Loop Region Highlight (Dim cut-out ends + crisp kept selection)
+    let sx = 0;
+    let ex = width;
     if (showTrimRegion && duration > 0) {
-      const sx = (trimStart / duration) * width;
-      const ex = (trimEnd / duration) * width;
-      ctx.fillStyle = "rgba(223, 74, 38, 0.10)";
+      sx = (trimStart / duration) * width;
+      ex = (trimEnd / duration) * width;
+
+      // Dim excluded outer areas so kept A-B region stands out immediately
+      ctx.fillStyle = isLight ? "rgba(24, 24, 22, 0.12)" : "rgba(0, 0, 0, 0.44)";
+      if (sx > 0) ctx.fillRect(0, 0, sx, height);
+      if (ex < width) ctx.fillRect(ex, 0, width - ex, height);
+
+      ctx.fillStyle = "rgba(223, 74, 38, 0.11)";
       ctx.fillRect(sx, 0, Math.max(2, ex - sx), height);
 
-      ctx.strokeStyle = "#df4a26";
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(sx, 0);
-      ctx.lineTo(sx, height);
-      ctx.moveTo(ex, 0);
-      ctx.lineTo(ex, height);
-      ctx.stroke();
+      // Top & bottom accent rails for active cut window
+      ctx.fillStyle = "#df4a26";
+      ctx.fillRect(sx, 0, Math.max(2, ex - sx), 2);
+      ctx.fillRect(sx, height - 2, Math.max(2, ex - sx), 2);
     }
 
     // Mirrored High-DPI Waveform Bars (Adapts Density Cleanly to Zoom Width)
@@ -151,6 +162,36 @@ export default function TrackWaveformCanvas({
       ctx.fill();
     }
 
+    // Draggable A & B Marker Lines + Top Pill Badges (rendered above waveform)
+    if (showTrimRegion && duration > 0) {
+      ctx.strokeStyle = "#df4a26";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(sx, 0);
+      ctx.lineTo(sx, height);
+      ctx.moveTo(ex, 0);
+      ctx.lineTo(ex, height);
+      ctx.stroke();
+
+      const pillW = 16;
+      const pillH = 16;
+      const drawBadge = (edgeX: number, label: "A" | "B", alignRight: boolean) => {
+        const rawX = alignRight ? edgeX - pillW : edgeX;
+        const bx = Math.max(1, Math.min(width - pillW - 1, rawX));
+        ctx.fillStyle = "#df4a26";
+        ctx.beginPath();
+        ctx.roundRect(bx, 2, pillW, pillH, 4);
+        ctx.fill();
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "700 10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(label, bx + pillW / 2, 10.5);
+      };
+      drawBadge(sx, "A", false);
+      drawBadge(ex, "B", true);
+    }
+
     // Playhead
     if (duration > 0) {
       const headColor = isLight ? "#181816" : "#f4f3ef";
@@ -179,12 +220,54 @@ export default function TrackWaveformCanvas({
     return () => observer.disconnect();
   }, [drawWaveform]);
 
-  const scrubFromClientX = (clientX: number) => {
+  const timeFromClientX = (clientX: number): number | null => {
     const canvas = canvasRef.current;
-    if (!canvas || duration <= 0) return;
+    if (!canvas || duration <= 0) return null;
     const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0) return null;
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    onSeek(ratio * duration);
+    return ratio * duration;
+  };
+
+  const detectTrimHandle = (
+    clientX: number,
+    isTouch: boolean
+  ): "none" | "trimStart" | "trimEnd" => {
+    if (!showTrimRegion || duration <= 0 || !onTrimStartChange || !onTrimEndChange) {
+      return "none";
+    }
+    const canvas = canvasRef.current;
+    if (!canvas) return "none";
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0) return "none";
+    const localX = clientX - rect.left;
+    const sx = (trimStart / duration) * rect.width;
+    const ex = (trimEnd / duration) * rect.width;
+    const hitRadius = isTouch ? 24 : 14;
+    const hitA = Math.abs(localX - sx) <= hitRadius || (localX >= sx - 4 && localX <= sx + 20);
+    const hitB = Math.abs(localX - ex) <= hitRadius || (localX >= ex - 20 && localX <= ex + 4);
+    if (hitA || hitB) {
+      if (hitA && hitB) {
+        return Math.abs(localX - sx) <= Math.abs(localX - ex) ? "trimStart" : "trimEnd";
+      }
+      return hitA ? "trimStart" : "trimEnd";
+    }
+    return "none";
+  };
+
+  const applyTrimFromClientX = (mode: "trimStart" | "trimEnd", clientX: number) => {
+    const t = timeFromClientX(clientX);
+    if (t === null) return;
+    if (mode === "trimStart") {
+      onTrimStartChange?.(Math.max(0, Math.min(trimEnd - MIN_TRIM_GAP, t)));
+    } else {
+      onTrimEndChange?.(Math.min(duration, Math.max(trimStart + MIN_TRIM_GAP, t)));
+    }
+  };
+
+  const scrubFromClientX = (clientX: number) => {
+    const t = timeFromClientX(clientX);
+    if (t !== null) onSeek(t);
   };
 
   const meterPct = isAudible ? Math.round(liveLevel * 100) : 0;
@@ -224,7 +307,7 @@ export default function TrackWaveformCanvas({
               type="button"
               onClick={onToggleMute}
               title={track.muted ? "Nyalakan track" : "Bisukan track (Mute)"}
-              className="h-6 rounded-md border px-1.5 font-mono text-[10px] font-bold transition"
+              className="h-7 rounded-md border px-2 font-mono text-[10px] font-bold transition sm:h-6 sm:px-1.5"
               style={{
                 backgroundColor: track.muted ? "var(--accent)" : "var(--bg-subtle)",
                 borderColor: track.muted ? "var(--accent)" : "var(--border-subtle)",
@@ -237,7 +320,7 @@ export default function TrackWaveformCanvas({
               type="button"
               onClick={onToggleSolo}
               title="Dengarkan track ini saja (Solo)"
-              className="h-6 rounded-md border px-1.5 font-mono text-[10px] font-bold transition"
+              className="h-7 rounded-md border px-2 font-mono text-[10px] font-bold transition sm:h-6 sm:px-1.5"
               style={{
                 backgroundColor: track.solo ? "var(--ink-bg)" : "var(--bg-subtle)",
                 borderColor: track.solo ? "var(--ink-bg)" : "var(--border-subtle)",
@@ -250,7 +333,7 @@ export default function TrackWaveformCanvas({
               type="button"
               onClick={onDownloadStem}
               title={`Unduh ${track.downloadName}`}
-              className="flex h-6 w-6 items-center justify-center rounded-md border transition hover:opacity-80"
+              className="flex h-7 w-7 items-center justify-center rounded-md border transition hover:opacity-80 sm:h-6 sm:w-6"
               style={{
                 backgroundColor: "var(--bg-subtle)",
                 borderColor: "var(--border-subtle)",
@@ -348,11 +431,23 @@ export default function TrackWaveformCanvas({
           <canvas
             ref={canvasRef}
             onPointerDown={(e) => {
+              const hit = detectTrimHandle(e.clientX, e.pointerType === "touch");
+              if (hit !== "none") {
+                e.preventDefault();
+                dragModeRef.current = hit;
+                try {
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } catch {
+                  // ignore
+                }
+                applyTrimFromClientX(hit, e.clientX);
+                return;
+              }
               if (e.pointerType === "touch" && zoom > 1) {
                 touchStartRef.current = { x: e.clientX, y: e.clientY };
                 return;
               }
-              draggingRef.current = true;
+              dragModeRef.current = "seek";
               try {
                 e.currentTarget.setPointerCapture(e.pointerId);
               } catch {
@@ -361,7 +456,24 @@ export default function TrackWaveformCanvas({
               scrubFromClientX(e.clientX);
             }}
             onPointerMove={(e) => {
-              if (draggingRef.current) scrubFromClientX(e.clientX);
+              if (dragModeRef.current === "trimStart" || dragModeRef.current === "trimEnd") {
+                e.preventDefault();
+                applyTrimFromClientX(dragModeRef.current, e.clientX);
+                return;
+              }
+              if (dragModeRef.current === "seek") {
+                scrubFromClientX(e.clientX);
+                return;
+              }
+              if (e.pointerType !== "touch") {
+                const hit = detectTrimHandle(e.clientX, false);
+                if (hit !== hoverHandle) setHoverHandle(hit);
+              }
+            }}
+            onPointerLeave={() => {
+              if (dragModeRef.current === "none" && hoverHandle !== "none") {
+                setHoverHandle("none");
+              }
             }}
             onPointerUp={(e) => {
               if (touchStartRef.current) {
@@ -372,13 +484,15 @@ export default function TrackWaveformCanvas({
                   scrubFromClientX(e.clientX);
                 }
               }
-              draggingRef.current = false;
+              dragModeRef.current = "none";
             }}
             onPointerCancel={() => {
               touchStartRef.current = null;
-              draggingRef.current = false;
+              dragModeRef.current = "none";
             }}
-            className={`block h-[84px] w-full cursor-pointer select-none ${
+            className={`block w-full select-none ${
+              showTrimRegion ? "h-[92px] sm:h-[84px]" : "h-[84px]"
+            } ${hoverHandle !== "none" ? "cursor-ew-resize" : "cursor-pointer"} ${
               zoom === 1 ? "touch-pan-y" : "touch-pan-x touch-pan-y"
             }`}
           />
