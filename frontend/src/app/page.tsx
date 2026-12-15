@@ -30,6 +30,7 @@ import {
   Scissors,
   Settings,
   Sliders,
+  Smartphone,
   Sun,
   Trash2,
   Undo2,
@@ -165,6 +166,11 @@ interface FullscreenElement extends HTMLElement {
 
 interface LockableOrientation extends ScreenOrientation {
   lock?: (orientation: "landscape" | "portrait" | "any") => Promise<void>;
+}
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
 }
 
 const DEFAULT_API_BASE =
@@ -354,6 +360,10 @@ export default function UraiNadaPage() {
   const wantedLandscapeRef = useRef(false);
   const [isShortLandscapeViewport, setIsShortLandscapeViewport] = useState(false);
   const [landscapeNote, setLandscapeNote] = useState<string | null>(null);
+  const [deferredInstallPrompt, setDeferredInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalonePwa, setIsStandalonePwa] = useState(false);
+  const [showManualInstallGuide, setShowManualInstallGuide] = useState(false);
   const isCompactLandscape = landscapeActive || isShortLandscapeViewport;
   const [modelCached, setModelCached] = useState(false);
   const [model6sCached, setModel6sCached] = useState(false);
@@ -945,6 +955,48 @@ export default function UraiNadaPage() {
       delete document.documentElement.dataset.landscape;
     };
   }, []);
+
+  // Track standalone PWA status & capture native browser "Install App" prompt
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const standalone =
+      window.matchMedia?.("(display-mode: standalone)").matches ||
+      Boolean((navigator as Navigator & { standalone?: boolean }).standalone);
+    setIsStandalonePwa(standalone);
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setDeferredInstallPrompt(null);
+      setIsStandalonePwa(true);
+      setShowManualInstallGuide(false);
+    };
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    window.addEventListener("appinstalled", onAppInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+      window.removeEventListener("appinstalled", onAppInstalled);
+    };
+  }, []);
+
+  const handleInstallPwa = useCallback(async () => {
+    if (deferredInstallPrompt) {
+      try {
+        await deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice.outcome === "accepted") {
+          setDeferredInstallPrompt(null);
+          setShowManualInstallGuide(false);
+        }
+        return;
+      } catch {
+        // Fallback to manual browser steps if prompt could not be shown
+      }
+    }
+    setShowManualInstallGuide((prev) => !prev);
+  }, [deferredInstallPrompt]);
 
   const handleEnterLandscape = useCallback(async (silent = false) => {
     if (!silent) {
@@ -6651,7 +6703,7 @@ export default function UraiNadaPage() {
                 </div>
               </div>
 
-              {/* Mobile Fullscreen Landscape Studio Mode (Hidden on Desktop) */}
+              {/* Mobile Fullscreen Landscape Mode (In-Browser Fullscreen + Orientation Lock) */}
               {(isMobileClient || landscapeActive) && (
                 <div className="space-y-1.5">
                   <div
@@ -6668,7 +6720,7 @@ export default function UraiNadaPage() {
                         ) : (
                           <Maximize2 className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent-text)" }} />
                         )}
-                        <span>Mode Lanskap Studio</span>
+                        <span>Mode Lanskap di Browser</span>
                       </div>
                       <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
                         {landscapeActive
@@ -6716,6 +6768,76 @@ export default function UraiNadaPage() {
                     <p className="px-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
                       {landscapeNote}
                     </p>
+                  )}
+                </div>
+              )}
+
+              {/* Separate PWA Standalone App Installer (Removes Browser Address Bar Without Fullscreen Toast) */}
+              {(isMobileClient || deferredInstallPrompt !== null || isStandalonePwa) && (
+                <div
+                  className="rounded-2xl border px-3.5 py-2.5"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-bold">
+                        <Smartphone className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent-text)" }} />
+                        <span>Pasang Aplikasi (Layar Utama)</span>
+                      </div>
+                      <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        {isStandalonePwa
+                          ? "Berjalan mandiri tanpa bar browser"
+                          : "Hilangkan bar browser tanpa notif layar penuh"}
+                      </div>
+                    </div>
+                    {isStandalonePwa ? (
+                      <span
+                        className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[10px] font-bold"
+                        style={{
+                          backgroundColor: "rgba(16,185,129,0.15)",
+                          color: "#10b981",
+                        }}
+                      >
+                        TERPASANG
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void handleInstallPwa()}
+                        className="shrink-0 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-bold transition hover:opacity-85"
+                        style={{
+                          backgroundColor: deferredInstallPrompt ? "var(--ink-bg)" : "var(--bg-subtle)",
+                          borderColor: deferredInstallPrompt ? "var(--ink-bg)" : "var(--border-strong)",
+                          color: deferredInstallPrompt ? "var(--ink-fg)" : "var(--text-main)",
+                        }}
+                      >
+                        {deferredInstallPrompt ? "Install" : showManualInstallGuide ? "Tutup" : "Cara Pasang"}
+                      </button>
+                    )}
+                  </div>
+                  {showManualInstallGuide && !isStandalonePwa && (
+                    <div
+                      className="mt-2.5 space-y-1 border-t pt-2 text-[11px] leading-relaxed"
+                      style={{
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      <p>
+                        <strong style={{ color: "var(--text-main)" }}>Android (Chrome / Brave):</strong>{" "}
+                        ketuk menu titik tiga di pojok browser -&gt; pilih{" "}
+                        <strong style={{ color: "var(--text-main)" }}>Tambahkan ke layar utama</strong>{" "}
+                        atau <strong style={{ color: "var(--text-main)" }}>Install aplikasi</strong>.
+                      </p>
+                      <p>
+                        <strong style={{ color: "var(--text-main)" }}>iPhone (Safari):</strong>{" "}
+                        ketuk ikon <strong style={{ color: "var(--text-main)" }}>Bagikan (Share)</strong>{" "}
+                        -&gt; pilih <strong style={{ color: "var(--text-main)" }}>Tambah ke Layar Utama</strong>.
+                      </p>
+                    </div>
                   )}
                 </div>
               )}
