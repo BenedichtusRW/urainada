@@ -11,6 +11,7 @@ import {
   Gauge,
   History,
   Layers,
+  ListMusic,
   Loader2,
   Lock,
   MicOff,
@@ -67,8 +68,11 @@ import SpectrumVisualizer from "@/components/SpectrumVisualizer";
 import TrackWaveformCanvas from "@/components/TrackWaveformCanvas";
 import EqPanel from "@/components/EqPanel";
 import UraiNadaLogo from "@/components/UraiNadaLogo";
+import PlaylistEffectsPlayer, {
+  type PlaylistEffectsPlayerHandle,
+} from "@/components/PlaylistEffectsPlayer";
 
-type ViewMode = "simple" | "pro";
+type ViewMode = "simple" | "pro" | "playlist";
 type ThemeMode = "light" | "dark";
 type WorkspaceView = "mixer" | "library";
 type InspectorPanel = "eq" | "speed" | "cutter" | null;
@@ -184,6 +188,7 @@ function triggerBlobDownload(blob: Blob, filename: string) {
 
 export default function UraiNadaPage() {
   const engineRef = useRef<StudioAudioEngine | null>(null);
+  const playlistPlayerRef = useRef<PlaylistEffectsPlayerHandle | null>(null);
   const sourceBufferRef = useRef<AudioBuffer | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -213,6 +218,8 @@ export default function UraiNadaPage() {
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("mixer");
   const [inspector, setInspector] = useState<InspectorPanel>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [playlistPlaying, setPlaylistPlaying] = useState(false);
+  const [playlistQueueCount, setPlaylistQueueCount] = useState(0);
 
   // Engine & Server Config (Auto: Laptop = Browser AI $0 | Mobile = Cloud AI 0% RAM crash)
   const [engineSource, setEngineSource] = useState<EngineSource>("browser");
@@ -402,7 +409,7 @@ export default function UraiNadaPage() {
       const savedTheme = localStorage.getItem(THEME_KEY) as ThemeMode | null;
       if (savedTheme === "light" || savedTheme === "dark") setTheme(savedTheme);
       const savedView = localStorage.getItem(VIEW_KEY) as ViewMode | null;
-      if (savedView === "simple" || savedView === "pro") {
+      if (savedView === "simple" || savedView === "pro" || savedView === "playlist") {
         setViewMode(savedView);
       } else if (typeof window !== "undefined" && window.innerWidth < 768) {
         setViewMode("simple");
@@ -539,6 +546,14 @@ export default function UraiNadaPage() {
     });
   }, []);
 
+  const handlePlaylistBeforePlay = useCallback(() => {
+    const eng = engineRef.current;
+    if (eng && eng.getIsPlaying()) {
+      eng.pause();
+      setIsPlaying(false);
+    }
+  }, []);
+
   const togglePlay = useCallback(async () => {
     const eng = engineRef.current;
     if (!eng || tracks.length === 0) return;
@@ -546,6 +561,7 @@ export default function UraiNadaPage() {
       eng.pause();
       setIsPlaying(false);
     } else {
+      playlistPlayerRef.current?.pause();
       const startPos =
         loopEnabled && (currentTime < trimStart || currentTime >= trimEnd) ? trimStart : undefined;
       await eng.play(startPos);
@@ -562,6 +578,13 @@ export default function UraiNadaPage() {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || showSettingsModal) return;
+      if (viewMode === "playlist") {
+        if (e.code === "Space") {
+          e.preventDefault();
+          playlistPlayerRef.current?.togglePlay();
+        }
+        return;
+      }
       if (e.code === "Space") {
         e.preventDefault();
         togglePlay();
@@ -575,7 +598,7 @@ export default function UraiNadaPage() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [togglePlay, handleSeek, loopEnabled, trimStart, showSettingsModal]);
+  }, [viewMode, togglePlay, handleSeek, loopEnabled, trimStart, showSettingsModal]);
 
   const updateTracks = useCallback((updater: (prev: StemTrack[]) => StemTrack[]) => {
     setTracks((prev) => {
@@ -988,6 +1011,7 @@ export default function UraiNadaPage() {
           }
         } else if (autoPlay) {
           try {
+            playlistPlayerRef.current?.pause();
             await eng.play(0);
             setIsPlaying(true);
           } catch {
@@ -1492,6 +1516,7 @@ export default function UraiNadaPage() {
       setProgressPercent(100);
       setStatusMessage("Dimuat instan dari Riwayat browser.");
       try {
+        playlistPlayerRef.current?.pause();
         await eng.play(0);
         setIsPlaying(true);
       } catch {
@@ -1683,6 +1708,12 @@ export default function UraiNadaPage() {
       onDrop={(e) => {
         e.preventDefault();
         setIsDraggingGlobal(false);
+        if (viewMode === "playlist") {
+          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            playlistPlayerRef.current?.addFiles(e.dataTransfer.files);
+          }
+          return;
+        }
         const f = e.dataTransfer.files?.[0] ?? null;
         if (f) handleFileImport(f);
       }}
@@ -1716,9 +1747,15 @@ export default function UraiNadaPage() {
             }}
           >
             <Upload className="mb-4 h-12 w-12" style={{ color: "var(--accent)" }} />
-            <p className="text-xl font-bold">Lepaskan file lagu di sini</p>
+            <p className="text-xl font-bold">
+              {viewMode === "playlist"
+                ? "Lepaskan banyak lagu ke antrean Playlist"
+                : "Lepaskan file lagu di sini"}
+            </p>
             <p className="mt-1 text-sm" style={{ color: "var(--text-muted)" }}>
-              MP3, WAV, FLAC, OGG, atau M4A (maksimal 50 MB)
+              {viewMode === "playlist"
+                ? "MP3, M4A, WAV, FLAC, OGG, atau AAC (diputar langsung tanpa unggah)"
+                : "MP3, WAV, FLAC, OGG, atau M4A (maksimal 50 MB)"}
             </p>
           </div>
         </div>
@@ -1739,7 +1776,9 @@ export default function UraiNadaPage() {
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <div className="flex items-center gap-2">
               <UraiNadaLogo className="h-7 w-7 shrink-0 sm:h-8 sm:w-8" />
-              <span className="text-sm font-extrabold tracking-tight sm:text-base">UraiNada</span>
+              <span className="hidden text-sm font-extrabold tracking-tight min-[420px]:inline sm:text-base">
+                UraiNada
+              </span>
             </div>
 
             <div
@@ -1772,6 +1811,21 @@ export default function UraiNadaPage() {
                 }}
               >
                 Studio
+              </button>
+              <button
+                type="button"
+                onClick={() => handleViewModeChange("playlist")}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold transition sm:px-3 sm:text-xs"
+                style={{
+                  backgroundColor: viewMode === "playlist" ? "var(--bg-panel)" : "transparent",
+                  color: viewMode === "playlist" ? "var(--text-main)" : "var(--text-muted)",
+                  boxShadow: viewMode === "playlist" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                }}
+              >
+                <span>Playlist</span>
+                {playlistPlaying && viewMode !== "playlist" && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                )}
               </button>
             </div>
           </div>
@@ -1818,6 +1872,7 @@ export default function UraiNadaPage() {
               />
             </button>
 
+            {viewMode !== "playlist" && (
             <div className="relative">
               <button
                 type="button"
@@ -1902,6 +1957,7 @@ export default function UraiNadaPage() {
                 </>
               )}
             </div>
+            )}
           </div>
         </div>
       </header>
@@ -1939,6 +1995,19 @@ export default function UraiNadaPage() {
                   <span>Riwayat ({localHistory.length + history.length})</span>
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => handleViewModeChange("playlist")}
+                className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition"
+                style={{
+                  backgroundColor: "var(--bg-panel)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-main)",
+                }}
+              >
+                <ListMusic className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                <span>Pemutar Playlist</span>
+              </button>
               <button
                 type="button"
                 onClick={() => handleViewModeChange("pro")}
@@ -2680,6 +2749,32 @@ export default function UraiNadaPage() {
                       style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)" }}
                     >
                       {localHistory.length + history.length}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleViewModeChange("playlist")}
+                  className="flex shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition hover:opacity-85"
+                  style={{
+                    backgroundColor: "transparent",
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ListMusic
+                      className="h-4 w-4 shrink-0"
+                      style={{ color: playlistPlaying ? "var(--accent)" : "var(--text-faint)" }}
+                    />
+                    <span>Pemutar Efek</span>
+                  </span>
+                  {playlistQueueCount > 0 && (
+                    <span
+                      className="rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold"
+                      style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)" }}
+                    >
+                      {playlistQueueCount}
                     </span>
                   )}
                 </button>
@@ -4058,6 +4153,19 @@ export default function UraiNadaPage() {
           </div>
         </footer>
       )}
+
+      {/* ===================================================================== */}
+      {/* VIEW 3: PEMUTAR EFEK PLAYLIST (Mounted persistently to keep queue)   */}
+      {/* ===================================================================== */}
+      <div className={viewMode === "playlist" ? "flex flex-1 flex-col" : "hidden"}>
+        <PlaylistEffectsPlayer
+          ref={playlistPlayerRef}
+          theme={theme}
+          onBeforePlay={handlePlaylistBeforePlay}
+          onQueueCountChange={setPlaylistQueueCount}
+          onPlayingChange={setPlaylistPlaying}
+        />
+      </div>
 
       {/* PRIVACY & LOCAL STORAGE MODAL */}
       {showSettingsModal && (

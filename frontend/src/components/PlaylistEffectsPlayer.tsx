@@ -1,0 +1,1277 @@
+"use client";
+
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  FolderPlus,
+  ListMusic,
+  Lock,
+  MicOff,
+  Music2,
+  Pause,
+  Play,
+  Plus,
+  Repeat,
+  Repeat1,
+  RotateCcw,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Sliders,
+  Trash2,
+  Unlock,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
+import {
+  computeEffectivePitchSemitones,
+  computeEffectiveRate,
+  DEFAULT_PLAYLIST_FX,
+  PLAYLIST_FX_PRESETS,
+  PlaylistEffectsEngine,
+  type PlaylistFxState,
+} from "@/lib/playlistEngine";
+
+export interface PlaylistEffectsPlayerHandle {
+  pause: () => void;
+  togglePlay: () => void;
+  addFiles: (files: FileList | File[]) => void;
+}
+
+interface PlaylistEffectsPlayerProps {
+  theme: "light" | "dark";
+  onBeforePlay?: () => void;
+  onQueueCountChange?: (count: number) => void;
+  onPlayingChange?: (playing: boolean) => void;
+}
+
+interface PlaylistItem {
+  id: string;
+  file: File;
+  title: string;
+  sizeLabel: string;
+  url: string;
+  signature: string;
+}
+
+type RepeatMode = "all" | "one" | "off";
+
+const AUDIO_EXTENSIONS = [".mp3", ".wav", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".webm"];
+
+function isSupportedAudioFile(file: File): boolean {
+  if (file.type && file.type.startsWith("audio/")) return true;
+  const lower = file.name.toLowerCase();
+  return AUDIO_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
+
+function cleanTrackTitle(fileName: string): string {
+  return fileName.replace(/\.[^/.]+$/, "").trim() || fileName;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatClock(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const mins = Math.floor(sec / 60);
+  const secs = Math.floor(sec % 60);
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+function fxMatchesPreset(a: PlaylistFxState, b: PlaylistFxState): boolean {
+  return (
+    Math.abs(a.speed - b.speed) < 0.005 &&
+    Math.abs(a.pitch - b.pitch) < 0.05 &&
+    a.preservesPitch === b.preservesPitch &&
+    a.bass === b.bass &&
+    a.mid === b.mid &&
+    a.treble === b.treble &&
+    Math.abs(a.reverbWet - b.reverbWet) < 0.01 &&
+    a.karaokeCenterCut === b.karaokeCenterCut
+  );
+}
+
+const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEffectsPlayerProps>(
+  function PlaylistEffectsPlayer(
+    { theme, onBeforePlay, onQueueCountChange, onPlayingChange },
+    ref
+  ) {
+    const engineRef = useRef<PlaylistEffectsEngine | null>(null);
+    const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const folderInputRef = useRef<HTMLInputElement | null>(null);
+    const spectrumCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+    const [queue, setQueue] = useState<PlaylistItem[]>([]);
+    const [activeIndex, setActiveIndex] = useState<number>(-1);
+    const [isPlaying, setIsPlaying] = useState(false);
+    const [currentTime, setCurrentTime] = useState(0);
+    const [duration, setDuration] = useState(0);
+    const [volume, setVolume] = useState(0.9);
+    const [muted, setMuted] = useState(false);
+    const [shuffle, setShuffle] = useState(false);
+    const [repeatMode, setRepeatMode] = useState<RepeatMode>("all");
+    const [fx, setFx] = useState<PlaylistFxState>({ ...DEFAULT_PLAYLIST_FX });
+    const [isDragging, setIsDragging] = useState(false);
+    const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+    const queueRef = useRef<PlaylistItem[]>([]);
+    const activeIndexRef = useRef<number>(-1);
+    const currentTimeRef = useRef<number>(0);
+    const shuffleRef = useRef<boolean>(false);
+    const repeatModeRef = useRef<RepeatMode>("all");
+    const onBeforePlayRef = useRef(onBeforePlay);
+    const handleNextRef = useRef<(fromEnded?: boolean) => void>(() => {});
+
+    useEffect(() => {
+      queueRef.current = queue;
+      onQueueCountChange?.(queue.length);
+    }, [queue, onQueueCountChange]);
+
+    useEffect(() => {
+      activeIndexRef.current = activeIndex;
+    }, [activeIndex]);
+
+    useEffect(() => {
+      shuffleRef.current = shuffle;
+    }, [shuffle]);
+
+    useEffect(() => {
+      repeatModeRef.current = repeatMode;
+    }, [repeatMode]);
+
+    useEffect(() => {
+      onBeforePlayRef.current = onBeforePlay;
+    }, [onBeforePlay]);
+
+    useEffect(() => {
+      onPlayingChange?.(isPlaying);
+    }, [isPlaying, onPlayingChange]);
+
+    const activeTrack =
+      activeIndex >= 0 && activeIndex < queue.length ? queue[activeIndex] : null;
+
+    const activePresetId = useMemo(() => {
+      const found = PLAYLIST_FX_PRESETS.find((p) => fxMatchesPreset(fx, p.fx));
+      return found ? found.id : "custom";
+    }, [fx]);
+
+    const activePresetLabel = useMemo(() => {
+      const found = PLAYLIST_FX_PRESETS.find((p) => p.id === activePresetId);
+      return found ? found.label : "Kustom";
+    }, [activePresetId]);
+
+    const effectiveRate = useMemo(() => computeEffectiveRate(fx), [fx]);
+    const effectivePitch = useMemo(() => computeEffectivePitchSemitones(fx), [fx]);
+
+    const playIndex = useCallback(async (idx: number, autoPlay = true) => {
+      const list = queueRef.current;
+      const eng = engineRef.current;
+      if (!eng || idx < 0 || idx >= list.length) return;
+      setErrorMessage(null);
+      setActiveIndex(idx);
+      activeIndexRef.current = idx;
+      if (autoPlay) {
+        onBeforePlayRef.current?.();
+        eng.unlock();
+      }
+      await eng.loadSource(list[idx].url, autoPlay);
+    }, []);
+
+    const handleNext = useCallback(
+      (fromEnded = false) => {
+        const list = queueRef.current;
+        if (list.length === 0) return;
+        const cur = activeIndexRef.current;
+        const rep = repeatModeRef.current;
+
+        if (fromEnded && rep === "one" && cur >= 0 && cur < list.length) {
+          const eng = engineRef.current;
+          if (eng) {
+            eng.seek(0);
+            void eng.play();
+          }
+          return;
+        }
+
+        if (shuffleRef.current && list.length > 1) {
+          let nextIdx = cur;
+          for (let tries = 0; tries < 6 && nextIdx === cur; tries++) {
+            nextIdx = Math.floor(Math.random() * list.length);
+          }
+          void playIndex(nextIdx, true);
+          return;
+        }
+
+        const nextIdx = cur + 1;
+        if (nextIdx < list.length) {
+          void playIndex(nextIdx, true);
+        } else if (rep === "all" || !fromEnded) {
+          void playIndex(0, true);
+        } else {
+          setIsPlaying(false);
+        }
+      },
+      [playIndex]
+    );
+
+    const handlePrev = useCallback(() => {
+      const list = queueRef.current;
+      if (list.length === 0) return;
+      const eng = engineRef.current;
+      if (currentTimeRef.current > 3 && eng) {
+        eng.seek(0);
+        return;
+      }
+      const cur = activeIndexRef.current;
+      const prevIdx = cur > 0 ? cur - 1 : list.length - 1;
+      void playIndex(prevIdx, true);
+    }, [playIndex]);
+
+    useEffect(() => {
+      handleNextRef.current = handleNext;
+    }, [handleNext]);
+
+    const handleTogglePlay = useCallback(async () => {
+      const eng = engineRef.current;
+      const list = queueRef.current;
+      if (!eng || list.length === 0) return;
+
+      if (eng.getIsPlaying()) {
+        eng.pause();
+        return;
+      }
+
+      onBeforePlayRef.current?.();
+      eng.unlock();
+
+      if (activeIndexRef.current < 0 || activeIndexRef.current >= list.length) {
+        await playIndex(0, true);
+        return;
+      }
+      await eng.play();
+    }, [playIndex]);
+
+    const handleAddFiles = useCallback(
+      (fileList: FileList | File[]) => {
+        const incoming = Array.from(fileList).filter(isSupportedAudioFile);
+        if (incoming.length === 0) {
+          setErrorMessage(
+            "Tidak ada file audio yang dikenali. Pilih file MP3, M4A, WAV, FLAC, OGG, atau AAC."
+          );
+          return;
+        }
+        setErrorMessage(null);
+
+        const existingSignatures = new Set(queueRef.current.map((item) => item.signature));
+        const additions: PlaylistItem[] = [];
+        for (const file of incoming) {
+          const signature = `${file.name}__${file.size}__${file.lastModified}`;
+          if (existingSignatures.has(signature)) continue;
+          existingSignatures.add(signature);
+          additions.push({
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+            file,
+            title: cleanTrackTitle(file.name),
+            sizeLabel: formatBytes(file.size),
+            url: URL.createObjectURL(file),
+            signature,
+          });
+        }
+
+        if (additions.length === 0) return;
+
+        const wasEmpty = queueRef.current.length === 0;
+        const merged = [...queueRef.current, ...additions];
+        queueRef.current = merged;
+        setQueue(merged);
+
+        if (wasEmpty) {
+          setActiveIndex(0);
+          activeIndexRef.current = 0;
+          const eng = engineRef.current;
+          if (eng) {
+            onBeforePlayRef.current?.();
+            void eng.loadSource(merged[0].url, true);
+          }
+        }
+      },
+      []
+    );
+
+    const handleRemoveTrack = useCallback(
+      (idx: number) => {
+        const list = queueRef.current;
+        if (idx < 0 || idx >= list.length) return;
+        const target = list[idx];
+        URL.revokeObjectURL(target.url);
+
+        const nextList = list.filter((_, i) => i !== idx);
+        queueRef.current = nextList;
+        setQueue(nextList);
+
+        const cur = activeIndexRef.current;
+        const wasPlaying = engineRef.current?.getIsPlaying() ?? false;
+
+        if (nextList.length === 0) {
+          setActiveIndex(-1);
+          activeIndexRef.current = -1;
+          setCurrentTime(0);
+          setDuration(0);
+          setIsPlaying(false);
+          engineRef.current?.stopAndClear();
+          return;
+        }
+
+        if (idx === cur) {
+          const replacementIdx = Math.min(idx, nextList.length - 1);
+          void playIndex(replacementIdx, wasPlaying);
+        } else if (idx < cur) {
+          const shifted = cur - 1;
+          setActiveIndex(shifted);
+          activeIndexRef.current = shifted;
+        }
+      },
+      [playIndex]
+    );
+
+    const handleClearQueue = useCallback(() => {
+      for (const item of queueRef.current) {
+        URL.revokeObjectURL(item.url);
+      }
+      queueRef.current = [];
+      setQueue([]);
+      setActiveIndex(-1);
+      activeIndexRef.current = -1;
+      setCurrentTime(0);
+      setDuration(0);
+      setIsPlaying(false);
+      setErrorMessage(null);
+      engineRef.current?.stopAndClear();
+    }, []);
+
+    // Initialize streaming DSP engine once and clean up ObjectURLs on unmount
+    useEffect(() => {
+      const engine = new PlaylistEffectsEngine();
+      engineRef.current = engine;
+      engine.setCallbacks({
+        onEnded: () => handleNextRef.current(true),
+        onStateChange: (snap) => {
+          currentTimeRef.current = snap.currentTime;
+          setCurrentTime(snap.currentTime);
+          setDuration(snap.duration);
+          setIsPlaying(snap.isPlaying);
+        },
+        onError: (msg) => setErrorMessage(msg),
+      });
+
+      return () => {
+        for (const item of queueRef.current) {
+          URL.revokeObjectURL(item.url);
+        }
+        engine.destroy();
+        engineRef.current = null;
+      };
+    }, []);
+
+    // Sync DSP parameters live
+    useEffect(() => {
+      engineRef.current?.setFx(fx);
+    }, [fx]);
+
+    useEffect(() => {
+      engineRef.current?.setVolume(muted ? 0 : volume);
+    }, [volume, muted]);
+
+    // Expose pause / toggle / addFiles to parent shell
+    useImperativeHandle(
+      ref,
+      () => ({
+        pause: () => engineRef.current?.pause(),
+        togglePlay: () => {
+          void handleTogglePlay();
+        },
+        addFiles: (files: FileList | File[]) => handleAddFiles(files),
+      }),
+      [handleTogglePlay, handleAddFiles]
+    );
+
+    // Media Session API for Android/iOS lock-screen & notification bar controls
+    useEffect(() => {
+      if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+      const ms = navigator.mediaSession;
+      if (activeTrack) {
+        if (typeof MediaMetadata !== "undefined") {
+          ms.metadata = new MediaMetadata({
+            title: activeTrack.title,
+            artist: `UraiNada · ${activePresetLabel}`,
+            album: "Pemutar Efek Playlist",
+          });
+        }
+        ms.playbackState = isPlaying ? "playing" : "paused";
+      } else {
+        ms.metadata = null;
+        ms.playbackState = "none";
+      }
+
+      try {
+        ms.setActionHandler("play", () => {
+          void handleTogglePlay();
+        });
+        ms.setActionHandler("pause", () => {
+          engineRef.current?.pause();
+        });
+        ms.setActionHandler("previoustrack", () => handlePrev());
+        ms.setActionHandler("nexttrack", () => handleNext(false));
+        ms.setActionHandler("seekto", (details) => {
+          if (typeof details.seekTime === "number") {
+            engineRef.current?.seek(details.seekTime);
+          }
+        });
+      } catch {
+        // Some browsers do not support every MediaSession action
+      }
+    }, [activeTrack, activePresetLabel, isPlaying, handleTogglePlay, handlePrev, handleNext]);
+
+    // Lightweight live mini spectrum bars
+    useEffect(() => {
+      const canvas = spectrumCanvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      let rafId = 0;
+      const barCount = 24;
+      const isLight = theme === "light";
+
+      const render = () => {
+        const dpr = window.devicePixelRatio || 1;
+        const rect = canvas.getBoundingClientRect();
+        const width = Math.max(120, Math.floor(rect.width));
+        const height = Math.max(28, Math.floor(rect.height));
+
+        if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
+          canvas.width = width * dpr;
+          canvas.height = height * dpr;
+        }
+
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        ctx.clearRect(0, 0, width, height);
+
+        const freq = isPlaying ? engineRef.current?.getFrequencyData() ?? null : null;
+        const gap = 3;
+        const barW = Math.max(2, (width - gap * (barCount - 1)) / barCount);
+
+        for (let i = 0; i < barCount; i++) {
+          let norm = 0.14;
+          if (freq && freq.length > 0) {
+            const idx = Math.min(freq.length - 1, Math.floor((i / barCount) * freq.length * 0.8));
+            norm = Math.max(0.14, freq[idx] / 255);
+          } else {
+            norm = 0.16 + Math.sin(i * 0.55) * 0.08 + Math.cos(i * 1.1) * 0.04;
+          }
+          const barH = norm * (height - 2);
+          const x = i * (barW + gap);
+          const y = height - barH;
+
+          if (!isPlaying) {
+            ctx.fillStyle = isLight ? "rgba(24,24,22,0.18)" : "rgba(244,243,239,0.2)";
+          } else if (norm > 0.72) {
+            ctx.fillStyle = "#df4a26";
+          } else {
+            ctx.fillStyle = isLight ? "#242421" : "#e5e4df";
+          }
+          ctx.beginPath();
+          ctx.roundRect(x, y, barW, barH, 1.5);
+          ctx.fill();
+        }
+        ctx.restore();
+
+        if (isPlaying) {
+          rafId = requestAnimationFrame(render);
+        }
+      };
+
+      render();
+      return () => cancelAnimationFrame(rafId);
+    }, [isPlaying, theme]);
+
+    const cycleRepeatMode = () => {
+      setRepeatMode((prev) => (prev === "all" ? "one" : prev === "one" ? "off" : "all"));
+    };
+
+    const repeatLabel =
+      repeatMode === "all"
+        ? "Ulang Semua"
+        : repeatMode === "one"
+        ? "Ulang 1 Lagu"
+        : "Tanpa Ulang";
+
+    const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+
+    return (
+      <main
+        className="mx-auto w-full max-w-7xl flex-1 space-y-5 px-4 py-5 sm:px-6 sm:py-7 lg:px-8"
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsDragging(true);
+        }}
+        onDragLeave={(e) => {
+          e.stopPropagation();
+          if (e.currentTarget === e.target) setIsDragging(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setIsDragging(false);
+          if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            handleAddFiles(e.dataTransfer.files);
+          }
+        }}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus"
+          multiple
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              handleAddFiles(e.target.files);
+            }
+            e.target.value = "";
+          }}
+          className="hidden"
+        />
+        <input
+          ref={folderInputRef}
+          type="file"
+          multiple
+          {...({ webkitdirectory: "", directory: "" } as Record<string, string>)}
+          onChange={(e) => {
+            if (e.target.files && e.target.files.length > 0) {
+              handleAddFiles(e.target.files);
+            }
+            e.target.value = "";
+          }}
+          className="hidden"
+        />
+
+        {/* Hero Heading */}
+        <section className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
+          <div>
+            <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">
+              Pemutar Efek Playlist
+            </h1>
+            <p className="mt-1 text-sm sm:text-base" style={{ color: "var(--text-muted)" }}>
+              Pilih banyak lagu dari perangkat lalu putar terus-menerus dengan Slowed + Reverb,
+              Nightcore, Bass Boost, EQ, atau Karaoke — tanpa unggah dan tanpa simpan.
+            </p>
+          </div>
+          <div
+            className="inline-flex shrink-0 items-center gap-2 self-start rounded-full border px-3 py-1.5 text-[11px] font-semibold sm:self-auto"
+            style={{
+              backgroundColor: "var(--bg-panel)",
+              borderColor: "var(--border-subtle)",
+              color: "var(--text-muted)",
+            }}
+          >
+            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+            <span>Streaming Lokal · 0 Kredit · Hemat RAM</span>
+          </div>
+        </section>
+
+        {errorMessage && (
+          <div
+            className="flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs font-semibold"
+            style={{
+              backgroundColor: "var(--accent-soft)",
+              borderColor: "var(--accent)",
+              color: "var(--text-main)",
+            }}
+          >
+            <span>{errorMessage}</span>
+            <button
+              type="button"
+              onClick={() => setErrorMessage(null)}
+              className="rounded-lg p-1 hover:opacity-75"
+              aria-label="Tutup pesan"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+          {/* LEFT COLUMN (7 cols): Now Playing Deck + Global Effects Rack */}
+          <div className="space-y-5 lg:col-span-7">
+            {/* NOW PLAYING CARD */}
+            <section
+              className="space-y-4 rounded-3xl border p-5 sm:p-6"
+              style={{
+                backgroundColor: "var(--bg-panel)",
+                borderColor: "var(--border-subtle)",
+                boxShadow: "var(--shadow-card)",
+              }}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3.5">
+                  <div
+                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl"
+                    style={{
+                      backgroundColor: activeTrack ? "var(--accent-soft)" : "var(--bg-subtle)",
+                      color: activeTrack ? "var(--accent)" : "var(--text-faint)",
+                    }}
+                  >
+                    <Music2 className="h-6 w-6" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className="rounded-md px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider"
+                        style={{
+                          backgroundColor: "var(--accent-soft)",
+                          color: "var(--accent)",
+                        }}
+                      >
+                        {activePresetLabel}
+                      </span>
+                      {queue.length > 0 && activeIndex >= 0 && (
+                        <span
+                          className="font-mono text-[11px] font-medium"
+                          style={{ color: "var(--text-faint)" }}
+                        >
+                          Lagu {activeIndex + 1} / {queue.length}
+                        </span>
+                      )}
+                    </div>
+                    <h2 className="mt-1 truncate text-base font-extrabold sm:text-lg">
+                      {activeTrack ? activeTrack.title : "Belum ada lagu dipilih"}
+                    </h2>
+                  </div>
+                </div>
+
+                {/* Mini Live Spectrum */}
+                <div className="hidden w-32 shrink-0 sm:block">
+                  <canvas ref={spectrumCanvasRef} className="h-10 w-full" />
+                </div>
+              </div>
+
+              {/* Seek Bar */}
+              <div className="space-y-1.5">
+                <input
+                  type="range"
+                  min={0}
+                  max={duration > 0 ? duration : 100}
+                  step={0.25}
+                  value={Math.min(currentTime, duration || 100)}
+                  disabled={!activeTrack || duration <= 0}
+                  onChange={(e) => {
+                    const nextSec = Number(e.target.value);
+                    setCurrentTime(nextSec);
+                    engineRef.current?.seek(nextSec);
+                  }}
+                  className="h-2 w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                  style={{
+                    background: `linear-gradient(to right, var(--accent) ${progressPct}%, var(--border-subtle) ${progressPct}%)`,
+                  }}
+                  aria-label="Posisi lagu"
+                />
+                <div
+                  className="flex justify-between font-mono text-[11px]"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <span>{formatClock(currentTime)}</span>
+                  <span>{formatClock(duration)}</span>
+                </div>
+              </div>
+
+              {/* Transport Controls */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex items-center gap-1.5 sm:gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShuffle((prev) => !prev)}
+                    title={shuffle ? "Acak aktif" : "Acak mati"}
+                    className="flex h-9 w-9 items-center justify-center rounded-xl border transition"
+                    style={{
+                      backgroundColor: shuffle ? "var(--accent-soft)" : "var(--bg-subtle)",
+                      borderColor: shuffle ? "var(--accent)" : "var(--border-subtle)",
+                      color: shuffle ? "var(--accent)" : "var(--text-muted)",
+                    }}
+                  >
+                    <Shuffle className="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handlePrev}
+                    disabled={queue.length === 0}
+                    title="Lagu sebelumnya"
+                    className="flex h-9 w-9 items-center justify-center rounded-xl border transition disabled:opacity-35"
+                    style={{
+                      backgroundColor: "var(--bg-subtle)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-main)",
+                    }}
+                  >
+                    <SkipBack className="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleTogglePlay()}
+                    disabled={queue.length === 0}
+                    title={isPlaying ? "Jeda (Space)" : "Putar (Space)"}
+                    className="flex h-11 w-11 items-center justify-center rounded-full shadow-md transition hover:scale-105 disabled:opacity-35"
+                    style={{
+                      backgroundColor: "var(--ink-bg)",
+                      color: "var(--ink-fg)",
+                    }}
+                  >
+                    {isPlaying ? (
+                      <Pause className="h-5 w-5 fill-current" />
+                    ) : (
+                      <Play className="ml-0.5 h-5 w-5 fill-current" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleNext(false)}
+                    disabled={queue.length === 0}
+                    title="Lagu berikutnya"
+                    className="flex h-9 w-9 items-center justify-center rounded-xl border transition disabled:opacity-35"
+                    style={{
+                      backgroundColor: "var(--bg-subtle)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-main)",
+                    }}
+                  >
+                    <SkipForward className="h-4 w-4" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={cycleRepeatMode}
+                    title={repeatLabel}
+                    className="flex h-9 items-center gap-1 rounded-xl border px-2.5 text-[11px] font-bold transition"
+                    style={{
+                      backgroundColor:
+                        repeatMode !== "off" ? "var(--accent-soft)" : "var(--bg-subtle)",
+                      borderColor:
+                        repeatMode !== "off" ? "var(--accent)" : "var(--border-subtle)",
+                      color: repeatMode !== "off" ? "var(--accent)" : "var(--text-muted)",
+                    }}
+                  >
+                    {repeatMode === "one" ? (
+                      <Repeat1 className="h-4 w-4" />
+                    ) : (
+                      <Repeat className="h-4 w-4" />
+                    )}
+                    <span className="hidden sm:inline">{repeatLabel}</span>
+                  </button>
+                </div>
+
+                {/* Master Volume */}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMuted((prev) => !prev)}
+                    title={muted ? "Nyalakan suara" : "Bisukan suara"}
+                    className="flex h-8 w-8 items-center justify-center rounded-lg border transition"
+                    style={{
+                      backgroundColor: "var(--bg-subtle)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-main)",
+                    }}
+                  >
+                    {muted || volume === 0 ? (
+                      <VolumeX className="h-4 w-4" />
+                    ) : (
+                      <Volume2 className="h-4 w-4" />
+                    )}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={muted ? 0 : volume}
+                    onChange={(e) => {
+                      setMuted(false);
+                      setVolume(Number(e.target.value));
+                    }}
+                    className="h-1.5 w-24 cursor-pointer"
+                    aria-label="Volume utama"
+                  />
+                </div>
+              </div>
+            </section>
+
+            {/* GLOBAL EFFECTS RACK CARD */}
+            <section
+              className="space-y-5 rounded-3xl border p-5 sm:p-6"
+              style={{
+                backgroundColor: "var(--bg-panel)",
+                borderColor: "var(--border-subtle)",
+                boxShadow: "var(--shadow-card)",
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sliders className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                  <h3 className="text-sm font-extrabold sm:text-base">
+                    Efek Global (Otomatis ke Semua Lagu)
+                  </h3>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className="rounded-lg border px-2 py-1 font-mono text-[11px] font-semibold"
+                    style={{
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    {effectiveRate.toFixed(2)}x ·{" "}
+                    {effectivePitch > 0 ? `+${effectivePitch}` : effectivePitch} st
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setFx({ ...DEFAULT_PLAYLIST_FX })}
+                    className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition hover:opacity-85"
+                    style={{
+                      backgroundColor: "var(--bg-subtle)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-main)",
+                    }}
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>Reset</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* 1-Click Presets */}
+              <div className="flex flex-wrap gap-2">
+                {PLAYLIST_FX_PRESETS.map((preset) => {
+                  const active = activePresetId === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setFx({ ...preset.fx })}
+                      title={preset.hint}
+                      className="rounded-xl border px-3 py-1.5 text-xs font-bold transition"
+                      style={{
+                        backgroundColor: active ? "var(--accent)" : "var(--bg-canvas)",
+                        borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                        color: active ? "#ffffff" : "var(--text-main)",
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Quick Mode Toggles */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFx((prev) => ({ ...prev, karaokeCenterCut: !prev.karaokeCenterCut }))
+                  }
+                  className="flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left transition"
+                  style={{
+                    backgroundColor: fx.karaokeCenterCut
+                      ? "var(--accent-soft)"
+                      : "var(--bg-canvas)",
+                    borderColor: fx.karaokeCenterCut ? "var(--accent)" : "var(--border-subtle)",
+                  }}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <MicOff
+                      className="h-4 w-4 shrink-0"
+                      style={{
+                        color: fx.karaokeCenterCut ? "var(--accent)" : "var(--text-muted)",
+                      }}
+                    />
+                    <div>
+                      <p className="text-xs font-bold">Karaoke Cepat Lokal</p>
+                      <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        Redam vokal tengah langsung (0 AI)
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className="rounded-md px-2 py-0.5 font-mono text-[10px] font-bold"
+                    style={{
+                      backgroundColor: fx.karaokeCenterCut
+                        ? "var(--accent)"
+                        : "var(--bg-subtle)",
+                      color: fx.karaokeCenterCut ? "#ffffff" : "var(--text-muted)",
+                    }}
+                  >
+                    {fx.karaokeCenterCut ? "ON" : "OFF"}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFx((prev) => ({
+                      ...prev,
+                      preservesPitch: !prev.preservesPitch,
+                      pitch: !prev.preservesPitch ? 0 : prev.pitch,
+                    }))
+                  }
+                  className="flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left transition"
+                  style={{
+                    backgroundColor: fx.preservesPitch
+                      ? "var(--bg-canvas)"
+                      : "var(--accent-soft)",
+                    borderColor: fx.preservesPitch ? "var(--border-subtle)" : "var(--accent)",
+                  }}
+                >
+                  <div className="flex items-center gap-2.5">
+                    {fx.preservesPitch ? (
+                      <Lock
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: "var(--text-muted)" }}
+                      />
+                    ) : (
+                      <Unlock
+                        className="h-4 w-4 shrink-0"
+                        style={{ color: "var(--accent)" }}
+                      />
+                    )}
+                    <div>
+                      <p className="text-xs font-bold">
+                        {fx.preservesPitch ? "Nada Terkunci" : "Mode Pita / Vinyl"}
+                      </p>
+                      <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        {fx.preservesPitch
+                          ? "Tempo berubah tanpa ubah nada"
+                          : "Nada ikut turun/naik (Slowed & Nightcore)"}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className="rounded-md px-2 py-0.5 font-mono text-[10px] font-bold"
+                    style={{
+                      backgroundColor: fx.preservesPitch
+                        ? "var(--bg-subtle)"
+                        : "var(--accent)",
+                      color: fx.preservesPitch ? "var(--text-muted)" : "#ffffff",
+                    }}
+                  >
+                    {fx.preservesPitch ? "KUNCI" : "BEBAS"}
+                  </span>
+                </button>
+              </div>
+
+              {/* Fine-Tune Sliders */}
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {/* Speed */}
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-xs font-bold">
+                    <span>Tempo / Kecepatan</span>
+                    <span className="font-mono" style={{ color: "var(--accent)" }}>
+                      {fx.speed.toFixed(2)}x
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={1.5}
+                    step={0.01}
+                    value={fx.speed}
+                    onChange={(e) =>
+                      setFx((prev) => ({ ...prev, speed: Number(e.target.value) }))
+                    }
+                    className="h-1.5 w-full cursor-pointer"
+                  />
+                </div>
+
+                {/* Pitch */}
+                <div className="space-y-1.5">
+                  <div className="flex justify-between text-xs font-bold">
+                    <span>Geser Nada (Pitch)</span>
+                    <span className="font-mono" style={{ color: "var(--accent)" }}>
+                      {fx.pitch > 0 ? `+${fx.pitch}` : fx.pitch} st
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-6}
+                    max={6}
+                    step={0.5}
+                    value={fx.pitch}
+                    onChange={(e) => {
+                      const nextPitch = Number(e.target.value);
+                      setFx((prev) => ({
+                        ...prev,
+                        pitch: nextPitch,
+                        preservesPitch: nextPitch !== 0 ? false : prev.preservesPitch,
+                      }));
+                    }}
+                    className="h-1.5 w-full cursor-pointer"
+                  />
+                </div>
+
+                {/* Reverb */}
+                <div className="space-y-1.5 sm:col-span-2">
+                  <div className="flex justify-between text-xs font-bold">
+                    <span>Reverb / Gema Ruangan</span>
+                    <span className="font-mono" style={{ color: "var(--accent)" }}>
+                      {Math.round(fx.reverbWet * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.85}
+                    step={0.01}
+                    value={fx.reverbWet}
+                    onChange={(e) =>
+                      setFx((prev) => ({ ...prev, reverbWet: Number(e.target.value) }))
+                    }
+                    className="h-1.5 w-full cursor-pointer"
+                  />
+                </div>
+
+                {/* 3-Band EQ */}
+                <div
+                  className="grid grid-cols-1 gap-3.5 rounded-2xl border p-3.5 sm:col-span-2 sm:grid-cols-3"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  {(
+                    [
+                      { key: "bass", label: "Bass (120 Hz)" },
+                      { key: "mid", label: "Mid (1 kHz)" },
+                      { key: "treble", label: "Treble (8 kHz)" },
+                    ] as const
+                  ).map((band) => (
+                    <div key={band.key} className="space-y-1.5">
+                      <div className="flex justify-between text-[11px] font-bold">
+                        <span>{band.label}</span>
+                        <span className="font-mono" style={{ color: "var(--text-muted)" }}>
+                          {fx[band.key] > 0 ? `+${fx[band.key]}` : fx[band.key]} dB
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-12}
+                        max={12}
+                        step={1}
+                        value={fx[band.key]}
+                        onChange={(e) =>
+                          setFx((prev) => ({
+                            ...prev,
+                            [band.key]: Number(e.target.value),
+                          }))
+                        }
+                        className="h-1.5 w-full cursor-pointer"
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+          </div>
+
+          {/* RIGHT COLUMN (5 cols): Playlist Queue */}
+          <section
+            className="flex flex-col space-y-4 rounded-3xl border p-5 sm:p-6 lg:col-span-5"
+            style={{
+              backgroundColor: "var(--bg-panel)",
+              borderColor: isDragging ? "var(--accent)" : "var(--border-subtle)",
+              boxShadow: "var(--shadow-card)",
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ListMusic className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                <h3 className="text-sm font-extrabold sm:text-base">
+                  Antrean Playlist ({queue.length})
+                </h3>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-bold text-white transition hover:opacity-90"
+                  style={{ backgroundColor: "var(--accent)" }}
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Lagu</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => folderInputRef.current?.click()}
+                  title="Pilih satu folder lagu sekaligus (Desktop)"
+                  className="hidden items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition hover:opacity-85 sm:inline-flex"
+                  style={{
+                    backgroundColor: "var(--bg-subtle)",
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-main)",
+                  }}
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                  <span>Folder</span>
+                </button>
+                {queue.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearQueue}
+                    title="Kosongkan antrean"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-xl border transition hover:opacity-80"
+                    style={{
+                      backgroundColor: "var(--bg-subtle)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--text-muted)",
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {queue.length === 0 ? (
+              <div
+                className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-5 py-12 text-center"
+                style={{
+                  borderColor: isDragging ? "var(--accent)" : "var(--border-strong)",
+                  backgroundColor: "var(--bg-canvas)",
+                }}
+              >
+                <ListMusic className="mb-3 h-10 w-10" style={{ color: "var(--accent)" }} />
+                <p className="text-sm font-extrabold">Pilih banyak lagu sekaligus</p>
+                <p className="mt-1 max-w-xs text-xs" style={{ color: "var(--text-muted)" }}>
+                  Tandai 10 sampai 100 lagu dari File Manager HP atau laptop. Lagu diputar
+                  langsung secara lokal tanpa diunggah atau disimpan.
+                </p>
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:opacity-90"
+                    style={{ backgroundColor: "var(--accent)" }}
+                  >
+                    <Plus className="h-4 w-4" />
+                    <span>Pilih Banyak Lagu</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => folderInputRef.current?.click()}
+                    className="hidden items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold transition hover:opacity-85 sm:inline-flex"
+                    style={{
+                      backgroundColor: "var(--bg-panel)",
+                      borderColor: "var(--border-strong)",
+                      color: "var(--text-main)",
+                    }}
+                  >
+                    <FolderPlus className="h-4 w-4" />
+                    <span>Buka Folder</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="max-h-[480px] space-y-1.5 overflow-y-auto pr-1">
+                {queue.map((item, idx) => {
+                  const isCurrent = idx === activeIndex;
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => void playIndex(idx, true)}
+                      className="group flex cursor-pointer items-center justify-between gap-2.5 rounded-2xl border px-3 py-2.5 transition"
+                      style={{
+                        backgroundColor: isCurrent
+                          ? "var(--accent-soft)"
+                          : "var(--bg-canvas)",
+                        borderColor: isCurrent ? "var(--accent)" : "var(--border-subtle)",
+                      }}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg font-mono text-[11px] font-bold"
+                          style={{
+                            backgroundColor: isCurrent
+                              ? "var(--accent)"
+                              : "var(--bg-subtle)",
+                            color: isCurrent ? "#ffffff" : "var(--text-muted)",
+                          }}
+                        >
+                          {isCurrent && isPlaying ? (
+                            <Pause className="h-3 w-3 fill-current" />
+                          ) : (
+                            idx + 1
+                          )}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-bold">{item.title}</p>
+                          <p
+                            className="font-mono text-[10px]"
+                            style={{ color: "var(--text-faint)" }}
+                          >
+                            {item.sizeLabel}
+                            {isCurrent ? " · Sedang dipilih" : ""}
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRemoveTrack(idx);
+                        }}
+                        title="Hapus dari antrean"
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg opacity-65 transition hover:opacity-100"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <p
+              className="border-t pt-3 text-[11px] leading-relaxed"
+              style={{
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-faint)",
+              }}
+            >
+              Privasi penuh: file audio dibaca langsung dari memori streaming perangkat tanpa
+              diunggah ke server, tanpa memakan penyimpanan browser, dan tanpa memotong kuota
+              Cloud AI.
+            </p>
+          </section>
+        </div>
+      </main>
+    );
+  }
+);
+
+export default PlaylistEffectsPlayer;
