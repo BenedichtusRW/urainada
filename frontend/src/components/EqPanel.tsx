@@ -58,21 +58,21 @@ export default function EqPanel({
       >
         <svg viewBox="0 0 280 100" className="h-24 w-full" preserveAspectRatio="none">
           <defs>
-            <linearGradient id="eqFillWarm" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor="#df4a26" stopOpacity="0.24" />
-              <stop offset="100%" stopColor="#df4a26" stopOpacity="0.0" />
+            <linearGradient id="eqFillAccent" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.24" />
+              <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.0" />
             </linearGradient>
           </defs>
           <line x1="0" y1="15" x2="280" y2="15" stroke={gridStroke} strokeDasharray="3 3" />
           <line x1="0" y1="50" x2="280" y2="50" stroke={midLineStroke} />
           <line x1="0" y1="85" x2="280" y2="85" stroke={gridStroke} strokeDasharray="3 3" />
 
-          <path d={areaD} fill="url(#eqFillWarm)" />
-          <path d={pathD} fill="none" stroke="#df4a26" strokeWidth="2.25" />
+          <path d={areaD} fill="url(#eqFillAccent)" />
+          <path d={pathD} fill="none" stroke="var(--accent)" strokeWidth="2.25" />
 
-          <circle cx="48" cy={yBass} r="4" fill="#df4a26" />
-          <circle cx="140" cy={yMid} r="4" fill="#df4a26" />
-          <circle cx="232" cy={yTreble} r="4" fill="#df4a26" />
+          <circle cx="48" cy={yBass} r="4" fill="var(--accent)" />
+          <circle cx="140" cy={yMid} r="4" fill="var(--accent)" />
+          <circle cx="232" cy={yTreble} r="4" fill="var(--accent)" />
         </svg>
         <div
           className="mt-1 flex justify-between px-2 font-mono text-[10px]"
@@ -185,8 +185,8 @@ export default function EqPanel({
           onClick={() => onChangeFx({ ...fx, limiterEnabled: !fx.limiterEnabled })}
           className="flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition"
           style={{
-            backgroundColor: fx.limiterEnabled ? "var(--accent-soft)" : "var(--bg-canvas)",
-            borderColor: fx.limiterEnabled ? "var(--accent)" : "var(--border-subtle)",
+            backgroundColor: "var(--bg-canvas)",
+            borderColor: "var(--border-subtle)",
           }}
         >
           <div className="flex items-center gap-2">

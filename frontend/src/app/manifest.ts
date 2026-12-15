@@ -8,8 +8,8 @@ export default function manifest(): MetadataRoute.Manifest {
       "Pemisah vokal, drum, bass, gitar, dan piano AI gratis langsung di browser, plus Pemutar Playlist Slowed + Reverb.",
     start_url: "/",
     display: "standalone",
-    background_color: "#f5f4ef",
-    theme_color: "#df4a26",
+    background_color: "#f8fafc",
+    theme_color: "#4f46e5",
     icons: [
       {
         src: "/icon-48.png",

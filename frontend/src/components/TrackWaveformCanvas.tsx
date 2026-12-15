@@ -9,6 +9,7 @@ const MIN_TRIM_GAP = 0.5;
 interface TrackWaveformCanvasProps {
   track: StemTrack;
   theme: "light" | "dark";
+  palette?: "indigo" | "teal" | "gold";
   isAudible: boolean;
   liveLevel: number;
   zoom: number;
@@ -32,6 +33,7 @@ interface TrackWaveformCanvasProps {
 export default function TrackWaveformCanvas({
   track,
   theme,
+  palette = "indigo",
   isAudible,
   liveLevel,
   zoom,
@@ -81,13 +83,17 @@ export default function TrackWaveformCanvas({
     }
 
     const isLight = theme === "light";
+    const rootStyle = getComputedStyle(document.documentElement);
+    const accentHex = rootStyle.getPropertyValue("--accent").trim() || "#4f46e5";
+    const accentSoft = rootStyle.getPropertyValue("--accent-soft").trim() || "rgba(79, 70, 229, 0.12)";
+    const activeWaveColor = track.key === "original" ? accentHex : track.color;
 
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, width, height);
 
     // Beat Grid Lines
-    ctx.strokeStyle = isLight ? "rgba(24, 24, 22, 0.045)" : "rgba(255, 255, 255, 0.045)";
+    ctx.strokeStyle = isLight ? "rgba(15, 23, 42, 0.045)" : "rgba(255, 255, 255, 0.045)";
     ctx.lineWidth = 1;
     const gridCols = 16 * zoom;
     for (let i = 1; i < gridCols; i++) {
@@ -99,7 +105,7 @@ export default function TrackWaveformCanvas({
     }
 
     const midY = height / 2;
-    ctx.strokeStyle = isLight ? "rgba(24, 24, 22, 0.07)" : "rgba(255, 255, 255, 0.07)";
+    ctx.strokeStyle = isLight ? "rgba(15, 23, 42, 0.07)" : "rgba(255, 255, 255, 0.07)";
     ctx.beginPath();
     ctx.moveTo(0, midY);
     ctx.lineTo(width, midY);
@@ -113,15 +119,15 @@ export default function TrackWaveformCanvas({
       ex = (trimEnd / duration) * width;
 
       // Dim excluded outer areas so kept A-B region stands out immediately
-      ctx.fillStyle = isLight ? "rgba(24, 24, 22, 0.12)" : "rgba(0, 0, 0, 0.44)";
+      ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.11)" : "rgba(0, 0, 0, 0.44)";
       if (sx > 0) ctx.fillRect(0, 0, sx, height);
       if (ex < width) ctx.fillRect(ex, 0, width - ex, height);
 
-      ctx.fillStyle = "rgba(223, 74, 38, 0.11)";
+      ctx.fillStyle = accentSoft;
       ctx.fillRect(sx, 0, Math.max(2, ex - sx), height);
 
       // Top & bottom accent rails for active cut window
-      ctx.fillStyle = "#df4a26";
+      ctx.fillStyle = accentHex;
       ctx.fillRect(sx, 0, Math.max(2, ex - sx), 2);
       ctx.fillRect(sx, height - 2, Math.max(2, ex - sx), 2);
     }
@@ -150,11 +156,11 @@ export default function TrackWaveformCanvas({
       const isPlayed = x <= playheadX;
 
       if (!isAudible) {
-        ctx.fillStyle = isLight ? "rgba(24, 24, 22, 0.12)" : "rgba(255, 255, 255, 0.12)";
+        ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.12)" : "rgba(255, 255, 255, 0.12)";
       } else if (isPlayed) {
-        ctx.fillStyle = track.color;
+        ctx.fillStyle = activeWaveColor;
       } else {
-        ctx.fillStyle = isLight ? `${track.color}55` : `${track.color}66`;
+        ctx.fillStyle = isLight ? `${activeWaveColor}55` : `${activeWaveColor}72`;
       }
 
       ctx.beginPath();
@@ -164,7 +170,7 @@ export default function TrackWaveformCanvas({
 
     // Draggable A & B Marker Lines + Top Pill Badges (rendered above waveform)
     if (showTrimRegion && duration > 0) {
-      ctx.strokeStyle = "#df4a26";
+      ctx.strokeStyle = accentHex;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(sx, 0);
@@ -178,7 +184,7 @@ export default function TrackWaveformCanvas({
       const drawBadge = (edgeX: number, label: "A" | "B", alignRight: boolean) => {
         const rawX = alignRight ? edgeX - pillW : edgeX;
         const bx = Math.max(1, Math.min(width - pillW - 1, rawX));
-        ctx.fillStyle = "#df4a26";
+        ctx.fillStyle = accentHex;
         ctx.beginPath();
         ctx.roundRect(bx, 2, pillW, pillH, 4);
         ctx.fill();
@@ -194,7 +200,7 @@ export default function TrackWaveformCanvas({
 
     // Playhead
     if (duration > 0) {
-      const headColor = isLight ? "#181816" : "#f4f3ef";
+      const headColor = isLight ? "#0f172a" : "#f8fafc";
       ctx.strokeStyle = headColor;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -204,7 +210,7 @@ export default function TrackWaveformCanvas({
     }
 
     ctx.restore();
-  }, [track, theme, isAudible, zoom, currentTime, duration, trimStart, trimEnd, showTrimRegion]);
+  }, [track, theme, palette, isAudible, zoom, currentTime, duration, trimStart, trimEnd, showTrimRegion]);
 
   useEffect(() => {
     drawWaveform();
@@ -288,7 +294,13 @@ export default function TrackWaveformCanvas({
       >
         <div
           className="absolute inset-y-0 left-0 w-1"
-          style={{ backgroundColor: isAudible ? track.color : "var(--border-strong)" }}
+          style={{
+            backgroundColor: isAudible
+              ? track.key === "original"
+                ? "var(--accent)"
+                : track.color
+              : "var(--border-strong)",
+          }}
         />
 
         {/* Row 1: Track Title + Tactile Mute / Solo / Download */}
@@ -352,7 +364,12 @@ export default function TrackWaveformCanvas({
               className="h-full rounded-full transition-[width] duration-75"
               style={{
                 width: `${meterPct}%`,
-                backgroundColor: meterPct > 86 ? "#df4a26" : track.color,
+                backgroundColor:
+                  meterPct > 86
+                    ? "var(--accent)"
+                    : track.key === "original"
+                    ? "var(--accent)"
+                    : track.color,
               }}
             />
           </div>

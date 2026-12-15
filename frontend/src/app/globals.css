@@ -5,43 +5,166 @@
   --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
+/* ========================================================================= */
+/* PALETTE 1 (DEFAULT): PRISMA AKUSTIK (Indigo + Cyan Prism Highlight)       */
+/* ========================================================================= */
 :root,
-[data-theme="light"] {
+[data-theme="light"],
+[data-theme="light"][data-palette="indigo"] {
   color-scheme: light;
-  --bg-app: #f5f4ef;
+  --bg-app: #f8fafc;
+  --bg-sidebar: #f1f5f9;
   --bg-panel: #ffffff;
-  --bg-subtle: #eceae3;
-  --bg-canvas: #faf9f6;
-  --border-subtle: #e2dfd7;
-  --border-strong: #c9c4b8;
-  --text-main: #181816;
-  --text-muted: #57554e;
-  --text-faint: #848178;
-  --accent: #df4a26;
-  --accent-hover: #c53e1d;
-  --accent-soft: rgba(223, 74, 38, 0.11);
-  --ink-bg: #181816;
-  --ink-fg: #f8f7f4;
-  --shadow-card: 0 1px 2px rgba(24, 24, 22, 0.05), 0 8px 24px rgba(24, 24, 22, 0.04);
+  --bg-subtle: #eef2f7;
+  --bg-canvas: #f8fafc;
+  --bg-header: rgba(255, 255, 255, 0.92);
+  --bg-dock: rgba(255, 255, 255, 0.95);
+  --bg-drop: rgba(248, 250, 252, 0.92);
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --text-main: #0f172a;
+  --text-muted: #475569;
+  --text-faint: #64748b;
+  --accent: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-soft: rgba(79, 70, 229, 0.10);
+  --logo-bg: #4338ca;
+  --logo-hi: #67e8f9;
+  --ink-bg: #0f172a;
+  --ink-fg: #f8fafc;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.04);
 }
 
-[data-theme="dark"] {
+[data-theme="dark"],
+[data-theme="dark"][data-palette="indigo"] {
   color-scheme: dark;
-  --bg-app: #111113;
-  --bg-panel: #191a1d;
-  --bg-subtle: #23252a;
-  --bg-canvas: #131417;
-  --border-subtle: #2a2c32;
-  --border-strong: #3d4049;
-  --text-main: #f4f3ef;
-  --text-muted: #a6a49d;
-  --text-faint: #73716b;
-  --accent: #f05a35;
-  --accent-hover: #ff6e4a;
-  --accent-soft: rgba(240, 90, 53, 0.15);
-  --ink-bg: #f4f3ef;
-  --ink-fg: #111113;
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.25), 0 10px 28px rgba(0, 0, 0, 0.28);
+  --bg-app: #0b0f19;
+  --bg-sidebar: #0e1424;
+  --bg-panel: #111827;
+  --bg-subtle: #1e293b;
+  --bg-canvas: #0d1322;
+  --bg-header: rgba(17, 24, 39, 0.92);
+  --bg-dock: rgba(17, 24, 39, 0.95);
+  --bg-drop: rgba(11, 15, 25, 0.92);
+  --border-subtle: #1f2937;
+  --border-strong: #334155;
+  --text-main: #f8fafc;
+  --text-muted: #94a3b8;
+  --text-faint: #64748b;
+  --accent: #6366f1;
+  --accent-hover: #818cf8;
+  --accent-soft: rgba(99, 102, 241, 0.16);
+  --logo-bg: #4f46e5;
+  --logo-hi: #67e8f9;
+  --ink-bg: #f8fafc;
+  --ink-fg: #0b0f19;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.30), 0 10px 28px rgba(0, 0, 0, 0.34);
+}
+
+/* ========================================================================= */
+/* PALETTE 2: RESONANSI JERNIH (Acoustic Teal + Soft Warm Gold Highlight)    */
+/* ========================================================================= */
+[data-theme="light"][data-palette="teal"] {
+  color-scheme: light;
+  --bg-app: #f4f9f9;
+  --bg-sidebar: #ebf4f3;
+  --bg-panel: #ffffff;
+  --bg-subtle: #e6f1f0;
+  --bg-canvas: #f6fafa;
+  --bg-header: rgba(255, 255, 255, 0.92);
+  --bg-dock: rgba(255, 255, 255, 0.95);
+  --bg-drop: rgba(244, 249, 249, 0.92);
+  --border-subtle: #d8e8e6;
+  --border-strong: #bbd6d3;
+  --text-main: #0f1f1e;
+  --text-muted: #3f5e5b;
+  --text-faint: #5e7f7c;
+  --accent: #0d9488;
+  --accent-hover: #0f766e;
+  --accent-soft: rgba(13, 148, 136, 0.10);
+  --logo-bg: #0f766e;
+  --logo-hi: #fde68a;
+  --ink-bg: #0f1f1e;
+  --ink-fg: #f4f9f9;
+  --shadow-card: 0 1px 2px rgba(15, 31, 30, 0.05), 0 8px 24px rgba(15, 31, 30, 0.04);
+}
+
+[data-theme="dark"][data-palette="teal"] {
+  color-scheme: dark;
+  --bg-app: #091114;
+  --bg-sidebar: #0d171b;
+  --bg-panel: #111d22;
+  --bg-subtle: #1a2b32;
+  --bg-canvas: #0c1519;
+  --bg-header: rgba(17, 29, 34, 0.92);
+  --bg-dock: rgba(17, 29, 34, 0.95);
+  --bg-drop: rgba(9, 17, 20, 0.92);
+  --border-subtle: #1c2e35;
+  --border-strong: #2b434d;
+  --text-main: #f0fdfa;
+  --text-muted: #93b5b2;
+  --text-faint: #628683;
+  --accent: #0f9d90;
+  --accent-hover: #14b8a6;
+  --accent-soft: rgba(20, 184, 166, 0.16);
+  --logo-bg: #0d9488;
+  --logo-hi: #fde68a;
+  --ink-bg: #f0fdfa;
+  --ink-fg: #091114;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.30), 0 10px 28px rgba(0, 0, 0, 0.34);
+}
+
+/* ========================================================================= */
+/* PALETTE 3: STUDIO ANALOG (Monokrom Netral + Warm Studio Gold Accent)      */
+/* ========================================================================= */
+[data-theme="light"][data-palette="gold"] {
+  color-scheme: light;
+  --bg-app: #f9fafb;
+  --bg-sidebar: #f2f3f5;
+  --bg-panel: #ffffff;
+  --bg-subtle: #efeff1;
+  --bg-canvas: #fafafa;
+  --bg-header: rgba(255, 255, 255, 0.92);
+  --bg-dock: rgba(255, 255, 255, 0.95);
+  --bg-drop: rgba(249, 250, 251, 0.92);
+  --border-subtle: #e4e4e7;
+  --border-strong: #d4d4d8;
+  --text-main: #18181b;
+  --text-muted: #52525b;
+  --text-faint: #71717a;
+  --accent: #b45309;
+  --accent-hover: #92400e;
+  --accent-soft: rgba(180, 83, 9, 0.10);
+  --logo-bg: #18181b;
+  --logo-hi: #f59e0b;
+  --ink-bg: #18181b;
+  --ink-fg: #fafafa;
+  --shadow-card: 0 1px 2px rgba(24, 24, 27, 0.05), 0 8px 24px rgba(24, 24, 27, 0.04);
+}
+
+[data-theme="dark"][data-palette="gold"] {
+  color-scheme: dark;
+  --bg-app: #0c0c0e;
+  --bg-sidebar: #111114;
+  --bg-panel: #16161a;
+  --bg-subtle: #222228;
+  --bg-canvas: #101013;
+  --bg-header: rgba(22, 22, 26, 0.92);
+  --bg-dock: rgba(22, 22, 26, 0.95);
+  --bg-drop: rgba(12, 12, 14, 0.92);
+  --border-subtle: #25252b;
+  --border-strong: #3a3a44;
+  --text-main: #fafafa;
+  --text-muted: #a1a1aa;
+  --text-faint: #71717a;
+  --accent: #d97706;
+  --accent-hover: #f59e0b;
+  --accent-soft: rgba(245, 158, 11, 0.15);
+  --logo-bg: #27272a;
+  --logo-hi: #f59e0b;
+  --ink-bg: #fafafa;
+  --ink-fg: #0c0c0e;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.30), 0 10px 28px rgba(0, 0, 0, 0.34);
 }
 
 body {
@@ -50,7 +173,7 @@ body {
   transition: background-color 180ms ease, color 180ms ease;
 }
 
-/* Tactile Braun-style range slider */
+/* Tactile studio range slider */
 input[type="range"] {
   -webkit-appearance: none;
   appearance: none;

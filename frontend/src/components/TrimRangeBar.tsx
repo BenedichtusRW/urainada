@@ -11,6 +11,7 @@ interface TrimRangeBarProps {
   trimStart: number;
   trimEnd: number;
   theme: "light" | "dark";
+  palette?: "indigo" | "teal" | "gold";
   onSeek: (time: number) => void;
   onTrimStartChange: (time: number) => void;
   onTrimEndChange: (time: number) => void;
@@ -23,6 +24,7 @@ export default function TrimRangeBar({
   trimStart,
   trimEnd,
   theme,
+  palette = "indigo",
   onSeek,
   onTrimStartChange,
   onTrimEndChange,
@@ -48,6 +50,9 @@ export default function TrimRangeBar({
     }
 
     const isLight = theme === "light";
+    const rootStyle = getComputedStyle(document.documentElement);
+    const accentHex = rootStyle.getPropertyValue("--accent").trim() || "#4f46e5";
+    const accentSoft = rootStyle.getPropertyValue("--accent-soft").trim() || "rgba(79, 70, 229, 0.12)";
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, width, height);
@@ -75,9 +80,9 @@ export default function TrimRangeBar({
         const inRange = x + barW >= sx && x <= ex;
         const amp = Math.max(1.5, peakVal * maxAmp);
         if (inRange) {
-          ctx.fillStyle = isLight ? "rgba(223, 74, 38, 0.85)" : "rgba(235, 96, 62, 0.9)";
+          ctx.fillStyle = accentHex;
         } else {
-          ctx.fillStyle = isLight ? "rgba(24, 24, 22, 0.18)" : "rgba(255, 255, 255, 0.18)";
+          ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.18)" : "rgba(255, 255, 255, 0.18)";
         }
         ctx.beginPath();
         ctx.roundRect(x, midY - amp, barW, amp * 2, 1);
@@ -86,21 +91,21 @@ export default function TrimRangeBar({
     }
 
     // Dim outside A-B
-    ctx.fillStyle = isLight ? "rgba(24, 24, 22, 0.11)" : "rgba(0, 0, 0, 0.42)";
+    ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.10)" : "rgba(0, 0, 0, 0.42)";
     if (sx > 0) ctx.fillRect(0, 0, sx, height);
     if (ex < width) ctx.fillRect(ex, 0, width - ex, height);
 
     // Highlight border rails for kept region
-    ctx.fillStyle = "rgba(223, 74, 38, 0.10)";
+    ctx.fillStyle = accentSoft;
     ctx.fillRect(sx, 0, Math.max(2, ex - sx), height);
-    ctx.fillStyle = "#df4a26";
+    ctx.fillStyle = accentHex;
     ctx.fillRect(sx, 0, Math.max(2, ex - sx), 2);
     ctx.fillRect(sx, height - 2, Math.max(2, ex - sx), 2);
 
     // Live Playhead
     if (duration > 0) {
       const px = Math.max(0, Math.min(width, (currentTime / duration) * width));
-      ctx.strokeStyle = isLight ? "#181816" : "#f4f3ef";
+      ctx.strokeStyle = isLight ? "#0f172a" : "#f8fafc";
       ctx.lineWidth = 1.75;
       ctx.beginPath();
       ctx.moveTo(px, 0);
@@ -109,7 +114,7 @@ export default function TrimRangeBar({
     }
 
     ctx.restore();
-  }, [peaks, duration, currentTime, trimStart, trimEnd, theme]);
+  }, [peaks, duration, currentTime, trimStart, trimEnd, theme, palette]);
 
   useEffect(() => {
     draw();

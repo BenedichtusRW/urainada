@@ -18,44 +18,34 @@ export default function OpenGraphImage() {
           flexDirection: "column",
           justifyContent: "space-between",
           padding: "56px 64px",
-          backgroundColor: "#f5f4ef",
-          color: "#181816",
+          backgroundColor: "#f8fafc",
+          color: "#0f172a",
           fontFamily: "sans-serif",
         }}
       >
         {/* Top brand strip */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
           <div style={{ display: "flex", alignItems: "center", gap: "18px" }}>
-            <div
-              style={{
-                width: "60px",
-                height: "60px",
-                borderRadius: "18px",
-                backgroundColor: "#df4a26",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: "5px",
-                padding: "12px",
-              }}
-            >
-              {[18, 34, 24, 36, 16].map((h, i) => (
-                <div
-                  key={i}
-                  style={{
-                    width: "5px",
-                    height: `${h}px`,
-                    borderRadius: "99px",
-                    backgroundColor: "#ffffff",
-                  }}
-                />
-              ))}
-            </div>
+            <svg width="64" height="64" viewBox="0 0 32 32" fill="none">
+              <rect width="32" height="32" rx="8" fill="#4338CA" />
+              <path
+                d="M 6 9.5 V 17.5 C 6 22.8 9.2 24.5 11.6 24.5 C 14.1 24.5 15.2 22.2 15.6 18.2"
+                stroke="#FFFFFF"
+                strokeWidth="2.8"
+                strokeLinecap="round"
+              />
+              <path
+                d="M 16.4 13.8 C 16.8 9.8 17.9 7.5 20.4 7.5 C 22.8 7.5 26 9.2 26 14.5 V 22.5"
+                stroke="#67E8F9"
+                strokeWidth="2.8"
+                strokeLinecap="round"
+              />
+            </svg>
             <div style={{ display: "flex", flexDirection: "column" }}>
               <span style={{ fontSize: "34px", fontWeight: 800, letterSpacing: "-0.03em" }}>
                 UraiNada
               </span>
-              <span style={{ fontSize: "18px", color: "#57554e" }}>urainada.bened.web.id</span>
+              <span style={{ fontSize: "18px", color: "#475569" }}>urainada.bened.web.id</span>
             </div>
           </div>
 
@@ -67,17 +57,17 @@ export default function OpenGraphImage() {
               padding: "10px 20px",
               borderRadius: "999px",
               backgroundColor: "#ffffff",
-              border: "2px solid #e2dfd7",
+              border: "2px solid #e2e8f0",
               fontSize: "18px",
               fontWeight: 700,
-              color: "#181816",
+              color: "#0f172a",
             }}
           >
             Gratis · Tanpa Login · 2 / 4 / 6 Track
           </div>
         </div>
 
-        {/* Center headline + stylized waveform */}
+        {/* Center headline + stylized spectrum waveform */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "40px" }}>
           <div style={{ display: "flex", flexDirection: "column", maxWidth: "740px" }}>
             <div
@@ -86,12 +76,12 @@ export default function OpenGraphImage() {
                 fontWeight: 900,
                 lineHeight: 1.12,
                 letterSpacing: "-0.03em",
-                color: "#181816",
+                color: "#0f172a",
               }}
             >
               Pemisah Vokal &amp; Musik AI Kualitas Studio di Browser
             </div>
-            <div style={{ marginTop: "20px", fontSize: "24px", color: "#57554e", lineHeight: 1.4 }}>
+            <div style={{ marginTop: "20px", fontSize: "24px", color: "#475569", lineHeight: 1.4 }}>
               Pisahkan Vokal, Drum, Bass, Gitar &amp; Piano · Equalizer · Tempo &amp; Pitch · Pemutar Playlist Slowed + Reverb
             </div>
           </div>
@@ -104,7 +94,7 @@ export default function OpenGraphImage() {
               padding: "28px 26px",
               borderRadius: "28px",
               backgroundColor: "#ffffff",
-              border: "2px solid #e2dfd7",
+              border: "2px solid #e2e8f0",
             }}
           >
             {bars.map((h, i) => (
@@ -114,7 +104,8 @@ export default function OpenGraphImage() {
                   width: "12px",
                   height: `${h}px`,
                   borderRadius: "99px",
-                  backgroundColor: i === 2 || i === 4 || i === 7 ? "#df4a26" : "#181816",
+                  backgroundColor:
+                    i === 2 || i === 4 ? "#4f46e5" : i === 7 ? "#0d9488" : "#0f172a",
                 }}
               />
             ))}
@@ -130,8 +121,8 @@ export default function OpenGraphImage() {
                 style={{
                   padding: "10px 18px",
                   borderRadius: "14px",
-                  backgroundColor: "#eceae3",
-                  color: "#181816",
+                  backgroundColor: "#eef2f7",
+                  color: "#0f172a",
                   fontSize: "17px",
                   fontWeight: 700,
                 }}

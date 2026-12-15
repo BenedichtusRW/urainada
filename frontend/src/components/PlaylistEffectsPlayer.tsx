@@ -60,6 +60,7 @@ export interface PlaylistEffectsPlayerHandle {
 
 interface PlaylistEffectsPlayerProps {
   theme: "light" | "dark";
+  palette?: "indigo" | "teal" | "gold";
   onBeforePlay?: () => void;
   onQueueCountChange?: (count: number) => void;
   onPlayingChange?: (playing: boolean) => void;
@@ -116,7 +117,7 @@ function fxMatchesPreset(a: PlaylistFxState, b: PlaylistFxState): boolean {
 
 const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEffectsPlayerProps>(
   function PlaylistEffectsPlayer(
-    { theme, onBeforePlay, onQueueCountChange, onPlayingChange, onExportComplete },
+    { theme, palette = "indigo", onBeforePlay, onQueueCountChange, onPlayingChange, onExportComplete },
     ref
   ) {
     const engineRef = useRef<PlaylistEffectsEngine | null>(null);
@@ -496,6 +497,8 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
         ctx.clearRect(0, 0, width, height);
 
         const freq = isPlaying ? engineRef.current?.getFrequencyData() ?? null : null;
+        const accentHex =
+          getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#4f46e5";
         const gap = 3;
         const barW = Math.max(2, (width - gap * (barCount - 1)) / barCount);
 
@@ -512,11 +515,11 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
           const y = height - barH;
 
           if (!isPlaying) {
-            ctx.fillStyle = isLight ? "rgba(24,24,22,0.18)" : "rgba(244,243,239,0.2)";
+            ctx.fillStyle = isLight ? "rgba(15,23,42,0.18)" : "rgba(248,250,252,0.2)";
           } else if (norm > 0.72) {
-            ctx.fillStyle = "#df4a26";
+            ctx.fillStyle = accentHex;
           } else {
-            ctx.fillStyle = isLight ? "#242421" : "#e5e4df";
+            ctx.fillStyle = isLight ? "#1e293b" : "#e2e8f0";
           }
           ctx.beginPath();
           ctx.roundRect(x, y, barW, barH, 1.5);
@@ -531,7 +534,7 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
 
       render();
       return () => cancelAnimationFrame(rafId);
-    }, [isPlaying, theme]);
+    }, [isPlaying, theme, palette]);
 
     const isExporting = exportingItemId !== null || bulkProgress !== null;
 
@@ -1166,10 +1169,8 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                 }
                 className="flex w-full items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left transition"
                 style={{
-                  backgroundColor: fx.preservesPitch
-                    ? "var(--bg-canvas)"
-                    : "var(--accent-soft)",
-                  borderColor: fx.preservesPitch ? "var(--border-subtle)" : "var(--accent)",
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
                 }}
               >
                 <div className="flex items-center gap-2.5">
@@ -1290,9 +1291,9 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                   >
                     <svg viewBox="0 0 280 100" className="h-24 w-full" preserveAspectRatio="none">
                       <defs>
-                        <linearGradient id="eqFillPlaylistWarm" x1="0" y1="0" x2="0" y2="1">
-                          <stop offset="0%" stopColor="#df4a26" stopOpacity="0.24" />
-                          <stop offset="100%" stopColor="#df4a26" stopOpacity="0.0" />
+                        <linearGradient id="eqFillPlaylistAccent" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.24" />
+                          <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.0" />
                         </linearGradient>
                       </defs>
                       <line
@@ -1312,11 +1313,11 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                         stroke={eqGridStroke}
                         strokeDasharray="3 3"
                       />
-                      <path d={eqAreaD} fill="url(#eqFillPlaylistWarm)" />
-                      <path d={eqPathD} fill="none" stroke="#df4a26" strokeWidth="2.25" />
-                      <circle cx="48" cy={eqYBass} r="4" fill="#df4a26" />
-                      <circle cx="140" cy={eqYMid} r="4" fill="#df4a26" />
-                      <circle cx="232" cy={eqYTreble} r="4" fill="#df4a26" />
+                      <path d={eqAreaD} fill="url(#eqFillPlaylistAccent)" />
+                      <path d={eqPathD} fill="none" stroke="var(--accent)" strokeWidth="2.25" />
+                      <circle cx="48" cy={eqYBass} r="4" fill="var(--accent)" />
+                      <circle cx="140" cy={eqYMid} r="4" fill="var(--accent)" />
+                      <circle cx="232" cy={eqYTreble} r="4" fill="var(--accent)" />
                     </svg>
                     <div
                       className="mt-1 flex justify-between px-2 font-mono text-[10px]"
@@ -1418,10 +1419,8 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                     }
                     className="flex w-full items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-left transition"
                     style={{
-                      backgroundColor: fx.limiterEnabled
-                        ? "var(--accent-soft)"
-                        : "var(--bg-canvas)",
-                      borderColor: fx.limiterEnabled ? "var(--accent)" : "var(--border-subtle)",
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-subtle)",
                     }}
                   >
                     <div className="flex items-center gap-2.5">

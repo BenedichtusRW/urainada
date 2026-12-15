@@ -82,6 +82,7 @@ import { commitSavedBlob, pickSaveTargetFirst } from "@/lib/fileSaver";
 
 type ViewMode = "simple" | "pro" | "playlist";
 type ThemeMode = "light" | "dark";
+type PaletteMode = "indigo" | "teal" | "gold";
 type WorkspaceView = "mixer" | "library";
 type InspectorPanel = "eq" | "speed" | "cutter" | null;
 type SeparationMode = "2stems" | "4stems" | "6stems";
@@ -120,7 +121,42 @@ const DEFAULT_API_BASE =
   "https://benedichtusrw--urainada-gpu-api-web.us-east.modal.run";
 const HISTORY_KEY = "urainada_history_v1";
 const THEME_KEY = "urainada_theme_v1";
+const PALETTE_KEY = "urainada_palette_v1";
 const VIEW_KEY = "urainada_view_v1";
+
+const PALETTE_OPTIONS: Array<{
+  id: PaletteMode;
+  label: string;
+  shortLabel: string;
+  swatch: string;
+  hi: string;
+  desc: string;
+}> = [
+  {
+    id: "indigo",
+    label: "Prisma Indigo",
+    shortLabel: "Indigo",
+    swatch: "#4f46e5",
+    hi: "#67e8f9",
+    desc: "Modern & nyaman untuk AI audio + Slowed Reverb",
+  },
+  {
+    id: "teal",
+    label: "Resonansi Teal",
+    shortLabel: "Teal",
+    swatch: "#0d9488",
+    hi: "#fde68a",
+    desc: "Paling adem di mata untuk pemakaian lama",
+  },
+  {
+    id: "gold",
+    label: "Studio Emas",
+    shortLabel: "Emas",
+    swatch: "#d97706",
+    hi: "#f59e0b",
+    desc: "Monokrom bersih dengan aksen konsol analog",
+  },
+];
 const ENGINE_KEY = "urainada_engine_v3";
 const LOCAL_STATS_KEY = "urainada_local_stats_v1";
 const VISIT_SESSION_KEY = "urainada_visit_counted_v1";
@@ -239,6 +275,7 @@ export default function UraiNadaPage() {
 
   // Universal UX Preferences
   const [theme, setTheme] = useState<ThemeMode>("light");
+  const [palette, setPalette] = useState<PaletteMode>("indigo");
   const [viewMode, setViewMode] = useState<ViewMode>("pro");
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("mixer");
   const [inspector, setInspector] = useState<InspectorPanel>(null);
@@ -360,6 +397,15 @@ export default function UraiNadaPage() {
     }
   }, [theme]);
 
+  useEffect(() => {
+    document.documentElement.setAttribute("data-palette", palette);
+    try {
+      localStorage.setItem(PALETTE_KEY, palette);
+    } catch {
+      // ignore
+    }
+  }, [palette]);
+
   const handleViewModeChange = useCallback((next: ViewMode) => {
     setViewMode(next);
     try {
@@ -437,14 +483,14 @@ export default function UraiNadaPage() {
               kind,
               title: "Pemisahan Vokal Selesai!",
               subtitle:
-                "Track vokal dan instrumen sudah siap diatur. UraiNada gratis tanpa login — yuk bantu patungan biaya server AI / VPS lewat SociaBuzz.",
+                "Dibuat gratis tanpa iklan oleh ben_dev. Merasa terbantu? Bantuanmu di SociaBuzz dipakai langsung untuk biaya sewa VPS & server AI supaya proses makin cepat.",
             }
           : {
               kind,
               title: "Unduhan Selesai!",
               fileName,
               subtitle:
-                "File audio berhasil disimpan ke perangkatmu. Merasa terbantu? Dukung biaya server AI / VPS agar UraiNada tetap gratis tanpa iklan.",
+                "Dibuat gratis tanpa iklan oleh ben_dev. Merasa terbantu? Bantuanmu di SociaBuzz dipakai langsung untuk biaya sewa VPS & server AI supaya proses makin cepat.",
             }
       );
     },
@@ -481,6 +527,10 @@ export default function UraiNadaPage() {
     try {
       const savedTheme = localStorage.getItem(THEME_KEY) as ThemeMode | null;
       if (savedTheme === "light" || savedTheme === "dark") setTheme(savedTheme);
+      const savedPalette = localStorage.getItem(PALETTE_KEY) as PaletteMode | null;
+      if (savedPalette === "indigo" || savedPalette === "teal" || savedPalette === "gold") {
+        setPalette(savedPalette);
+      }
       const savedView = localStorage.getItem(VIEW_KEY) as ViewMode | null;
       if (savedView === "simple" || savedView === "pro" || savedView === "playlist") {
         setViewMode(savedView);
@@ -2005,7 +2055,7 @@ export default function UraiNadaPage() {
         <div
           className="fixed inset-0 z-50 flex items-center justify-center backdrop-blur-sm"
           style={{
-            backgroundColor: theme === "light" ? "rgba(245,244,239,0.92)" : "rgba(17,17,19,0.92)",
+            backgroundColor: "var(--bg-drop)",
           }}
         >
           <div
@@ -2037,7 +2087,7 @@ export default function UraiNadaPage() {
       <header
         className="z-30 shrink-0 border-b backdrop-blur-md"
         style={{
-          backgroundColor: theme === "light" ? "rgba(255,255,255,0.92)" : "rgba(25,26,29,0.92)",
+          backgroundColor: "var(--bg-header)",
           borderColor: "var(--border-subtle)",
         }}
       >
@@ -2100,8 +2150,39 @@ export default function UraiNadaPage() {
             </div>
           </div>
 
-          {/* Right: Theme + Settings + Export */}
+          {/* Right: Palette Swatches + Theme + Settings + Export */}
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {/* 1-Click Live Palette Switcher (Desktop/Tablet quick test; also inside Settings for Mobile) */}
+            <div
+              className="hidden h-8 items-center gap-1 rounded-lg border px-1.5 sm:inline-flex"
+              title="Coba ganti tema warna UraiNada"
+              style={{
+                backgroundColor: "var(--bg-subtle)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              {PALETTE_OPTIONS.map((opt) => {
+                const active = palette === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setPalette(opt.id)}
+                    title={`Tema ${opt.label}`}
+                    aria-label={`Pilih tema warna ${opt.label}`}
+                    className="flex h-5 w-5 items-center justify-center rounded-full transition hover:scale-110"
+                    style={{
+                      backgroundColor: opt.swatch,
+                      boxShadow: active
+                        ? "0 0 0 2px var(--bg-panel), 0 0 0 3.5px var(--text-main)"
+                        : "none",
+                      opacity: active ? 1 : 0.72,
+                    }}
+                  />
+                );
+              })}
+            </div>
+
             <button
               type="button"
               onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
@@ -2120,7 +2201,7 @@ export default function UraiNadaPage() {
             <button
               type="button"
               onClick={() => setShowSettingsModal(true)}
-              title="Privasi & Penyimpanan"
+              title="Pengaturan, Tema Warna & Privasi"
               className="relative flex h-8 w-8 items-center justify-center rounded-lg border transition"
               style={{
                 backgroundColor: "var(--bg-subtle)",
@@ -2136,7 +2217,7 @@ export default function UraiNadaPage() {
                     engineSource === "browser" || serverHealth === "online"
                       ? "#10b981"
                       : serverHealth === "offline"
-                      ? "#df4a26"
+                      ? "#ef4444"
                       : "#f59e0b",
                 }}
               />
@@ -3024,7 +3105,7 @@ export default function UraiNadaPage() {
           <aside
             className="flex shrink-0 flex-col gap-2 border-b px-3 py-2 md:w-52 md:items-stretch md:justify-between md:overflow-y-auto md:border-r md:border-b-0 md:px-3 md:pt-4 md:pb-3"
             style={{
-              backgroundColor: theme === "light" ? "#efeee9" : "#151619",
+              backgroundColor: "var(--bg-sidebar)",
               borderColor: "var(--border-subtle)",
             }}
           >
@@ -3271,7 +3352,7 @@ export default function UraiNadaPage() {
                   }}
                 >
                   <Coffee className="h-3.5 w-3.5 shrink-0" />
-                  <span>Dukung Server AI / VPS</span>
+                  <span>Bantu Biaya VPS</span>
                 </a>
                 <p className="text-center" style={{ color: "var(--text-faint)" }}>
                   Built by{" "}
@@ -3784,6 +3865,7 @@ export default function UraiNadaPage() {
                               key={track.key}
                               track={track}
                               theme={theme}
+                              palette={palette}
                               isAudible={isAudible}
                               liveLevel={stemLevels[track.key] ?? 0}
                               zoom={zoom}
@@ -4336,6 +4418,7 @@ export default function UraiNadaPage() {
                           trimStart={trimStart}
                           trimEnd={trimEnd}
                           theme={theme}
+                          palette={palette}
                           onSeek={handleSeek}
                           onTrimStartChange={handleSetTrimStart}
                           onTrimEndChange={handleSetTrimEnd}
@@ -4590,7 +4673,7 @@ export default function UraiNadaPage() {
         <footer
           className="sticky bottom-0 z-30 shrink-0 border-t backdrop-blur-md md:static"
           style={{
-            backgroundColor: theme === "light" ? "rgba(255,255,255,0.95)" : "rgba(25,26,29,0.95)",
+            backgroundColor: "var(--bg-dock)",
             borderColor: "var(--border-subtle)",
           }}
         >
@@ -4701,7 +4784,7 @@ export default function UraiNadaPage() {
 
             {/* Right (1fr): Crisp Live Spectrum + L/R Meter */}
             <div className="hidden items-center justify-end md:flex">
-              <SpectrumVisualizer engineRef={engineRef} isPlaying={isPlaying} theme={theme} />
+              <SpectrumVisualizer engineRef={engineRef} isPlaying={isPlaying} theme={theme} palette={palette} />
             </div>
           </div>
         </footer>
@@ -4714,6 +4797,7 @@ export default function UraiNadaPage() {
         <PlaylistEffectsPlayer
           ref={playlistPlayerRef}
           theme={theme}
+          palette={palette}
           onBeforePlay={handlePlaylistBeforePlay}
           onQueueCountChange={setPlaylistQueueCount}
           onPlayingChange={setPlaylistPlaying}
@@ -4827,6 +4911,53 @@ export default function UraiNadaPage() {
               >
                 <X className="h-5 w-5" />
               </button>
+            </div>
+
+            {/* Live Color Palette Switcher (Works on Mobile & Desktop) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold">Tema Warna UraiNada</span>
+                <span className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
+                  Coba langsung · Tersimpan otomatis
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {PALETTE_OPTIONS.map((opt) => {
+                  const active = palette === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPalette(opt.id)}
+                      className="flex flex-col items-start gap-1.5 rounded-xl border p-2.5 text-left transition"
+                      style={{
+                        backgroundColor: active ? "var(--accent-soft)" : "var(--bg-canvas)",
+                        borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                      }}
+                    >
+                      <div className="flex w-full items-center justify-between gap-1">
+                        <span className="inline-flex items-center gap-1">
+                          <span
+                            className="h-3.5 w-3.5 rounded-full"
+                            style={{ backgroundColor: opt.swatch }}
+                          />
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ backgroundColor: opt.hi }}
+                          />
+                        </span>
+                        {active && (
+                          <span
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ backgroundColor: "var(--accent)" }}
+                          />
+                        )}
+                      </div>
+                      <span className="text-[11px] font-bold leading-tight">{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Primary Engine Selector */}
@@ -5172,7 +5303,7 @@ export default function UraiNadaPage() {
                 style={{ backgroundColor: "var(--accent)" }}
               >
                 <Coffee className="h-4 w-4" />
-                <span>Dukung Server AI / VPS di SociaBuzz</span>
+                <span>Traktir Developer buat VPS</span>
               </a>
               <button
                 type="button"

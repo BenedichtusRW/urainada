@@ -53,7 +53,7 @@ export const STEM_PRESETS: Record<
   vocals: {
     label: "Suara Penyanyi",
     subtitle: "Vokal utama & latar",
-    color: "#df4a26",
+    color: "#4f46e5",
     downloadName: "vocals.wav",
   },
   instrumental: {
@@ -77,7 +77,7 @@ export const STEM_PRESETS: Record<
   guitar: {
     label: "Gitar",
     subtitle: "Gitar akustik & elektrik",
-    color: "#c2410c",
+    color: "#8b5cf6",
     downloadName: "guitar.wav",
   },
   piano: {
@@ -95,7 +95,7 @@ export const STEM_PRESETS: Record<
   original: {
     label: "Lagu Asli",
     subtitle: "File audio dari perangkatmu",
-    color: "#df4a26",
+    color: "#4f46e5",
     downloadName: "original_master.wav",
   },
 };

@@ -7,12 +7,14 @@ interface SpectrumVisualizerProps {
   engineRef: React.MutableRefObject<StudioAudioEngine | null>;
   isPlaying: boolean;
   theme: "light" | "dark";
+  palette?: "indigo" | "teal" | "gold";
 }
 
 export default function SpectrumVisualizer({
   engineRef,
   isPlaying,
   theme,
+  palette = "indigo",
 }: SpectrumVisualizerProps) {
   const [mode, setMode] = useState<"fft" | "scope">("fft");
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -29,6 +31,8 @@ export default function SpectrumVisualizer({
     const barCount = 28;
     const peaks = new Float32Array(barCount);
     const isLight = theme === "light";
+    const accentHex =
+      getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#4f46e5";
 
     const draw = () => {
       const dpr = window.devicePixelRatio || 1;
@@ -81,11 +85,11 @@ export default function SpectrumVisualizer({
           const y = height - barH;
 
           if (!isPlaying) {
-            ctx.fillStyle = isLight ? "rgba(24, 24, 22, 0.2)" : "rgba(244, 243, 239, 0.22)";
+            ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.2)" : "rgba(248, 250, 252, 0.22)";
           } else if (norm > 0.78) {
-            ctx.fillStyle = "#df4a26";
+            ctx.fillStyle = accentHex;
           } else {
-            ctx.fillStyle = isLight ? "#242421" : "#e5e4df";
+            ctx.fillStyle = isLight ? "#1e293b" : "#e2e8f0";
           }
 
           ctx.beginPath();
@@ -95,10 +99,10 @@ export default function SpectrumVisualizer({
       } else {
         const td = engine && isPlaying ? engine.getTimeDomainData() : null;
         ctx.strokeStyle = isPlaying
-          ? "#df4a26"
+          ? accentHex
           : isLight
-          ? "rgba(24,24,22,0.32)"
-          : "rgba(244,243,239,0.32)";
+          ? "rgba(15,23,42,0.32)"
+          : "rgba(248,250,252,0.32)";
         ctx.lineWidth = 1.6;
         ctx.beginPath();
         const len = td ? td.length : 56;
@@ -118,7 +122,7 @@ export default function SpectrumVisualizer({
 
     rafId = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(rafId);
-  }, [engineRef, isPlaying, mode, theme]);
+  }, [engineRef, isPlaying, mode, theme, palette]);
 
   return (
     <button

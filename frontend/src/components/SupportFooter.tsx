@@ -39,7 +39,7 @@ export default function SupportFooter() {
           style={{ color: "var(--accent)" }}
         >
           <Coffee className="h-3.5 w-3.5" />
-          <span>Dukung Server AI / VPS</span>
+          <span>Bantu Biaya VPS</span>
         </a>
       </p>
     </footer>

@@ -3,9 +3,10 @@ interface UraiNadaLogoProps {
 }
 
 /**
- * Logo kustom UraiNada:
- * Gelombang audio geometris 5-bar yang terurai bersih menjadi lapisan atas (vokal)
- * dan lapisan bawah (instrumen) dengan celah pemisah di tengah.
+ * Logo resmi UraiNada (D1 — Gelombang UN):
+ * Gelombang audio sinus simetris 180 derajat yang membentuk huruf "U" (kiri putih)
+ * dan "n" (kanan bercahaya) dengan celah pemisah diagonal di tengah sebagai
+ * filosofi mengurai satu lagu utuh menjadi lapisan-lapisan nada yang jernih.
  */
 export default function UraiNadaLogo({ className = "h-8 w-8" }: UraiNadaLogoProps) {
   return (
@@ -16,17 +17,19 @@ export default function UraiNadaLogo({ className = "h-8 w-8" }: UraiNadaLogoProp
       className={className}
       aria-hidden="true"
     >
-      <rect width="32" height="32" rx="8" fill="var(--accent)" />
-      <rect x="6" y="11.5" width="2.8" height="5" rx="1.4" fill="#FFFFFF" />
-      <rect x="10.3" y="8" width="2.8" height="7.5" rx="1.4" fill="#FFFFFF" />
-      <rect x="14.6" y="6" width="2.8" height="8.5" rx="1.4" fill="#FFFFFF" />
-      <rect x="18.9" y="9" width="2.8" height="6.5" rx="1.4" fill="#FFFFFF" />
-      <rect x="23.2" y="12" width="2.8" height="4.5" rx="1.4" fill="#FFFFFF" />
-      <rect x="6" y="19" width="2.8" height="4.5" rx="1.4" fill="#FFFFFF" fillOpacity="0.52" />
-      <rect x="10.3" y="18" width="2.8" height="6.5" rx="1.4" fill="#FFFFFF" fillOpacity="0.52" />
-      <rect x="14.6" y="17" width="2.8" height="8.5" rx="1.4" fill="#FFFFFF" fillOpacity="0.52" />
-      <rect x="18.9" y="18" width="2.8" height="6" rx="1.4" fill="#FFFFFF" fillOpacity="0.52" />
-      <rect x="23.2" y="19" width="2.8" height="4" rx="1.4" fill="#FFFFFF" fillOpacity="0.52" />
+      <rect width="32" height="32" rx="8" fill="var(--logo-bg, #4338CA)" />
+      <path
+        d="M 6 9.5 V 17.5 C 6 22.8 9.2 24.5 11.6 24.5 C 14.1 24.5 15.2 22.2 15.6 18.2"
+        stroke="#FFFFFF"
+        strokeWidth="2.8"
+        strokeLinecap="round"
+      />
+      <path
+        d="M 16.4 13.8 C 16.8 9.8 17.9 7.5 20.4 7.5 C 22.8 7.5 26 9.2 26 14.5 V 22.5"
+        stroke="var(--logo-hi, #67E8F9)"
+        strokeWidth="2.8"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }

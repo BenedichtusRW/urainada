@@ -8,10 +8,10 @@
 <br />
 
 <a href="https://urainada.bened.web.id">
-  <img src="https://img.shields.io/badge/Buka_Aplikasi-urainada.bened.web.id-df4a26?style=for-the-badge&logo=vercel&logoColor=white" alt="Live Demo UraiNada" />
+  <img src="https://img.shields.io/badge/Buka_Aplikasi-urainada.bened.web.id-4f46e5?style=for-the-badge&logo=vercel&logoColor=white" alt="Live Demo UraiNada" />
 </a>
 <a href="https://sociabuzz.com/benedichtus">
-  <img src="https://img.shields.io/badge/Dukung_Server_AI-SociaBuzz-181816?style=for-the-badge&logo=buymeacoffee&logoColor=white" alt="Dukung Server AI / VPS" />
+  <img src="https://img.shields.io/badge/Bantu_Biaya_VPS-SociaBuzz-0f172a?style=for-the-badge&logo=buymeacoffee&logoColor=white" alt="Bantu Biaya VPS" />
 </a>
 
 <br />
@@ -19,7 +19,7 @@
 ![Next.js 15](https://img.shields.io/badge/Next.js-15-000000?style=flat-square&logo=nextdotjs&logoColor=white)
 ![React 19](https://img.shields.io/badge/React-19-149eca?style=flat-square&logo=react&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6?style=flat-square&logo=typescript&logoColor=white)
-![ONNX Runtime Web](https://img.shields.io/badge/ONNX_WebGPU_%2F_WASM-HTDemucs_6s-df4a26?style=flat-square)
+![ONNX Runtime Web](https://img.shields.io/badge/ONNX_WebGPU_%2F_WASM-HTDemucs_6s-4f46e5?style=flat-square)
 ![License / Access](https://img.shields.io/badge/Gratis-Tanpa_Login-10b981?style=flat-square)
 
 </div>
