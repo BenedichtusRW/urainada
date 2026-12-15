@@ -59,6 +59,7 @@ import {
   deleteLocalHistorySession,
   listLocalHistoryMeta,
   restoreLocalHistorySession,
+  saveCloudMp3HistorySession,
   saveLocalHistorySession,
   type LocalHistoryMeta,
 } from "@/lib/localHistory";
@@ -191,6 +192,7 @@ export default function UraiNadaPage() {
     fileKey: string;
     tracks2: StemTrack[] | null;
     tracks4: StemTrack[] | null;
+    tracks6: StemTrack[] | null;
   } | null>(null);
   const autoSeparateAfterImportRef = useRef(false);
   const separationModeRef = useRef<SeparationMode>("2stems");
@@ -214,10 +216,13 @@ export default function UraiNadaPage() {
 
   // Engine & Server Config (Auto: Laptop = Browser AI $0 | Mobile = Cloud AI 0% RAM crash)
   const [engineSource, setEngineSource] = useState<EngineSource>("browser");
+  const [isMobileClient, setIsMobileClient] = useState(false);
   const [modelCached, setModelCached] = useState(false);
   const [modelSizeLabel, setModelSizeLabel] = useState("~88 MB");
   const [modelVariant, setModelVariant] = useState<"fp16" | "fp32">("fp16");
   const [serverHealth, setServerHealth] = useState<ServerHealth>("online");
+
+  const canUse6Track = engineSource === "server" || !isMobileClient;
 
   // Audio Project State
   const [projectTitle, setProjectTitle] = useState("Belum ada lagu");
@@ -330,7 +335,7 @@ export default function UraiNadaPage() {
     } catch {
       // ignore
     }
-    if (next === "browser" && separationModeRef.current === "6stems") {
+    if (next === "browser" && isLikelyMobileDevice() && separationModeRef.current === "6stems") {
       setSeparationMode("4stems");
       separationModeRef.current = "4stems";
     }
@@ -402,11 +407,13 @@ export default function UraiNadaPage() {
       } else if (typeof window !== "undefined" && window.innerWidth < 768) {
         setViewMode("simple");
       }
+      const mobile = isLikelyMobileDevice();
+      setIsMobileClient(mobile);
       const savedEngine = localStorage.getItem(ENGINE_KEY) as EngineSource | null;
       if (savedEngine === "browser" || savedEngine === "server") {
         setEngineSource(savedEngine);
       } else {
-        setEngineSource(isLikelyMobileDevice() ? "server" : "browser");
+        setEngineSource(mobile ? "server" : "browser");
       }
       const rawHistory = localStorage.getItem(HISTORY_KEY);
       if (rawHistory) setHistory(JSON.parse(rawHistory));
@@ -454,10 +461,10 @@ export default function UraiNadaPage() {
   }, [stopTimers, recordPublicStat]);
 
   useEffect(() => {
-    if (engineSource === "browser" && separationMode === "6stems") {
+    if (engineSource === "browser" && isMobileClient && separationMode === "6stems") {
       setSeparationMode("4stems");
     }
-  }, [engineSource, separationMode]);
+  }, [engineSource, isMobileClient, separationMode]);
 
   useEffect(() => {
     let rafId = 0;
@@ -591,6 +598,65 @@ export default function UraiNadaPage() {
 
   const getFileCacheKey = (file: File) => `${file.name}:${file.size}:${file.lastModified}`;
 
+  const persistCloudMp3History = useCallback(
+    (
+      session: {
+        fileKey: string;
+        title: string;
+        modeStems: Partial<Record<SeparationMode, Record<string, string>>>;
+        rawMp3ByUrl: Map<string, ArrayBuffer>;
+      },
+      activeMode: SeparationMode,
+      maxDur: number,
+      meta: AudioMetrics
+    ) => {
+      const mp3Blobs: Partial<Record<StemKey, Blob>> & { other4s?: Blob } = {};
+      const collectFrom = (map?: Record<string, string>, is4Stem = false) => {
+        if (!map) return;
+        for (const [k, rel] of Object.entries(map)) {
+          const fullUrl = rel.startsWith("http") ? rel : `${normalizedBaseUrl}${rel}`;
+          const raw = session.rawMp3ByUrl.get(fullUrl);
+          if (!raw) continue;
+          const blob = new Blob([raw], { type: "audio/mpeg" });
+          if (is4Stem && k === "other") {
+            mp3Blobs.other4s = blob;
+          } else {
+            mp3Blobs[k as StemKey] = blob;
+          }
+        }
+      };
+      collectFrom(session.modeStems["2stems"], false);
+      collectFrom(session.modeStems["4stems"], true);
+      collectFrom(session.modeStems["6stems"], false);
+
+      if (Object.keys(mp3Blobs).length === 0) return;
+
+      void saveCloudMp3HistorySession({
+        fileName: session.title,
+        fileKey: session.fileKey,
+        preferredMode: activeMode,
+        duration: maxDur,
+        bpm: meta.bpm,
+        musicalKey: meta.musicalKey,
+        mp3Blobs,
+      }).then((updatedList) => {
+        setLocalHistory(updatedList);
+        setHistory((prev) => {
+          const next = prev.filter((h) => h.fileName !== session.title);
+          if (next.length !== prev.length) {
+            try {
+              localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+            } catch {
+              // ignore
+            }
+          }
+          return next;
+        });
+      });
+    },
+    [normalizedBaseUrl]
+  );
+
   const handleSeparationModeChange = async (nextMode: SeparationMode) => {
     setSeparationMode(nextMode);
     separationModeRef.current = nextMode;
@@ -622,6 +688,7 @@ export default function UraiNadaPage() {
                 ? "Beralih ke 4 Track (Vokal, Drum, Bass, Instrumen · 0 kredit tambahan)."
                 : "Beralih ke 6 Track (Vokal, Drum, Bass, Gitar, Piano, Lainnya · 0 kredit tambahan)."
             );
+            persistCloudMp3History(cloudSession, nextMode, loaded.maxDur, loaded.detected);
           }
         } finally {
           setSwitchingMode(null);
@@ -630,15 +697,15 @@ export default function UraiNadaPage() {
       }
     }
 
-    // 2) Browser AI session: instant 0ms switch between 2 Track and 4 Track
+    // 2) Browser AI / Permanent Local History session: instant 0ms switch between available modes
     const cached = separatedCacheRef.current;
-    if (
-      cached &&
-      engineSource === "browser" &&
-      projectSource === "TERPISAH" &&
-      (nextMode === "2stems" || nextMode === "4stems")
-    ) {
-      const targetList = nextMode === "2stems" ? cached.tracks2 : cached.tracks4;
+    if (cached && projectSource === "TERPISAH") {
+      const targetList =
+        nextMode === "2stems"
+          ? cached.tracks2
+          : nextMode === "6stems"
+          ? cached.tracks6
+          : cached.tracks4;
       if (targetList) {
         const eng = engineRef.current;
         const nextTracks = targetList.map((t) => ({ ...t }));
@@ -655,8 +722,12 @@ export default function UraiNadaPage() {
         setStatusMessage(
           nextMode === "2stems"
             ? "Beralih instan ke 2 Track (Vokal & Instrumen)."
+            : nextMode === "6stems"
+            ? "Beralih instan ke 6 Track (Vokal, Drum, Bass, Gitar, Piano, Lainnya)."
             : "Beralih instan ke 4 Track (Vokal, Drum, Bass, Instrumen)."
         );
+      } else if (nextMode === "6stems" && engineSource === "browser" && uploadedFile) {
+        setStatusMessage("Mode 6 Track (Gitar & Piano) dipilih — klik 'Pisahkan Lagu' untuk memisahkan secara lokal.");
       }
     }
   };
@@ -944,7 +1015,8 @@ export default function UraiNadaPage() {
     targetMode: SeparationMode,
     introMessage = "Menyiapkan AI HTDemucs di browser..."
   ) => {
-    const modeForBrowser: "2stems" | "4stems" = targetMode === "2stems" ? "2stems" : "4stems";
+    const modeForBrowser: SeparationMode =
+      targetMode === "6stems" && isLikelyMobileDevice() ? "4stems" : targetMode;
     const fileKey = getFileCacheKey(targetFile);
 
     const existingCache =
@@ -952,6 +1024,8 @@ export default function UraiNadaPage() {
     const cachedList = existingCache
       ? modeForBrowser === "2stems"
         ? existingCache.tracks2
+        : modeForBrowser === "6stems"
+        ? existingCache.tracks6
         : existingCache.tracks4
       : null;
     if (cachedList) {
@@ -973,6 +1047,8 @@ export default function UraiNadaPage() {
       setStatusMessage(
         modeForBrowser === "2stems"
           ? "Siap instan (2 Track: Vokal & Instrumen)."
+          : modeForBrowser === "6stems"
+          ? "Siap instan (6 Track: Vokal, Drum, Bass, Gitar, Piano, Lainnya)."
           : "Siap instan (4 Track: Vokal, Drum, Bass, Instrumen)."
       );
       return;
@@ -985,7 +1061,11 @@ export default function UraiNadaPage() {
     }, 1000);
 
     setJobStatus("processing");
-    setStatusMessage(introMessage);
+    setStatusMessage(
+      modeForBrowser === "6stems"
+        ? "Menyiapkan model 6 Track (Gitar & Piano) di browser..."
+        : introMessage
+    );
     try {
       const eng = engineRef.current;
       if (!eng) throw new Error("Mesin audio belum siap.");
@@ -1022,10 +1102,17 @@ export default function UraiNadaPage() {
         fileKey,
         tracks2: result.tracks2 ?? prevSame?.tracks2 ?? null,
         tracks4: result.tracks4 ?? prevSame?.tracks4 ?? null,
+        tracks6: result.tracks6 ?? prevSame?.tracks6 ?? null,
       };
+      cloudSessionRef.current = null;
 
+      const curMode = separationModeRef.current;
       const chosenList =
-        (separationModeRef.current === "2stems" ? result.tracks2 : result.tracks4) ?? result.tracks;
+        (curMode === "2stems"
+          ? result.tracks2
+          : curMode === "6stems"
+          ? result.tracks6
+          : result.tracks4) ?? result.tracks;
       const activeTracks = chosenList.map((t) => ({ ...t }));
 
       const maxDur = activeTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
@@ -1055,9 +1142,15 @@ export default function UraiNadaPage() {
       setMetrics(detectedMeta);
       setCustomBpm(detectedMeta.bpm);
 
-      if (result.tracks4 && (!result.lowMemory || maxDur <= 90)) {
-        const tracksToSave = result.tracks4;
-        const prefMode = separationModeRef.current === "2stems" ? "2stems" : "4stems";
+      if ((result.tracks6 || result.tracks4) && (!result.lowMemory || maxDur <= 90)) {
+        const tracks6ToSave = result.tracks6 ?? undefined;
+        const tracks4ToSave = result.tracks4 ?? undefined;
+        const prefMode: SeparationMode =
+          curMode === "6stems" && tracks6ToSave
+            ? "6stems"
+            : curMode === "2stems"
+            ? "2stems"
+            : "4stems";
         setTimeout(() => {
           void saveLocalHistorySession({
             fileName: targetFile.name,
@@ -1066,7 +1159,8 @@ export default function UraiNadaPage() {
             duration: maxDur,
             bpm: detectedMeta.bpm,
             musicalKey: detectedMeta.musicalKey,
-            tracks4: tracksToSave,
+            tracks4: tracks4ToSave,
+            tracks6: tracks6ToSave,
           }).then((updatedList) => setLocalHistory(updatedList));
         }, 700);
       }
@@ -1260,21 +1354,16 @@ export default function UraiNadaPage() {
               rawMp3Map: rawMp3ByUrl,
             });
             setProgressPercent(100);
-            setStatusMessage("Selesai! Bebas ganti 2, 4, atau 6 Track kapan saja tanpa proses ulang.");
+            setStatusMessage("Selesai! Disimpan permanen di perangkat & bebas ganti 2, 4, atau 6 Track.");
             void recordPublicStat("separate");
 
-            if (loadedResult && activeMode === "4stems" && !isLikelyMobileDevice()) {
-              setTimeout(() => {
-                void saveLocalHistorySession({
-                  fileName: targetFile.name,
-                  fileKey,
-                  preferredMode: "4stems",
-                  duration: loadedResult.maxDur,
-                  bpm: loadedResult.detected.bpm,
-                  musicalKey: loadedResult.detected.musicalKey,
-                  tracks4: loadedResult.loaded,
-                }).then((updatedList) => setLocalHistory(updatedList));
-              }, 700);
+            if (loadedResult && cloudSessionRef.current) {
+              persistCloudMp3History(
+                cloudSessionRef.current,
+                activeMode,
+                loadedResult.maxDur,
+                loadedResult.detected
+              );
             }
           } else if (job.status === "error") {
             stopTimers();
@@ -1347,15 +1436,36 @@ export default function UraiNadaPage() {
         fileKey: restored.meta.fileKey,
         tracks2: restored.tracks2,
         tracks4: restored.tracks4,
+        tracks6: restored.tracks6,
       };
       cloudSessionRef.current = null;
-      const targetMode = restored.meta.preferredMode;
-      setSeparationMode(targetMode);
-      separationModeRef.current = targetMode;
 
-      const activeTracks = (
-        targetMode === "2stems" ? restored.tracks2 : restored.tracks4
-      ).map((t) => ({ ...t }));
+      const desiredMode = restored.meta.preferredMode;
+      const chosenTracks =
+        (desiredMode === "6stems"
+          ? restored.tracks6
+          : desiredMode === "4stems"
+          ? restored.tracks4
+          : restored.tracks2) ??
+        restored.tracks2 ??
+        restored.tracks4 ??
+        restored.tracks6;
+
+      if (!chosenTracks || chosenTracks.length === 0) {
+        setErrorMessage("Track audio pada riwayat ini tidak tersedia.");
+        return;
+      }
+
+      const resolvedMode: SeparationMode =
+        chosenTracks === restored.tracks6
+          ? "6stems"
+          : chosenTracks === restored.tracks4
+          ? "4stems"
+          : "2stems";
+      setSeparationMode(resolvedMode);
+      separationModeRef.current = resolvedMode;
+
+      const activeTracks = chosenTracks.map((t) => ({ ...t }));
       const maxDur = activeTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
 
       eng.setTracks(activeTracks);
@@ -1432,9 +1542,12 @@ export default function UraiNadaPage() {
         setProgressPercent(100);
         setStatusMessage(
           item.modeStems
-            ? "Dimuat dari Riwayat cloud (bebas ganti 2, 4, atau 6 Track)."
-            : "Dimuat dari Riwayat cloud."
+            ? "Dimuat & disimpan permanen ke Riwayat perangkat (bebas ganti 2, 4, atau 6 Track)."
+            : "Dimuat & disimpan permanen ke Riwayat perangkat."
         );
+        if (cloudSessionRef.current) {
+          persistCloudMp3History(cloudSessionRef.current, initialMode, loaded.maxDur, loaded.detected);
+        }
       }
     } finally {
       setRestoringHistoryId(null);
@@ -1930,13 +2043,16 @@ export default function UraiNadaPage() {
                     count: "4 Track",
                     desc: "Pisahkan Vokal, Drum, Bass, dan Instrumen lainnya.",
                   },
-                  ...(engineSource === "server"
+                  ...(canUse6Track
                     ? [
                         {
                           id: "6stems" as const,
                           title: "Studio Lengkap",
                           count: "6 Track",
-                          desc: "Tambah pisahan khusus Gitar dan Piano secara terpisah.",
+                          desc:
+                            engineSource === "browser"
+                              ? "Pisahan khusus Gitar & Piano langsung di browser laptop (~130 MB sekali unduh)."
+                              : "Tambah pisahan khusus Gitar dan Piano secara terpisah.",
                         },
                       ]
                     : []),
@@ -2232,7 +2348,7 @@ export default function UraiNadaPage() {
                             [
                               { id: "2stems" as const, label: "2 Track" },
                               { id: "4stems" as const, label: "4 Track" },
-                              ...(engineSource === "server"
+                              ...(canUse6Track
                                 ? [{ id: "6stems" as const, label: "6 Track" }]
                                 : []),
                             ]
@@ -2812,7 +2928,7 @@ export default function UraiNadaPage() {
                         [
                           { id: "2stems" as const, label: "2 Track" },
                           { id: "4stems" as const, label: "4 Track" },
-                          ...(engineSource === "server"
+                          ...(canUse6Track
                             ? [{ id: "6stems" as const, label: "6 Track" }]
                             : []),
                         ]
@@ -3001,6 +3117,9 @@ export default function UraiNadaPage() {
                               [
                                 { id: "2stems" as const, label: "2 Track (Karaoke)" },
                                 { id: "4stems" as const, label: "4 Track (Band)" },
+                                ...(canUse6Track
+                                  ? [{ id: "6stems" as const, label: "6 Track (Gitar & Piano)" }]
+                                  : []),
                               ]
                             ).map((m) => (
                               <button
@@ -3392,7 +3511,15 @@ export default function UraiNadaPage() {
                             >
                               <p className="truncate text-sm font-bold">{item.fileName}</p>
                               <p className="mt-0.5 font-mono text-[11px]" style={{ color: "var(--text-faint)" }}>
-                                {item.preferredMode === "2stems" ? "2/4 Track" : "4/2 Track"} · {item.bpm} BPM · {formatClock(item.duration)} · {(item.sizeBytes / (1024 * 1024)).toFixed(1)} MB
+                                {(item.availableModes && item.availableModes.length > 0
+                                  ? item.availableModes.map((m) => m.replace("stems", "")).join("/") + " Track"
+                                  : item.preferredMode === "6stems"
+                                  ? "6 Track"
+                                  : item.preferredMode === "2stems"
+                                  ? "2 Track"
+                                  : "4 Track")}{" "}
+                                {item.format === "mp3" ? "· MP3 " : ""}· {item.bpm} BPM · {formatClock(item.duration)} ·{" "}
+                                {(item.sizeBytes / (1024 * 1024)).toFixed(1)} MB
                               </p>
                               <p className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
                                 Disimpan {item.createdAt}
@@ -4019,7 +4146,7 @@ export default function UraiNadaPage() {
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] leading-snug" style={{ color: "var(--text-muted)" }}>
-                  Otomatis di Laptop/PC (100% offline, hemat kuota cloud).
+                  Otomatis di Laptop/PC (100% offline, dukung 2, 4, &amp; 6 Track).
                 </p>
               </button>
             </div>

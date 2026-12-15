@@ -19,9 +19,15 @@ const MODEL_FP32 = {
   sizeBytes: 180_534_758,
   sizeLabel: "~172 MB",
 } as const;
+const MODEL_6S = {
+  key: "htdemucs_6s_fp16w_v1",
+  url: "https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/main/htdemucs_6s_fp16weights.onnx",
+  sizeBytes: 136_428_532,
+  sizeLabel: "~130 MB",
+} as const;
 const ORT_WASM_CDN = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
 
-type ModelSpec = typeof MODEL_FP16 | typeof MODEL_FP32;
+type ModelSpec = typeof MODEL_FP16 | typeof MODEL_FP32 | typeof MODEL_6S;
 
 export interface BrowserAiProgress {
   phase: "cache" | "download" | "init" | "resample" | "separate" | "done";
@@ -31,6 +37,7 @@ export interface BrowserAiProgress {
 
 // Keep loaded ONNX InferenceSession in memory across splits in the same tab session (desktop)
 let cachedSession: import("onnxruntime-web").InferenceSession | null = null;
+let cachedSessionKind: "4s" | "6s" | null = null;
 let cachedOrt: typeof import("onnxruntime-web") | null = null;
 let cachedProviderLabel: string = "WASM";
 
@@ -45,6 +52,7 @@ async function releaseCachedSession(): Promise<void> {
   if (!cachedSession) return;
   const sess = cachedSession;
   cachedSession = null;
+  cachedSessionKind = null;
   try {
     await sess.release();
   } catch {
@@ -89,9 +97,12 @@ async function saveModelBufferToCache(modelKey: string, buffer: ArrayBuffer): Pr
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
       const store = tx.objectStore(STORE_NAME);
-      // Remove legacy/alternate variant so browser storage only holds one model file
-      const otherKey = modelKey === MODEL_FP16.key ? MODEL_FP32.key : MODEL_FP16.key;
-      store.delete(otherKey);
+      // Remove alternate 4-stem variant when saving 4-stem, while keeping optional 6-stem cache independent
+      if (modelKey === MODEL_FP16.key) {
+        store.delete(MODEL_FP32.key);
+      } else if (modelKey === MODEL_FP32.key) {
+        store.delete(MODEL_FP16.key);
+      }
       store.put(buffer, modelKey);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
@@ -128,16 +139,21 @@ export interface BrowserModelInfo {
   variant: "fp16" | "fp32";
   sizeLabel: string;
   cached: boolean;
+  cached6s: boolean;
 }
 
 export async function getBrowserModelInfo(): Promise<BrowserModelInfo> {
   const { hasWebGpu, hasShaderF16 } = await detectWebGpuCapabilities();
   const preferred: ModelSpec = hasWebGpu && hasShaderF16 ? MODEL_FP16 : MODEL_FP32;
-  const cached = await isModelKeyCached(preferred.key);
+  const [cached, cached6s] = await Promise.all([
+    isModelKeyCached(preferred.key),
+    isModelKeyCached(MODEL_6S.key),
+  ]);
   return {
     variant: preferred.key === MODEL_FP16.key ? "fp16" : "fp32",
     sizeLabel: preferred.sizeLabel,
     cached,
+    cached6s,
   };
 }
 
@@ -171,6 +187,7 @@ export async function clearBrowserModelCache(): Promise<void> {
       const store = tx.objectStore(STORE_NAME);
       store.delete(MODEL_FP16.key);
       store.delete(MODEL_FP32.key);
+      store.delete(MODEL_6S.key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
@@ -309,6 +326,7 @@ export interface BrowserSeparationResult {
   tracks: StemTrack[];
   tracks2: StemTrack[] | null;
   tracks4: StemTrack[] | null;
+  tracks6: StemTrack[] | null;
   provider: string;
   lowMemory: boolean;
 }
@@ -318,6 +336,8 @@ interface ZeroLeakSeparated {
   instrumental?: { left: Float32Array; right: Float32Array };
   drums?: { left: Float32Array; right: Float32Array };
   bass?: { left: Float32Array; right: Float32Array };
+  guitar?: { left: Float32Array; right: Float32Array };
+  piano?: { left: Float32Array; right: Float32Array };
   other?: { left: Float32Array; right: Float32Array };
 }
 
@@ -523,28 +543,160 @@ async function runZeroLeakSeparate(
   };
 }
 
+/**
+ * Zero-leak 6-stem inference loop for StemSplitio/htdemucs-6s-onnx (embedded STFT/iSTFT).
+ * Input: mix [1, 2, 343980] float32 -> Output: stems [1, 6, 2, 343980] float32
+ * Stem order: 0=drums, 1=bass, 2=other, 3=vocals, 4=guitar, 5=piano.
+ */
+async function runZeroLeakSeparate6s(
+  ort: typeof import("onnxruntime-web"),
+  session: import("onnxruntime-web").InferenceSession,
+  leftChannel: Float32Array,
+  rightChannel: Float32Array,
+  lowMem: boolean,
+  onSegmentProgress: (current: number, total: number) => void
+): Promise<ZeroLeakSeparated> {
+  const N_SAMPLES = 343980; // 7.8s @ 44.1kHz
+  const overlap = Math.floor(N_SAMPLES / 4);
+  const stride = N_SAMPLES - overlap;
+  const totalSamples = leftChannel.length;
+  const numSegments = Math.max(1, Math.ceil(Math.max(0, totalSamples - N_SAMPLES) / stride) + 1);
+
+  const outputs = Array.from({ length: 6 }, () => ({
+    left: new Float32Array(totalSamples),
+    right: new Float32Array(totalSamples),
+  }));
+  const weights = new Float32Array(totalSamples);
+
+  // Linear fade-in / fade-out window matching official htdemucs_6s infer.py
+  const window = new Float32Array(N_SAMPLES);
+  window.fill(1);
+  for (let i = 0; i < overlap; i++) {
+    const fade = i / Math.max(1, overlap - 1);
+    window[i] = fade;
+    window[N_SAMPLES - 1 - i] = fade;
+  }
+
+  const chunkFlat = new Float32Array(2 * N_SAMPLES);
+  const inputName = session.inputNames[0];
+  const outputName = session.outputNames[0];
+
+  let segmentIdx = 0;
+  for (let start = 0; start < totalSamples; start += stride) {
+    const end = Math.min(start + N_SAMPLES, totalSamples);
+    const clen = end - start;
+
+    chunkFlat.fill(0);
+    chunkFlat.set(leftChannel.subarray(start, end), 0);
+    chunkFlat.set(rightChannel.subarray(start, end), N_SAMPLES);
+
+    let mixTensor: import("onnxruntime-web").Tensor | null = null;
+    let inferResults: Record<string, import("onnxruntime-web").Tensor> | null = null;
+
+    try {
+      mixTensor = new ort.Tensor("float32", chunkFlat, [1, 2, N_SAMPLES]);
+      inferResults = await session.run({ [inputName]: mixTensor });
+      mixTensor.dispose();
+      mixTensor = null;
+
+      const stemsTensor = inferResults[outputName];
+      if (!stemsTensor) {
+        throw new Error("Tensor keluaran 6-track tidak ditemukan.");
+      }
+      const data = stemsTensor.data as Float32Array;
+      const stemStride = 2 * N_SAMPLES;
+
+      for (let s = 0; s < 6; s++) {
+        const dstL = outputs[s].left;
+        const dstR = outputs[s].right;
+        const baseL = s * stemStride;
+        const baseR = baseL + N_SAMPLES;
+        for (let i = 0; i < clen; i++) {
+          const w = window[i];
+          dstL[start + i] += data[baseL + i] * w;
+          dstR[start + i] += data[baseR + i] * w;
+        }
+      }
+
+      for (let i = 0; i < clen; i++) {
+        weights[start + i] += window[i];
+      }
+    } finally {
+      try {
+        mixTensor?.dispose();
+      } catch {
+        // ignore
+      }
+      if (inferResults) {
+        for (const key of Object.keys(inferResults)) {
+          try {
+            inferResults[key]?.dispose();
+          } catch {
+            // ignore
+          }
+        }
+        inferResults = null;
+      }
+    }
+
+    segmentIdx++;
+    onSegmentProgress(segmentIdx, numSegments);
+    await new Promise((r) => setTimeout(r, lowMem ? 25 : 4));
+  }
+
+  for (let s = 0; s < 6; s++) {
+    const outL = outputs[s].left;
+    const outR = outputs[s].right;
+    for (let i = 0; i < totalSamples; i++) {
+      const w = weights[i];
+      if (w > 1e-8) {
+        outL[i] = Math.max(-1, Math.min(1, outL[i] / w));
+        outR[i] = Math.max(-1, Math.min(1, outR[i] / w));
+      }
+    }
+  }
+
+  return {
+    drums: outputs[0],
+    bass: outputs[1],
+    other: outputs[2],
+    vocals: outputs[3],
+    guitar: outputs[4],
+    piano: outputs[5],
+  };
+}
+
 export async function separateInBrowserWithDemucs(
   audioCtx: AudioContext,
   sourceBuffer: AudioBuffer,
-  mode: "2stems" | "4stems",
+  mode: "2stems" | "4stems" | "6stems",
   onProgress: (p: BrowserAiProgress) => void
 ): Promise<BrowserSeparationResult> {
   const lowMem = isLowMemoryDevice();
+  const want6s = mode === "6stems";
+  const desiredKind: "4s" | "6s" = want6s ? "6s" : "4s";
   let baseSepPct = 15;
 
-  // 1. Load & initialize ONNX InferenceSession (auto FP16 87.5 MB on WebGPU shader-f16, FP32 fallback)
+  // Release cached session if switching between 4-stem and 6-stem ONNX models
+  if (cachedSession && cachedSessionKind !== desiredKind) {
+    await releaseCachedSession();
+  }
+
+  // 1. Load & initialize ONNX InferenceSession
   if (!cachedSession || !cachedOrt) {
     onProgress({
       phase: "cache",
       percent: 2,
-      message: "Memeriksa dukungan GPU & cache model AI...",
+      message: want6s
+        ? "Memeriksa cache model 6 Track (Gitar & Piano)..."
+        : "Memeriksa dukungan GPU & cache model AI...",
     });
 
     const isSecure = typeof self !== "undefined" && Boolean(self.isSecureContext);
     const { hasWebGpu, hasShaderF16 } = await detectWebGpuCapabilities();
     const isIsolated = typeof self !== "undefined" && Boolean(self.crossOriginIsolated);
-    const useFp16 = hasWebGpu && hasShaderF16;
-    const primarySpec: ModelSpec = useFp16 ? MODEL_FP16 : MODEL_FP32;
+    const useFp16 = !want6s && hasWebGpu && hasShaderF16;
+    const primarySpec: ModelSpec = want6s ? MODEL_6S : useFp16 ? MODEL_FP16 : MODEL_FP32;
 
     let modelBuffer: ArrayBuffer | null = await getCachedModelBuffer(primarySpec.key);
     if (!modelBuffer) {
@@ -557,7 +709,9 @@ export async function separateInBrowserWithDemucs(
     onProgress({
       phase: "init",
       percent: baseSepPct - 10,
-      message: useFp16
+      message: want6s
+        ? "Langkah 2/3 · Memuat model 6 Track lokal (Gitar & Piano, sekitar 10-20 detik)..."
+        : useFp16
         ? "Langkah 2/3 · Memuat runtime WebGPU FP16 hemat RAM (sekitar 3-10 detik)..."
         : hasWebGpu
         ? "Langkah 2/3 · Memuat runtime WebGPU & menyusun graf AI (sekitar 5-15 detik)..."
@@ -566,67 +720,100 @@ export async function separateInBrowserWithDemucs(
         : "Langkah 2/3 · Mode HTTP tidak aman (WASM lambat) — buka HTTPS untuk WebGPU cepat...",
     });
 
-    // Yield 1 frame so UI paints the status before heavy initialization
     await new Promise((r) => setTimeout(r, 30));
 
     const ort = await import("onnxruntime-web");
     cachedOrt = ort;
 
     ort.env.wasm.wasmPaths = ORT_WASM_CDN;
-    // Keep mobile WASM single-threaded to avoid SharedArrayBuffer multi-worker heap spikes
     ort.env.wasm.numThreads =
       !lowMem && isIsolated
         ? Math.min(4, Math.max(1, navigator.hardwareConcurrency || 2))
         : 1;
     ort.env.wasm.simd = true;
 
-    const baseSessionFlags: import("onnxruntime-web").InferenceSession.SessionOptions = {
-      graphOptimizationLevel: "basic",
-      enableCpuMemArena: !lowMem,
-      enableMemPattern: !lowMem,
-    };
-
-    const providers: import("onnxruntime-web").InferenceSession.ExecutionProviderConfig[] = useFp16
-      ? ["webgpu"]
-      : hasWebGpu
-      ? ["webgpu", "wasm"]
-      : ["wasm"];
-    cachedProviderLabel = useFp16
-      ? "WebGPU FP16"
-      : hasWebGpu
-      ? "WebGPU"
-      : !lowMem && isIsolated
-      ? "WASM Multi-Thread"
-      : "WASM";
-
-    try {
-      cachedSession = await ort.InferenceSession.create(modelBuffer, {
-        ...baseSessionFlags,
-        executionProviders: providers,
-      });
-    } catch {
-      if (hasWebGpu) {
-        // Release failed buffer first before attempting WASM FP32 fallback
-        modelBuffer = null;
-        cachedProviderLabel = !lowMem && isIsolated ? "WASM Multi-Thread" : "WASM";
-        let fp32Buffer: ArrayBuffer | null = await getCachedModelBuffer(MODEL_FP32.key);
-        if (!fp32Buffer) {
-          fp32Buffer = await downloadModelWithProgress(MODEL_FP32, onProgress);
-        }
-        try {
-          cachedSession = await ort.InferenceSession.create(fp32Buffer, {
-            ...baseSessionFlags,
+    if (want6s) {
+      // Verified flags for htdemucs_6s_fp16weights.onnx: disabled opt + memArena=false prevents WASM32 bad_alloc
+      const opts6s: import("onnxruntime-web").InferenceSession.SessionOptions = {
+        graphOptimizationLevel: "disabled",
+        enableCpuMemArena: false,
+        enableMemPattern: false,
+      };
+      try {
+        if (hasWebGpu) {
+          cachedProviderLabel = "WebGPU · 6 Track";
+          cachedSession = await ort.InferenceSession.create(modelBuffer, {
+            ...opts6s,
+            executionProviders: ["webgpu", "wasm"],
+          });
+        } else {
+          cachedProviderLabel = !lowMem && isIsolated ? "WASM Multi-Thread · 6 Track" : "WASM · 6 Track";
+          cachedSession = await ort.InferenceSession.create(modelBuffer, {
+            ...opts6s,
             executionProviders: ["wasm"],
           });
-        } finally {
-          fp32Buffer = null;
         }
-      } else {
-        throw new Error("Gagal menginisialisasi mesin AI ONNX di browser.");
+        cachedSessionKind = "6s";
+      } catch {
+        // Fallback to pure WASM if WebGPU rejects any op in htdemucs_6s
+        cachedProviderLabel = !lowMem && isIsolated ? "WASM Multi-Thread · 6 Track" : "WASM · 6 Track";
+        cachedSession = await ort.InferenceSession.create(modelBuffer, {
+          ...opts6s,
+          executionProviders: ["wasm"],
+        });
+        cachedSessionKind = "6s";
+      } finally {
+        modelBuffer = null;
       }
-    } finally {
-      // Release raw model ArrayBuffer immediately before running inference
-      modelBuffer = null;
+    } else {
+      const baseSessionFlags: import("onnxruntime-web").InferenceSession.SessionOptions = {
+        graphOptimizationLevel: "basic",
+        enableCpuMemArena: !lowMem,
+        enableMemPattern: !lowMem,
+      };
+
+      const providers: import("onnxruntime-web").InferenceSession.ExecutionProviderConfig[] = useFp16
+        ? ["webgpu"]
+        : hasWebGpu
+        ? ["webgpu", "wasm"]
+        : ["wasm"];
+      cachedProviderLabel = useFp16
+        ? "WebGPU FP16"
+        : hasWebGpu
+        ? "WebGPU"
+        : !lowMem && isIsolated
+        ? "WASM Multi-Thread"
+        : "WASM";
+
+      try {
+        cachedSession = await ort.InferenceSession.create(modelBuffer, {
+          ...baseSessionFlags,
+          executionProviders: providers,
+        });
+        cachedSessionKind = "4s";
+      } catch {
+        if (hasWebGpu) {
+          modelBuffer = null;
+          cachedProviderLabel = !lowMem && isIsolated ? "WASM Multi-Thread" : "WASM";
+          let fp32Buffer: ArrayBuffer | null = await getCachedModelBuffer(MODEL_FP32.key);
+          if (!fp32Buffer) {
+            fp32Buffer = await downloadModelWithProgress(MODEL_FP32, onProgress);
+          }
+          try {
+            cachedSession = await ort.InferenceSession.create(fp32Buffer, {
+              ...baseSessionFlags,
+              executionProviders: ["wasm"],
+            });
+            cachedSessionKind = "4s";
+          } finally {
+            fp32Buffer = null;
+          }
+        } else {
+          throw new Error("Gagal menginisialisasi mesin AI ONNX di browser.");
+        }
+      } finally {
+        modelBuffer = null;
+      }
     }
   } else {
     baseSepPct = 10;
@@ -643,28 +830,37 @@ export async function separateInBrowserWithDemucs(
     await resampleToStereo44100(sourceBuffer);
 
   // 3. Run zero-leak HTDemucs AI inference in browser
-  const collapseToTwo = lowMem && mode === "2stems";
-  const separated = await runZeroLeakSeparate(
-    cachedOrt,
-    cachedSession,
-    resampled.left,
-    resampled.right,
-    collapseToTwo,
-    lowMem,
-    (currentSegment, totalSegments) => {
-      const span = 99 - baseSepPct;
-      const uiPct = Math.min(99, Math.round(baseSepPct + (currentSegment / totalSegments) * span));
-      onProgress({
-        phase: "separate",
-        percent: uiPct,
-        message: `Langkah 3/3 · Memisahkan audio (${cachedProviderLabel}) — bagian ${currentSegment}/${totalSegments}`,
-      });
-    }
-  );
-  // Release resampled input buffer immediately
+  const collapseToTwo = !want6s && lowMem && mode === "2stems";
+  const onSeg = (currentSegment: number, totalSegments: number) => {
+    const span = 99 - baseSepPct;
+    const uiPct = Math.min(99, Math.round(baseSepPct + (currentSegment / totalSegments) * span));
+    onProgress({
+      phase: "separate",
+      percent: uiPct,
+      message: `Langkah 3/3 · Memisahkan audio (${cachedProviderLabel}) — bagian ${currentSegment}/${totalSegments}`,
+    });
+  };
+
+  const separated = want6s
+    ? await runZeroLeakSeparate6s(
+        cachedOrt,
+        cachedSession,
+        resampled.left,
+        resampled.right,
+        lowMem,
+        onSeg
+      )
+    : await runZeroLeakSeparate(
+        cachedOrt,
+        cachedSession,
+        resampled.left,
+        resampled.right,
+        collapseToTwo,
+        lowMem,
+        onSeg
+      );
   resampled = null;
 
-  // On mobile / low-memory devices, release the ONNX session BEFORE allocating AudioBuffers
   if (lowMem) {
     onProgress({
       phase: "separate",
@@ -702,15 +898,12 @@ export async function separateInBrowserWithDemucs(
     );
     const tracks2: StemTrack[] = [vocalsTrack, instrumentalTrack];
 
-    onProgress({
-      phase: "done",
-      percent: 100,
-      message: "Pemisahan AI selesai.",
-    });
+    onProgress({ phase: "done", percent: 100, message: "Pemisahan AI selesai." });
     return {
       tracks: tracks2,
       tracks2,
       tracks4: null,
+      tracks6: null,
       provider: cachedProviderLabel,
       lowMemory: true,
     };
@@ -720,6 +913,57 @@ export async function separateInBrowserWithDemucs(
   const bassRaw = separated.bass!;
   const otherRaw = separated.other!;
 
+  if (want6s && separated.guitar && separated.piano) {
+    const guitarRaw = separated.guitar;
+    const pianoRaw = separated.piano;
+    const vocalsTrack = makeTrack("vocals", separated.vocals.left, separated.vocals.right);
+    const drumsTrack = makeTrack("drums", drumsRaw.left, drumsRaw.right);
+    const bassTrack = makeTrack("bass", bassRaw.left, bassRaw.right);
+    const guitarTrack = makeTrack("guitar", guitarRaw.left, guitarRaw.right);
+    const pianoTrack = makeTrack("piano", pianoRaw.left, pianoRaw.right);
+    const otherTrack = makeTrack("other", otherRaw.left, otherRaw.right);
+
+    const len = separated.vocals.left.length;
+    const other4L = new Float32Array(len);
+    const other4R = new Float32Array(len);
+    const instL = new Float32Array(len);
+    const instR = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+      const oL = guitarRaw.left[i] + pianoRaw.left[i] + otherRaw.left[i];
+      const oR = guitarRaw.right[i] + pianoRaw.right[i] + otherRaw.right[i];
+      other4L[i] = Math.max(-1, Math.min(1, oL));
+      other4R[i] = Math.max(-1, Math.min(1, oR));
+      instL[i] = Math.max(-1, Math.min(1, drumsRaw.left[i] + bassRaw.left[i] + oL));
+      instR[i] = Math.max(-1, Math.min(1, drumsRaw.right[i] + bassRaw.right[i] + oR));
+    }
+
+    const tracks6: StemTrack[] = [
+      { ...vocalsTrack },
+      { ...drumsTrack },
+      { ...bassTrack },
+      guitarTrack,
+      pianoTrack,
+      otherTrack,
+    ];
+    const tracks4: StemTrack[] = [
+      { ...vocalsTrack },
+      { ...drumsTrack },
+      { ...bassTrack },
+      makeTrack("other", other4L, other4R),
+    ];
+    const tracks2: StemTrack[] = [{ ...vocalsTrack }, makeTrack("instrumental", instL, instR)];
+
+    onProgress({ phase: "done", percent: 100, message: "Pemisahan 6 Track AI selesai." });
+    return {
+      tracks: tracks6,
+      tracks2,
+      tracks4,
+      tracks6,
+      provider: cachedProviderLabel,
+      lowMemory: lowMem,
+    };
+  }
+
   if (lowMem) {
     const tracks4: StemTrack[] = [
       makeTrack("vocals", separated.vocals.left, separated.vocals.right),
@@ -727,21 +971,18 @@ export async function separateInBrowserWithDemucs(
       makeTrack("bass", bassRaw.left, bassRaw.right),
       makeTrack("other", otherRaw.left, otherRaw.right),
     ];
-    onProgress({
-      phase: "done",
-      percent: 100,
-      message: "Pemisahan AI selesai.",
-    });
+    onProgress({ phase: "done", percent: 100, message: "Pemisahan AI selesai." });
     return {
       tracks: tracks4,
       tracks2: null,
       tracks4,
+      tracks6: null,
       provider: cachedProviderLabel,
       lowMemory: true,
     };
   }
 
-  // Desktop path: build both 4-stem and 2-stem views for instant 0ms switching
+  // Desktop 4-stem path: build both 4-stem and 2-stem views for instant 0ms switching
   const vocalsTrack = makeTrack("vocals", separated.vocals.left, separated.vocals.right);
   const drumsTrack = makeTrack("drums", drumsRaw.left, drumsRaw.right);
   const bassTrack = makeTrack("bass", bassRaw.left, bassRaw.right);
@@ -760,11 +1001,7 @@ export async function separateInBrowserWithDemucs(
   const tracks4: StemTrack[] = [{ ...vocalsTrack }, drumsTrack, bassTrack, otherTrack];
   const tracks = mode === "2stems" ? tracks2 : tracks4;
 
-  onProgress({
-    phase: "done",
-    percent: 100,
-    message: "Pemisahan AI selesai.",
-  });
+  onProgress({ phase: "done", percent: 100, message: "Pemisahan AI selesai." });
 
-  return { tracks, tracks2, tracks4, provider: cachedProviderLabel, lowMemory: false };
+  return { tracks, tracks2, tracks4, tracks6: null, provider: cachedProviderLabel, lowMemory: false };
 }
