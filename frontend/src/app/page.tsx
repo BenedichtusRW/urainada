@@ -285,6 +285,7 @@ export default function UraiNadaPage() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showCloudConfirmModal, setShowCloudConfirmModal] = useState(false);
   const [showMobileLocalWarning, setShowMobileLocalWarning] = useState(false);
+  const [showProResetConfirmModal, setShowProResetConfirmModal] = useState(false);
   const [playlistPlaying, setPlaylistPlaying] = useState(false);
   const [playlistQueueCount, setPlaylistQueueCount] = useState(0);
   const [completionModal, setCompletionModal] = useState<{
@@ -986,6 +987,10 @@ export default function UraiNadaPage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && showProResetConfirmModal) {
+        setShowProResetConfirmModal(false);
+        return;
+      }
       if (e.key === "Escape" && completionModal) {
         setCompletionModal(null);
         return;
@@ -997,6 +1002,7 @@ export default function UraiNadaPage() {
         showSettingsModal ||
         showCloudConfirmModal ||
         showMobileLocalWarning ||
+        showProResetConfirmModal ||
         completionModal !== null ||
         e.ctrlKey ||
         e.metaKey ||
@@ -1055,6 +1061,7 @@ export default function UraiNadaPage() {
     showSettingsModal,
     showCloudConfirmModal,
     showMobileLocalWarning,
+    showProResetConfirmModal,
     completionModal,
   ]);
 
@@ -4687,6 +4694,10 @@ export default function UraiNadaPage() {
                             <button
                               type="button"
                               onClick={() => {
+                                if (editedProTrackCount > 0) {
+                                  setShowProResetConfirmModal(true);
+                                  return;
+                                }
                                 setCutterScope("global");
                                 setProLockNotice(false);
                               }}
@@ -5927,6 +5938,75 @@ export default function UraiNadaPage() {
                 }}
               >
                 Lanjut AI Lokal
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PRO-TO-GLOBAL CUTTER SWITCH CONFIRMATION MODAL */}
+      {showProResetConfirmModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
+          style={{ backgroundColor: "rgba(0,0,0,0.52)" }}
+          onClick={() => setShowProResetConfirmModal(false)}
+        >
+          <div
+            className="w-full max-w-sm space-y-4 rounded-3xl border p-5"
+            style={{
+              backgroundColor: "var(--bg-panel)",
+              borderColor: "var(--border-subtle)",
+              boxShadow: "var(--shadow-card)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <Scissors className="h-4 w-4 shrink-0" style={{ color: "var(--accent-text)" }} />
+                <h3 className="text-sm font-extrabold">Pindah ke Mode Semua Track?</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowProResetConfirmModal(false)}
+                className="rounded-lg p-1 opacity-70 transition hover:opacity-100"
+                aria-label="Tutup"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+              Potongan khusus pada{" "}
+              <strong style={{ color: "var(--text-main)" }}>{editedProTrackCount} track</strong> di
+              Mode Pro akan dihapus dan dikembalikan penuh mengikuti mode{" "}
+              <strong style={{ color: "var(--text-main)" }}>Semua Track</strong>.
+            </p>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowProResetConfirmModal(false)}
+                className="rounded-xl border px-3 py-2 text-xs font-bold transition hover:opacity-85"
+                style={{
+                  backgroundColor: "var(--bg-subtle)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-main)",
+                }}
+              >
+                Tidak, Tetap Pro
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleResetAllTrackEdits();
+                  setCutterScope("global");
+                  setProLockNotice(false);
+                  setShowProResetConfirmModal(false);
+                }}
+                className="rounded-xl px-3 py-2 text-xs font-bold text-white transition hover:opacity-90"
+                style={{ backgroundColor: "#dc2626" }}
+              >
+                Ya, Reset &amp; Pindah
               </button>
             </div>
           </div>
