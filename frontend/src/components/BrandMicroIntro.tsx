@@ -2,10 +2,10 @@
 
 import { useEffect, useState } from "react";
 
-const INTRO_SESSION_KEY = "urainada_intro_seen_v1";
+const INTRO_SESSION_KEY = "urainada_intro_seen_v2";
 
 /**
- * 0.75s Kinetic SVG Micro-Signature Intro for UraiNada:
+ * 1.9s (0.4x Slow-Mo) Kinetic SVG Micro-Signature Intro for UraiNada:
  * - Renders nothing during SSR (0 SEO/LCP penalty).
  * - Plays once per browser tab session (never interrupts F5 while editing).
  * - Draws the exact permanent D1 logo strokes (U white -> n gold) via pure CSS.
@@ -28,7 +28,7 @@ export default function BrandMicroIntro() {
     setVisible(true);
     const timer = window.setTimeout(() => {
       setVisible(false);
-    }, 820);
+    }, 1980);
 
     return () => window.clearTimeout(timer);
   }, []);
