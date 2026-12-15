@@ -113,13 +113,20 @@ interface PublicStats {
   exports: number;
 }
 
-const DEFAULT_API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:7860";
+const DEFAULT_API_BASE =
+  process.env.NEXT_PUBLIC_API_BASE_URL ||
+  "https://benedichtusrw--urainada-gpu-api-web.us-east.modal.run";
 const HISTORY_KEY = "urainada_history_v1";
 const THEME_KEY = "urainada_theme_v1";
 const VIEW_KEY = "urainada_view_v1";
-const ENGINE_KEY = "urainada_engine_v1";
+const ENGINE_KEY = "urainada_engine_v2";
 const LOCAL_STATS_KEY = "urainada_local_stats_v1";
 const VISIT_SESSION_KEY = "urainada_visit_counted_v1";
+
+function isLikelyMobileDevice(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+}
 
 function formatStatCount(n: number): string {
   return n.toLocaleString("id-ID");
@@ -208,8 +215,8 @@ export default function UraiNadaPage() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showAdvancedServer, setShowAdvancedServer] = useState(false);
 
-  // Engine & Server Config (Default: 100% Free Browser AI — Zero Server Needed!)
-  const [engineSource, setEngineSource] = useState<EngineSource>("browser");
+  // Engine & Server Config (Default: Cloud Serverless AI — 0% AI RAM on Mobile, 2/4/6 Track)
+  const [engineSource, setEngineSource] = useState<EngineSource>("server");
   const [modelCached, setModelCached] = useState(false);
   const [modelSizeLabel, setModelSizeLabel] = useState("~88 MB");
   const [modelVariant, setModelVariant] = useState<"fp16" | "fp32">("fp16");
@@ -427,7 +434,7 @@ export default function UraiNadaPage() {
     setServerHealth("checking");
     try {
       const controller = new AbortController();
-      const t = setTimeout(() => controller.abort(), 4500);
+      const t = setTimeout(() => controller.abort(), 15000);
       const res = await fetch(`${normalizedBaseUrl}/`, { signal: controller.signal });
       clearTimeout(t);
       if (res.ok) {
@@ -696,9 +703,18 @@ export default function UraiNadaPage() {
   };
 
   const loadRemoteStems = useCallback(
-    async (stemMap: Record<string, string>, title: string) => {
+    async (
+      stemMap: Record<string, string>,
+      title: string
+    ): Promise<{ loaded: StemTrack[]; detected: AudioMetrics; maxDur: number } | null> => {
       const eng = engineRef.current;
-      if (!eng) return;
+      if (!eng) return null;
+
+      const lowMem = isLikelyMobileDevice();
+      if (lowMem) {
+        // Free original decoded buffer (~45 MB) before loading separated stems on mobile
+        sourceBufferRef.current = null;
+      }
 
       setIsLoadingAudio(true);
       setErrorMessage(null);
@@ -718,32 +734,41 @@ export default function UraiNadaPage() {
 
         if (entries.length === 0) throw new Error("Hasil pemisahan tidak ditemukan.");
 
-        const loaded: StemTrack[] = await Promise.all(
-          entries.map(async ([key, relOrAbsUrl]) => {
-            const fullUrl = relOrAbsUrl.startsWith("http")
-              ? relOrAbsUrl
-              : `${normalizedBaseUrl}${relOrAbsUrl}`;
-            const res = await fetch(fullUrl, { headers: buildAuthHeaders() });
-            if (!res.ok) throw new Error(`Gagal memuat track ${key} (HTTP ${res.status})`);
-            const buf = await res.arrayBuffer();
-            const decoded = await eng.decodeArrayBuffer(buf);
-            const preset = STEM_PRESETS[key];
-            return {
-              key,
-              label: preset.label,
-              subtitle: preset.subtitle,
-              color: preset.color,
-              downloadUrl: fullUrl,
-              downloadName: preset.downloadName,
-              buffer: decoded,
-              peaks: extractPeaks(decoded, 640),
-              volume: 0.95,
-              pan: 0,
-              muted: false,
-              solo: false,
-            };
-          })
-        );
+        const fetchAndDecode = async ([key, relOrAbsUrl]: [StemKey, string]): Promise<StemTrack> => {
+          const fullUrl = relOrAbsUrl.startsWith("http")
+            ? relOrAbsUrl
+            : `${normalizedBaseUrl}${relOrAbsUrl}`;
+          const res = await fetch(fullUrl, { headers: buildAuthHeaders() });
+          if (!res.ok) throw new Error(`Gagal memuat track ${key} (HTTP ${res.status})`);
+          const buf = await res.arrayBuffer();
+          const decoded = await eng.decodeArrayBuffer(buf);
+          const preset = STEM_PRESETS[key];
+          return {
+            key,
+            label: preset.label,
+            subtitle: preset.subtitle,
+            color: preset.color,
+            downloadUrl: fullUrl,
+            downloadName: preset.downloadName,
+            buffer: decoded,
+            peaks: extractPeaks(decoded, 640),
+            volume: 0.95,
+            pan: 0,
+            muted: false,
+            solo: false,
+          };
+        };
+
+        let loaded: StemTrack[];
+        if (lowMem) {
+          // Decode sequentially on mobile so peak WebAudio decode RAM stays minimal
+          loaded = [];
+          for (const entry of entries) {
+            loaded.push(await fetchAndDecode(entry));
+          }
+        } else {
+          loaded = await Promise.all(entries.map(fetchAndDecode));
+        }
 
         const maxDur = loaded.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
         const refBuf =
@@ -763,14 +788,160 @@ export default function UraiNadaPage() {
         setProjectSource("TERPISAH");
         setWorkspaceView("mixer");
         setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
+        return { loaded, detected, maxDur };
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : "Gagal memuat hasil dari server.");
+        return null;
       } finally {
         setIsLoadingAudio(false);
       }
     },
     [normalizedBaseUrl, buildAuthHeaders]
   );
+
+  const runBrowserSeparation = async (
+    targetFile: File,
+    overrideBuffer: AudioBuffer | null,
+    targetMode: SeparationMode,
+    introMessage = "Menyiapkan AI HTDemucs di browser..."
+  ) => {
+    const modeForBrowser: "2stems" | "4stems" = targetMode === "2stems" ? "2stems" : "4stems";
+    const fileKey = getFileCacheKey(targetFile);
+
+    const existingCache =
+      separatedCacheRef.current?.fileKey === fileKey ? separatedCacheRef.current : null;
+    const cachedList = existingCache
+      ? modeForBrowser === "2stems"
+        ? existingCache.tracks2
+        : existingCache.tracks4
+      : null;
+    if (cachedList) {
+      const eng = engineRef.current;
+      const cachedTracks = cachedList.map((t) => ({ ...t }));
+      const maxDur = cachedTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
+      eng?.setTracks(cachedTracks);
+      setTracks(cachedTracks);
+      setDuration(maxDur);
+      setCurrentTime(0);
+      setTrimStart(0);
+      setTrimEnd(maxDur);
+      setProjectTitle(targetFile.name);
+      setProjectSource("TERPISAH");
+      setWorkspaceView("mixer");
+      setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
+      setJobStatus("done");
+      setProgressPercent(100);
+      setStatusMessage(
+        modeForBrowser === "2stems"
+          ? "Siap instan (2 Track: Vokal & Instrumen)."
+          : "Siap instan (4 Track: Vokal, Drum, Bass, Instrumen)."
+      );
+      return;
+    }
+
+    setElapsedSec(0);
+    setProgressPercent(2);
+    elapsedTimerRef.current = setInterval(() => {
+      setElapsedSec((prev) => prev + 1);
+    }, 1000);
+
+    setJobStatus("processing");
+    setStatusMessage(introMessage);
+    try {
+      const eng = engineRef.current;
+      if (!eng) throw new Error("Mesin audio belum siap.");
+      eng.pause();
+      setIsPlaying(false);
+
+      let srcBuf = overrideBuffer ?? sourceBufferRef.current;
+      if (!srcBuf) {
+        const arr = await targetFile.arrayBuffer();
+        srcBuf = await eng.decodeArrayBuffer(arr);
+        sourceBufferRef.current = srcBuf;
+      }
+
+      const result = await separateInBrowserWithDemucs(
+        eng.ensureContext(),
+        srcBuf,
+        modeForBrowser,
+        (p) => {
+          setProgressPercent(p.percent);
+          setStatusMessage(p.message);
+        }
+      );
+
+      stopTimers();
+      setModelCached(true);
+
+      if (result.lowMemory) {
+        sourceBufferRef.current = null;
+      }
+
+      const prevSame =
+        separatedCacheRef.current?.fileKey === fileKey ? separatedCacheRef.current : null;
+      separatedCacheRef.current = {
+        fileKey,
+        tracks2: result.tracks2 ?? prevSame?.tracks2 ?? null,
+        tracks4: result.tracks4 ?? prevSame?.tracks4 ?? null,
+      };
+
+      const chosenList =
+        (separationModeRef.current === "2stems" ? result.tracks2 : result.tracks4) ?? result.tracks;
+      const activeTracks = chosenList.map((t) => ({ ...t }));
+
+      const maxDur = activeTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
+      eng.setTracks(activeTracks);
+      setTracks(activeTracks);
+      setDuration(maxDur);
+      setCurrentTime(0);
+      setTrimStart(0);
+      setTrimEnd(maxDur);
+      setProjectTitle(targetFile.name);
+      setProjectSource("TERPISAH");
+      setWorkspaceView("mixer");
+      setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
+      setJobStatus("done");
+      setProgressPercent(100);
+      setStatusMessage(
+        result.lowMemory
+          ? `Selesai (Mode Hemat RAM · ${result.provider}).`
+          : `Selesai dipisahkan di browser (${result.provider}).`
+      );
+      void recordPublicStat("separate");
+
+      const refBuf =
+        activeTracks.find((t) => t.key === "drums" || t.key === "instrumental")?.buffer ??
+        activeTracks[0].buffer;
+      const detectedMeta = analyzeAudioMetrics(refBuf);
+      setMetrics(detectedMeta);
+      setCustomBpm(detectedMeta.bpm);
+
+      if (result.tracks4 && (!result.lowMemory || maxDur <= 90)) {
+        const tracksToSave = result.tracks4;
+        const prefMode = separationModeRef.current === "2stems" ? "2stems" : "4stems";
+        setTimeout(() => {
+          void saveLocalHistorySession({
+            fileName: targetFile.name,
+            fileKey,
+            preferredMode: prefMode,
+            duration: maxDur,
+            bpm: detectedMeta.bpm,
+            musicalKey: detectedMeta.musicalKey,
+            tracks4: tracksToSave,
+          }).then((updatedList) => setLocalHistory(updatedList));
+        }, 700);
+      }
+    } catch (err) {
+      stopTimers();
+      setJobStatus("error");
+      setProgressPercent(0);
+      setErrorMessage(
+        err instanceof Error
+          ? `Pemisahan di browser gagal: ${err.message}`
+          : "Gagal menjalankan pemisahan AI di browser."
+      );
+    }
+  };
 
   const executeSeparation = async (
     targetFile: File,
@@ -780,155 +951,15 @@ export default function UraiNadaPage() {
     stopTimers();
     setErrorMessage(null);
 
-    // --- JALUR 1 (DEFAULT): 100% AI DI BROWSER (HTDemucs ONNX WebGPU / WASM) ---
+    // --- JALUR OPSIONAL: AI LOKAL DI BROWSER (WebGPU FP16 / WASM) ---
     if (engineSource === "browser") {
-      const modeForBrowser: "2stems" | "4stems" =
-        targetMode === "2stems" ? "2stems" : "4stems";
-      const fileKey = getFileCacheKey(targetFile);
-
-      // Instant switch if this exact file & mode was already separated in this session
-      const existingCache =
-        separatedCacheRef.current?.fileKey === fileKey ? separatedCacheRef.current : null;
-      const cachedList = existingCache
-        ? modeForBrowser === "2stems"
-          ? existingCache.tracks2
-          : existingCache.tracks4
-        : null;
-      if (cachedList) {
-        const eng = engineRef.current;
-        const cachedTracks = cachedList.map((t) => ({ ...t }));
-        const maxDur = cachedTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
-        eng?.setTracks(cachedTracks);
-        setTracks(cachedTracks);
-        setDuration(maxDur);
-        setCurrentTime(0);
-        setTrimStart(0);
-        setTrimEnd(maxDur);
-        setProjectTitle(targetFile.name);
-        setProjectSource("TERPISAH");
-        setWorkspaceView("mixer");
-        setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
-        setJobStatus("done");
-        setProgressPercent(100);
-        setStatusMessage(
-          modeForBrowser === "2stems"
-            ? "Siap instan (2 Track: Vokal & Instrumen)."
-            : "Siap instan (4 Track: Vokal, Drum, Bass, Instrumen)."
-        );
-        return;
-      }
-
-      setElapsedSec(0);
-      setProgressPercent(2);
-      elapsedTimerRef.current = setInterval(() => {
-        setElapsedSec((prev) => prev + 1);
-      }, 1000);
-
-      setJobStatus("processing");
-      setStatusMessage("Menyiapkan AI HTDemucs di browser...");
-      try {
-        const eng = engineRef.current;
-        if (!eng) throw new Error("Mesin audio belum siap.");
-        eng.pause();
-        setIsPlaying(false);
-
-        let srcBuf = overrideBuffer ?? sourceBufferRef.current;
-        if (!srcBuf) {
-          const arr = await targetFile.arrayBuffer();
-          srcBuf = await eng.decodeArrayBuffer(arr);
-          sourceBufferRef.current = srcBuf;
-        }
-
-        const result = await separateInBrowserWithDemucs(
-          eng.ensureContext(),
-          srcBuf,
-          modeForBrowser,
-          (p) => {
-            setProgressPercent(p.percent);
-            setStatusMessage(p.message);
-          }
-        );
-
-        stopTimers();
-        setModelCached(true);
-
-        if (result.lowMemory) {
-          // Release raw decoded source buffer (~85 MB) to keep mobile RAM low
-          sourceBufferRef.current = null;
-        }
-
-        const prevSame =
-          separatedCacheRef.current?.fileKey === fileKey ? separatedCacheRef.current : null;
-        separatedCacheRef.current = {
-          fileKey,
-          tracks2: result.tracks2 ?? prevSame?.tracks2 ?? null,
-          tracks4: result.tracks4 ?? prevSame?.tracks4 ?? null,
-        };
-
-        const chosenList =
-          (separationModeRef.current === "2stems" ? result.tracks2 : result.tracks4) ??
-          result.tracks;
-        const activeTracks = chosenList.map((t) => ({ ...t }));
-
-        const maxDur = activeTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
-        eng.setTracks(activeTracks);
-        setTracks(activeTracks);
-        setDuration(maxDur);
-        setCurrentTime(0);
-        setTrimStart(0);
-        setTrimEnd(maxDur);
-        setProjectTitle(targetFile.name);
-        setProjectSource("TERPISAH");
-        setWorkspaceView("mixer");
-        setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
-        setJobStatus("done");
-        setProgressPercent(100);
-        setStatusMessage(
-          result.lowMemory
-            ? `Selesai (Mode Hemat RAM · ${result.provider}).`
-            : `Selesai dipisahkan di browser (${result.provider}).`
-        );
-        void recordPublicStat("separate");
-
-        const refBuf =
-          activeTracks.find((t) => t.key === "drums" || t.key === "instrumental")?.buffer ??
-          activeTracks[0].buffer;
-        const detectedMeta = analyzeAudioMetrics(refBuf);
-        setMetrics(detectedMeta);
-        setCustomBpm(detectedMeta.bpm);
-
-        // Save permanent IndexedDB history after GC settles (skip heavy 4-WAV write on long mobile songs)
-        if (result.tracks4 && (!result.lowMemory || maxDur <= 90)) {
-          const tracksToSave = result.tracks4;
-          const prefMode = separationModeRef.current === "2stems" ? "2stems" : "4stems";
-          setTimeout(() => {
-            void saveLocalHistorySession({
-              fileName: targetFile.name,
-              fileKey,
-              preferredMode: prefMode,
-              duration: maxDur,
-              bpm: detectedMeta.bpm,
-              musicalKey: detectedMeta.musicalKey,
-              tracks4: tracksToSave,
-            }).then((updatedList) => setLocalHistory(updatedList));
-          }, 700);
-        }
-      } catch (err) {
-        stopTimers();
-        setJobStatus("error");
-        setProgressPercent(0);
-        setErrorMessage(
-          err instanceof Error
-            ? `Pemisahan di browser gagal: ${err.message}`
-            : "Gagal menjalankan pemisahan AI di browser."
-        );
-      }
+      await runBrowserSeparation(targetFile, overrideBuffer, targetMode);
       return;
     }
 
-    // --- JALUR 2 (OPSIONAL): SERVER BACKEND EKSTERNAL ---
+    // --- JALUR UTAMA (DEFAULT): SERVER CLOUD AI (RINGAN DI HP · 2/4/6 TRACK) ---
     setElapsedSec(0);
-    setProgressPercent(2);
+    setProgressPercent(8);
     elapsedTimerRef.current = setInterval(() => {
       setElapsedSec((prev) => prev + 1);
     }, 1000);
@@ -943,6 +974,9 @@ export default function UraiNadaPage() {
     setStatusMessage(`Mengunggah lagu untuk ${modeLabel}...`);
 
     try {
+      engineRef.current?.pause();
+      setIsPlaying(false);
+
       const formData = new FormData();
       formData.append("file", targetFile);
       formData.append("mode", targetMode);
@@ -955,16 +989,33 @@ export default function UraiNadaPage() {
 
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
+        const isTransientOrQuota = res.status >= 500 || res.status === 402 || res.status === 429;
+        if (isTransientOrQuota && !isLikelyMobileDevice()) {
+          stopTimers();
+          await runBrowserSeparation(
+            targetFile,
+            overrideBuffer,
+            targetMode,
+            "Server cloud sedang sibuk — beralih otomatis ke AI Browser..."
+          );
+          return;
+        }
         throw new Error(errBody.detail || `Permintaan ditolak (HTTP ${res.status})`);
       }
 
+      setServerHealth("online");
       const data = await res.json();
       const jobId: string = data.job_id;
       setJobStatus("queued");
-      setProgressPercent(25);
-      setStatusMessage("Lagu diterima. Menunggu antrean...");
+      setProgressPercent(22);
+      setStatusMessage("Lagu diterima. Menyiapkan mesin pemisah audio cloud...");
 
+      let pollTick = 0;
+      let isPolling = false;
       pollTimerRef.current = setInterval(async () => {
+        if (isPolling) return;
+        isPolling = true;
+        pollTick += 1;
         try {
           const statusRes = await fetch(`${normalizedBaseUrl}/api/status/${jobId}`, {
             headers: buildAuthHeaders(),
@@ -974,17 +1025,17 @@ export default function UraiNadaPage() {
 
           if (job.status === "queued") {
             setJobStatus("queued");
-            setProgressPercent(35);
-            setStatusMessage("Menunggu giliran di server...");
+            setProgressPercent((prev) => Math.min(44, Math.max(prev, 22 + pollTick * 3)));
+            setStatusMessage("Menyiapkan mesin pemisah audio cloud...");
           } else if (job.status === "processing") {
             setJobStatus("processing");
-            setProgressPercent(65);
-            setStatusMessage("Sedang memisahkan suara penyanyi dan instrumen...");
+            setProgressPercent((prev) => Math.min(92, Math.max(prev + 2, 52)));
+            setStatusMessage("Memisahkan vokal dan instrumen di server cloud...");
           } else if (job.status === "done") {
             stopTimers();
             setJobStatus("done");
-            setProgressPercent(100);
-            setStatusMessage("Selesai. Menyiapkan track audio...");
+            setProgressPercent(96);
+            setStatusMessage("Selesai dipisahkan. Mengunduh hasil track audio...");
 
             const stemMap: Record<string, string> = job.stems ? { ...job.stems } : {};
             if (!stemMap.instrumental && job.instrumental_url) stemMap.instrumental = job.instrumental_url;
@@ -1010,8 +1061,25 @@ export default function UraiNadaPage() {
               return next;
             });
 
-            await loadRemoteStems(stemMap, targetFile.name);
+            const loadedResult = await loadRemoteStems(stemMap, targetFile.name);
+            setProgressPercent(100);
+            setStatusMessage("Selesai. Semua track audio siap diputar.");
             void recordPublicStat("separate");
+
+            if (loadedResult && targetMode === "4stems" && !isLikelyMobileDevice()) {
+              const fileKey = getFileCacheKey(targetFile);
+              setTimeout(() => {
+                void saveLocalHistorySession({
+                  fileName: targetFile.name,
+                  fileKey,
+                  preferredMode: "4stems",
+                  duration: loadedResult.maxDur,
+                  bpm: loadedResult.detected.bpm,
+                  musicalKey: loadedResult.detected.musicalKey,
+                  tracks4: loadedResult.loaded,
+                }).then((updatedList) => setLocalHistory(updatedList));
+              }, 700);
+            }
           } else if (job.status === "error") {
             stopTimers();
             setJobStatus("error");
@@ -1023,16 +1091,28 @@ export default function UraiNadaPage() {
           setJobStatus("error");
           setProgressPercent(0);
           setErrorMessage(err instanceof Error ? err.message : "Koneksi ke server terputus.");
+        } finally {
+          isPolling = false;
         }
-      }, 2500);
+      }, 1500);
     } catch (err) {
       stopTimers();
+      const isNetworkFailure = err instanceof TypeError;
+      if (isNetworkFailure && !isLikelyMobileDevice()) {
+        await runBrowserSeparation(
+          targetFile,
+          overrideBuffer,
+          targetMode,
+          "Server cloud tidak terjangkau — beralih otomatis ke AI Browser..."
+        );
+        return;
+      }
       setJobStatus("error");
       setProgressPercent(0);
       setErrorMessage(
         err instanceof Error
-          ? `${err.message} — Server kustom belum aktif. Kembalikan ke pemrosesan lokal di menu Pengaturan.`
-          : "Server kustom belum dapat dihubungi."
+          ? err.message
+          : "Server cloud belum dapat dihubungi. Coba lagi sebentar atau ganti mode di Pengaturan."
       );
     }
   };
@@ -1560,7 +1640,7 @@ export default function UraiNadaPage() {
                     id: "2stems" as const,
                     title: "Karaoke & Vokal",
                     count: "2 Track",
-                    desc: "Suara penyanyi & musik latar terpisah bersih langsung di browser.",
+                    desc: "Suara penyanyi & musik latar terpisah bersih dan ringan di HP.",
                   },
                   {
                     id: "4stems" as const,
@@ -1574,7 +1654,7 @@ export default function UraiNadaPage() {
                           id: "6stems" as const,
                           title: "Studio Lengkap",
                           count: "6 Track",
-                          desc: "Tambah pisahan khusus Gitar dan Piano (via server).",
+                          desc: "Tambah pisahan khusus Gitar dan Piano secara terpisah.",
                         },
                       ]
                     : []),
@@ -2547,7 +2627,7 @@ export default function UraiNadaPage() {
                           className="mt-1.5 max-w-md text-xs leading-relaxed sm:text-sm"
                           style={{ color: "var(--text-muted)" }}
                         >
-                          Seret file lagu ke sini atau klik tombol di bawah. Mendukung MP3, WAV, FLAC, OGG, dan M4A hingga 50 MB — 100% diproses di perangkat Anda.
+                          Seret file lagu ke sini atau klik tombol di bawah. Mendukung MP3, WAV, FLAC, OGG, dan M4A hingga 50 MB — ringan untuk HP maupun laptop.
                         </p>
 
                         {/* Compact Mode Picker inside Empty State (Zero duplicate top toolbar!) */}
@@ -3444,9 +3524,9 @@ export default function UraiNadaPage() {
               <div className="flex items-center gap-2.5">
                 <Cpu className="h-5 w-5" style={{ color: "var(--accent)" }} />
                 <div>
-                  <h2 className="text-base font-bold">Privasi & Penyimpanan</h2>
+                  <h2 className="text-base font-bold">Mesin AI & Privasi</h2>
                   <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-                    Pemrosesan audio lokal di perangkat dan cache model
+                    Pilih mode pemrosesan cloud atau lokal serta kelola cache
                   </p>
                 </div>
               </div>
@@ -3460,50 +3540,108 @@ export default function UraiNadaPage() {
               </button>
             </div>
 
-            {/* Local AI Model Status & Cache Control */}
-            <div
-              className="space-y-3 rounded-2xl border p-4 text-xs"
-              style={{
-                backgroundColor: "var(--bg-canvas)",
-                borderColor: "var(--border-subtle)",
-              }}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-bold">
-                  Status Model Pemisah Audio ({modelVariant === "fp16" ? "FP16 Cepat" : "FP32"})
-                </span>
-                <span
-                  className="rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold"
-                  style={{
-                    backgroundColor: modelCached ? "rgba(16,185,129,0.15)" : "var(--bg-subtle)",
-                    color: modelCached ? "#10b981" : "var(--text-muted)",
-                  }}
-                >
-                  {modelCached ? "SIAP DI PERANGKAT" : `UNDUH SAAT PAKAI (${modelSizeLabel})`}
-                </span>
-              </div>
-              <p className="leading-relaxed" style={{ color: "var(--text-muted)" }}>
-                Model AI ({modelSizeLabel}) hanya diunduh satu kali saat pemisahan pertama, lalu disimpan otomatis di penyimpanan browser agar pemakaian berikutnya lebih cepat dan hemat kuota.
-              </p>
-              {modelCached && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await clearBrowserModelCache();
-                    setModelCached(false);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition hover:opacity-85"
-                  style={{
-                    backgroundColor: "var(--bg-panel)",
-                    borderColor: "var(--border-subtle)",
-                    color: "var(--accent)",
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Hapus Cache Model ({modelSizeLabel})
-                </button>
-              )}
+            {/* Primary Engine Selector */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setEngineSource("server")}
+                className="rounded-2xl border p-3 text-left transition"
+                style={{
+                  backgroundColor: engineSource === "server" ? "var(--accent-soft)" : "var(--bg-canvas)",
+                  borderColor: engineSource === "server" ? "var(--accent)" : "var(--border-subtle)",
+                }}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-bold">Cloud AI (Default)</span>
+                  <span
+                    className="rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold"
+                    style={{
+                      backgroundColor:
+                        serverHealth === "online" ? "rgba(16,185,129,0.15)" : "var(--bg-subtle)",
+                      color: serverHealth === "online" ? "#10b981" : "var(--text-muted)",
+                    }}
+                  >
+                    {serverHealth === "online" ? "SIAP" : serverHealth === "offline" ? "OFFLINE" : "..."}
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] leading-snug" style={{ color: "var(--text-muted)" }}>
+                  Ringan di HP (0% beban RAM AI), dukung 2, 4, &amp; 6 Track.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setEngineSource("browser")}
+                className="rounded-2xl border p-3 text-left transition"
+                style={{
+                  backgroundColor: engineSource === "browser" ? "var(--accent-soft)" : "var(--bg-canvas)",
+                  borderColor: engineSource === "browser" ? "var(--accent)" : "var(--border-subtle)",
+                }}
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xs font-bold">Lokal di Browser</span>
+                  <span
+                    className="rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold"
+                    style={{
+                      backgroundColor: modelCached ? "rgba(16,185,129,0.15)" : "var(--bg-subtle)",
+                      color: modelCached ? "#10b981" : "var(--text-muted)",
+                    }}
+                  >
+                    {modelCached ? "CACHE SIAP" : modelSizeLabel}
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] leading-snug" style={{ color: "var(--text-muted)" }}>
+                  100% offline di perangkat (disarankan untuk laptop/PC).
+                </p>
+              </button>
             </div>
+
+            {/* Local AI Model Cache Control (shown when browser mode or cache exists) */}
+            {(engineSource === "browser" || modelCached) && (
+              <div
+                className="space-y-2.5 rounded-2xl border p-3.5 text-xs"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold">
+                    Cache Model Offline ({modelVariant === "fp16" ? "FP16 Cepat" : "FP32"})
+                  </span>
+                  <span
+                    className="rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold"
+                    style={{
+                      backgroundColor: modelCached ? "rgba(16,185,129,0.15)" : "var(--bg-subtle)",
+                      color: modelCached ? "#10b981" : "var(--text-muted)",
+                    }}
+                  >
+                    {modelCached ? "TERSIMPAN" : `UNDUH SAAT PAKAI (${modelSizeLabel})`}
+                  </span>
+                </div>
+                <p className="leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                  Model lokal ({modelSizeLabel}) hanya dipakai saat mode Browser Offline aktif dan otomatis jadi cadangan di laptop.
+                </p>
+                {modelCached && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await clearBrowserModelCache();
+                      setModelCached(false);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition hover:opacity-85"
+                    style={{
+                      backgroundColor: "var(--bg-panel)",
+                      borderColor: "var(--border-subtle)",
+                      color: "var(--accent)",
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Hapus Cache Model ({modelSizeLabel})
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Human-Friendly Privacy Guarantee */}
             <div
@@ -3518,11 +3656,19 @@ export default function UraiNadaPage() {
                 <Lock className="h-3.5 w-3.5 text-emerald-500" />
                 Privasi Audio Terjaga
               </div>
-              <ul className="space-y-1.5">
-                <li>- Pemisahan vokal dan instrumen berjalan langsung di perangkat Anda</li>
-                <li>- File lagu tidak pernah dikirim atau disimpan ke server eksternal</li>
-                <li>- Mendukung format MP3, WAV, FLAC, OGG, dan M4A hingga 50 MB</li>
-              </ul>
+              {engineSource === "server" ? (
+                <ul className="space-y-1.5">
+                  <li>- Pemisahan diproses di server cloud sehingga HP tetap ringan tanpa crash memori</li>
+                  <li>- File lagu asli langsung dihapus begitu proses selesai; hasil sementara hangus otomatis dalam 30 menit</li>
+                  <li>- Mendukung 2 Track, 4 Track, dan 6 Track (Gitar &amp; Piano) hingga 50 MB</li>
+                </ul>
+              ) : (
+                <ul className="space-y-1.5">
+                  <li>- Pemisahan vokal dan instrumen berjalan 100% langsung di perangkat Anda</li>
+                  <li>- File lagu tidak pernah dikirim ke server eksternal</li>
+                  <li>- Mendukung format MP3, WAV, FLAC, OGG, dan M4A hingga 50 MB</li>
+                </ul>
+              )}
             </div>
 
             {/* Discreet Collapsible Developer Option */}
@@ -3535,115 +3681,86 @@ export default function UraiNadaPage() {
               >
                 <span className="inline-flex items-center gap-1.5">
                   <Server className="h-3.5 w-3.5" />
-                  <span>Opsi Pengembang (Server Pemrosesan Kustom)</span>
+                  <span>Opsi Pengembang (Alamat Server Kustom)</span>
                 </span>
                 <span>{showAdvancedServer ? "Sembunyikan" : "Buka"}</span>
               </button>
 
               {showAdvancedServer && (
-                <div className="mt-3 space-y-3">
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setEngineSource("browser")}
-                      className="rounded-xl border px-3 py-2 text-left text-xs font-bold transition"
-                      style={{
-                        backgroundColor: engineSource === "browser" ? "var(--accent-soft)" : "var(--bg-subtle)",
-                        borderColor: engineSource === "browser" ? "var(--accent)" : "var(--border-subtle)",
-                      }}
-                    >
-                      Lokal di Browser (Default)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEngineSource("server")}
-                      className="rounded-xl border px-3 py-2 text-left text-xs font-bold transition"
-                      style={{
-                        backgroundColor: engineSource === "server" ? "var(--accent-soft)" : "var(--bg-subtle)",
-                        borderColor: engineSource === "server" ? "var(--accent)" : "var(--border-subtle)",
-                      }}
-                    >
-                      Server Kustom (6 Track)
-                    </button>
+                <div className="mt-3 space-y-2.5">
+                  <div>
+                    <div className="mb-1 flex items-center justify-between">
+                      <label className="text-xs font-semibold">Alamat Server API</label>
+                      <span
+                        className="rounded-full px-2 py-0.5 font-mono text-[10px] font-bold"
+                        style={{
+                          backgroundColor:
+                            serverHealth === "online"
+                              ? "rgba(16,185,129,0.15)"
+                              : "var(--accent-soft)",
+                          color: serverHealth === "online" ? "#10b981" : "var(--accent)",
+                        }}
+                      >
+                        {serverHealth === "online"
+                          ? "TERHUBUNG"
+                          : serverHealth === "offline"
+                          ? "BELUM AKTIF"
+                          : "MENGECEK..."}
+                      </span>
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="url"
+                        value={apiBaseUrl}
+                        onChange={(e) => setApiBaseUrl(e.target.value)}
+                        placeholder="https://api.domain-kamu.com"
+                        className="flex-1 rounded-xl border px-3 py-2 font-mono text-xs outline-none"
+                        style={{
+                          backgroundColor: "var(--bg-canvas)",
+                          borderColor: "var(--border-subtle)",
+                          color: "var(--text-main)",
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={checkHealth}
+                        className="rounded-xl border px-3.5 py-2 text-xs font-bold"
+                        style={{
+                          backgroundColor: "var(--bg-subtle)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        Cek
+                      </button>
+                    </div>
                   </div>
 
-                  {engineSource === "server" && (
-                    <div className="space-y-2.5">
-                      <div>
-                        <div className="mb-1 flex items-center justify-between">
-                          <label className="text-xs font-semibold">Alamat Server</label>
-                          <span
-                            className="rounded-full px-2 py-0.5 font-mono text-[10px] font-bold"
-                            style={{
-                              backgroundColor:
-                                serverHealth === "online"
-                                  ? "rgba(16,185,129,0.15)"
-                                  : "var(--accent-soft)",
-                              color: serverHealth === "online" ? "#10b981" : "var(--accent)",
-                            }}
-                          >
-                            {serverHealth === "online"
-                              ? "TERHUBUNG"
-                              : serverHealth === "offline"
-                              ? "BELUM AKTIF"
-                              : "MENGECEK..."}
-                          </span>
-                        </div>
-                        <div className="flex gap-2">
-                          <input
-                            type="url"
-                            value={apiBaseUrl}
-                            onChange={(e) => setApiBaseUrl(e.target.value)}
-                            placeholder="https://api.domain-kamu.com"
-                            className="flex-1 rounded-xl border px-3 py-2 font-mono text-xs outline-none"
-                            style={{
-                              backgroundColor: "var(--bg-canvas)",
-                              borderColor: "var(--border-subtle)",
-                              color: "var(--text-main)",
-                            }}
-                          />
-                          <button
-                            type="button"
-                            onClick={checkHealth}
-                            className="rounded-xl border px-3.5 py-2 text-xs font-bold"
-                            style={{
-                              backgroundColor: "var(--bg-subtle)",
-                              borderColor: "var(--border-subtle)",
-                            }}
-                          >
-                            Cek
-                          </button>
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
-                          <KeyRound className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                          API Key (Opsional)
-                        </label>
-                        <input
-                          type="password"
-                          value={apiKey}
-                          onChange={(e) => {
-                            const v = e.target.value;
-                            setApiKey(v);
-                            try {
-                              sessionStorage.setItem("urainada_api_key", v);
-                            } catch {
-                              // ignore
-                            }
-                          }}
-                          placeholder="Kosongkan jika tanpa kunci"
-                          className="w-full rounded-xl border px-3 py-2 font-mono text-xs outline-none"
-                          style={{
-                            backgroundColor: "var(--bg-canvas)",
-                            borderColor: "var(--border-subtle)",
-                            color: "var(--text-main)",
-                          }}
-                        />
-                      </div>
-                    </div>
-                  )}
+                  <div>
+                    <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
+                      <KeyRound className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                      API Key (Opsional)
+                    </label>
+                    <input
+                      type="password"
+                      value={apiKey}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setApiKey(v);
+                        try {
+                          sessionStorage.setItem("urainada_api_key", v);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      placeholder="Kosongkan jika tanpa kunci"
+                      className="w-full rounded-xl border px-3 py-2 font-mono text-xs outline-none"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-subtle)",
+                        color: "var(--text-main)",
+                      }}
+                    />
+                  </div>
                 </div>
               )}
             </div>
