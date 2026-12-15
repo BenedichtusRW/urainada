@@ -175,7 +175,13 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="id" data-theme="light" className={`${plusJakarta.variable} ${jetbrainsMono.variable}`}>
+    <html
+      lang="id"
+      data-theme="dark"
+      data-palette="gold"
+      suppressHydrationWarning
+      className={`${plusJakarta.variable} ${jetbrainsMono.variable}`}
+    >
       <body className="min-h-screen font-sans antialiased">
         <script
           type="application/ld+json"

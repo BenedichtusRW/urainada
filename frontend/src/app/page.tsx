@@ -120,7 +120,7 @@ const DEFAULT_API_BASE =
   process.env.NEXT_PUBLIC_API_BASE_URL ||
   "https://benedichtusrw--urainada-gpu-api-web.us-east.modal.run";
 const HISTORY_KEY = "urainada_history_v1";
-const THEME_KEY = "urainada_theme_v1";
+const THEME_KEY = "urainada_theme_v2";
 const PALETTE_KEY = "urainada_palette_v1";
 const VIEW_KEY = "urainada_view_v1";
 
@@ -273,8 +273,8 @@ export default function UraiNadaPage() {
     rawMp3ByUrl: Map<string, ArrayBuffer>;
   } | null>(null);
 
-  // Universal UX Preferences
-  const [theme, setTheme] = useState<ThemeMode>("light");
+  // Universal UX Preferences (Dark Mode default for comfortable studio viewing)
+  const [theme, setTheme] = useState<ThemeMode>("dark");
   const [palette, setPalette] = useState<PaletteMode>("gold");
   const [viewMode, setViewMode] = useState<ViewMode>("pro");
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("mixer");
@@ -2187,11 +2187,11 @@ export default function UraiNadaPage() {
               type="button"
               onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
               title={theme === "light" ? "Ubah ke tema gelap" : "Ubah ke tema terang"}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition sm:px-2.5"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border px-2 text-xs font-bold transition hover:opacity-90 sm:px-2.5"
               style={{
-                backgroundColor: "var(--bg-subtle)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-main)",
+                backgroundColor: theme === "light" ? "#18181b" : "#ffffff",
+                borderColor: theme === "light" ? "#18181b" : "#e4e6eb",
+                color: theme === "light" ? "#f8fafc" : "#111318",
               }}
             >
               {theme === "light" ? <Moon className="h-3.5 w-3.5" /> : <Sun className="h-3.5 w-3.5" />}
