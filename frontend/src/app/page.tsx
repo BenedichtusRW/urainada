@@ -186,6 +186,35 @@ function triggerBlobDownload(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function reconstructMixBuffer(ctx: AudioContext, stems: StemTrack[]): AudioBuffer | null {
+  if (stems.length === 0) return null;
+  const sampleRate = stems[0].buffer.sampleRate;
+  const length = stems.reduce((max, t) => Math.max(max, t.buffer.length), 0);
+  if (length <= 0) return null;
+
+  const mix = ctx.createBuffer(2, length, sampleRate);
+  const outL = mix.getChannelData(0);
+  const outR = mix.getChannelData(1);
+
+  for (const stem of stems) {
+    const buf = stem.buffer;
+    const srcL = buf.getChannelData(0);
+    const srcR = buf.numberOfChannels > 1 ? buf.getChannelData(1) : srcL;
+    const len = Math.min(length, buf.length);
+    for (let i = 0; i < len; i++) {
+      outL[i] += srcL[i];
+      outR[i] += srcR[i];
+    }
+  }
+  for (let i = 0; i < length; i++) {
+    if (outL[i] > 1) outL[i] = 1;
+    else if (outL[i] < -1) outL[i] = -1;
+    if (outR[i] > 1) outR[i] = 1;
+    else if (outR[i] < -1) outR[i] = -1;
+  }
+  return mix;
+}
+
 export default function UraiNadaPage() {
   const engineRef = useRef<StudioAudioEngine | null>(null);
   const playlistPlayerRef = useRef<PlaylistEffectsPlayerHandle | null>(null);
@@ -681,17 +710,13 @@ export default function UraiNadaPage() {
   );
 
   const handleSeparationModeChange = async (nextMode: SeparationMode) => {
+    const prevMode = separationModeRef.current;
     setSeparationMode(nextMode);
     separationModeRef.current = nextMode;
 
     // 1) Cloud All-in-One session: switch 2 / 4 / 6 Track live with 0 extra AI compute
     const cloudSession = cloudSessionRef.current;
-    if (
-      cloudSession &&
-      projectSource === "TERPISAH" &&
-      cloudSession.modeStems[nextMode] &&
-      switchingMode === null
-    ) {
+    if (cloudSession && projectSource === "TERPISAH" && switchingMode === null) {
       const targetStemMap = cloudSession.modeStems[nextMode];
       if (targetStemMap) {
         engineRef.current?.unlock();
@@ -718,9 +743,17 @@ export default function UraiNadaPage() {
         }
         return;
       }
+
+      // Legacy Cloud history item without 6stems map: never leave pill out of sync
+      setSeparationMode(prevMode);
+      separationModeRef.current = prevMode;
+      setErrorMessage(
+        "Riwayat lama ini belum menyimpan 6 Track. Klik 'Unggah & Pisah' untuk memisahkan ulang ke 6 Track."
+      );
+      return;
     }
 
-    // 2) Browser AI / Permanent Local History session: instant 0ms switch between available modes
+    // 2) Browser AI / Permanent Local History session: instant 0ms switch OR on-demand desktop 6-Track upgrade ($0)
     const cached = separatedCacheRef.current;
     if (cached && projectSource === "TERPISAH") {
       const targetList =
@@ -736,6 +769,7 @@ export default function UraiNadaPage() {
         const pos = eng?.getCurrentTime() ?? currentTime;
         eng?.setTracks(nextTracks);
         setTracks(nextTracks);
+        setErrorMessage(null);
         if (eng) {
           eng.seek(pos);
           if (wasPlaying) {
@@ -749,9 +783,37 @@ export default function UraiNadaPage() {
             ? "Beralih instan ke 6 Track (Vokal, Drum, Bass, Gitar, Piano, Lainnya)."
             : "Beralih instan ke 4 Track (Vokal, Drum, Bass, Instrumen)."
         );
-      } else if (nextMode === "6stems" && engineSource === "browser" && uploadedFile) {
-        setStatusMessage("Mode 6 Track (Gitar & Piano) dipilih — klik 'Pisahkan Lagu' untuk memisahkan secara lokal.");
+        return;
       }
+
+      if (nextMode === "6stems" && !isMobileClient) {
+        const eng = engineRef.current;
+        const mixBuf =
+          sourceBufferRef.current ??
+          (uploadedFile
+            ? null
+            : eng
+            ? reconstructMixBuffer(eng.ensureContext(), cached.tracks4 ?? cached.tracks2 ?? tracks)
+            : null);
+        if (uploadedFile || mixBuf) {
+          setErrorMessage(null);
+          await runBrowserSeparation(
+            uploadedFile,
+            mixBuf,
+            "6stems",
+            "Memisahkan 6 Track (Gitar & Piano) secara lokal di browser...",
+            { fileKey: cached.fileKey, fileName: projectTitle }
+          );
+          return;
+        }
+      }
+
+      // Target stem mode not present and cannot be upgraded automatically: revert pill so UI stays accurate
+      setSeparationMode(prevMode);
+      separationModeRef.current = prevMode;
+      setErrorMessage(
+        "Riwayat ini baru menyimpan 2 & 4 Track. Klik 'Unggah & Pisah' dengan file lagu asli untuk membuat 6 Track."
+      );
     }
   };
 
@@ -1034,14 +1096,18 @@ export default function UraiNadaPage() {
   );
 
   const runBrowserSeparation = async (
-    targetFile: File,
+    targetFile: File | null,
     overrideBuffer: AudioBuffer | null,
     targetMode: SeparationMode,
-    introMessage = "Menyiapkan AI HTDemucs di browser..."
+    introMessage = "Menyiapkan AI HTDemucs di browser...",
+    fallbackMeta?: { fileKey: string; fileName: string }
   ) => {
     const modeForBrowser: SeparationMode =
       targetMode === "6stems" && isLikelyMobileDevice() ? "4stems" : targetMode;
-    const fileKey = getFileCacheKey(targetFile);
+    const resolvedTitle = targetFile ? targetFile.name : fallbackMeta?.fileName || projectTitle;
+    const fileKey = targetFile
+      ? getFileCacheKey(targetFile)
+      : fallbackMeta?.fileKey || `local:${resolvedTitle}`;
 
     const existingCache =
       separatedCacheRef.current?.fileKey === fileKey ? separatedCacheRef.current : null;
@@ -1062,7 +1128,7 @@ export default function UraiNadaPage() {
       setCurrentTime(0);
       setTrimStart(0);
       setTrimEnd(maxDur);
-      setProjectTitle(targetFile.name);
+      setProjectTitle(resolvedTitle);
       setProjectSource("TERPISAH");
       setWorkspaceView("mixer");
       setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
@@ -1098,6 +1164,9 @@ export default function UraiNadaPage() {
 
       let srcBuf = overrideBuffer ?? sourceBufferRef.current;
       if (!srcBuf) {
+        if (!targetFile) {
+          throw new Error("Audio sumber tidak tersedia. Silakan unggah ulang file lagunya.");
+        }
         const arr = await targetFile.arrayBuffer();
         srcBuf = await eng.decodeArrayBuffer(arr);
         sourceBufferRef.current = srcBuf;
@@ -1146,7 +1215,7 @@ export default function UraiNadaPage() {
       setCurrentTime(0);
       setTrimStart(0);
       setTrimEnd(maxDur);
-      setProjectTitle(targetFile.name);
+      setProjectTitle(resolvedTitle);
       setProjectSource("TERPISAH");
       setWorkspaceView("mixer");
       setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
@@ -1177,7 +1246,7 @@ export default function UraiNadaPage() {
             : "4stems";
         setTimeout(() => {
           void saveLocalHistorySession({
-            fileName: targetFile.name,
+            fileName: resolvedTitle,
             fileKey,
             preferredMode: prefMode,
             duration: maxDur,
@@ -1192,6 +1261,12 @@ export default function UraiNadaPage() {
       stopTimers();
       setJobStatus("error");
       setProgressPercent(0);
+      if (projectSource === "TERPISAH") {
+        const actualMode: SeparationMode =
+          tracks.length >= 6 ? "6stems" : tracks.length <= 2 ? "2stems" : "4stems";
+        setSeparationMode(actualMode);
+        separationModeRef.current = actualMode;
+      }
       setErrorMessage(
         err instanceof Error
           ? `Pemisahan di browser gagal: ${err.message}`
