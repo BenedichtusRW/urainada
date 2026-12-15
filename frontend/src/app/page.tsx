@@ -760,7 +760,7 @@ export default function UraiNadaPage() {
       setSeparationMode(prevMode);
       separationModeRef.current = prevMode;
       setErrorMessage(
-        "Riwayat lama ini belum menyimpan 6 Track. Klik 'Buka Lagu' lalu 'Pisah Vokal AI' untuk memisahkan ulang ke 6 Track."
+        "Riwayat lama ini belum menyimpan 6 Track. Klik 'Ganti Audio' lalu 'Pisah Vokal AI' untuk memisahkan ulang ke 6 Track."
       );
       return;
     }
@@ -824,7 +824,7 @@ export default function UraiNadaPage() {
       setSeparationMode(prevMode);
       separationModeRef.current = prevMode;
       setErrorMessage(
-        "Riwayat ini baru menyimpan 2 & 4 Track. Klik 'Buka Lagu' lalu 'Pisah Vokal AI' dengan file lagu asli untuk membuat 6 Track."
+        "Riwayat ini baru menyimpan 2 & 4 Track. Klik 'Ganti Audio' lalu 'Pisah Vokal AI' dengan file lagu asli untuk membuat 6 Track."
       );
     }
   };
@@ -2805,19 +2805,29 @@ export default function UraiNadaPage() {
             }}
           >
             <div className="flex flex-row items-center gap-2 md:flex-col md:items-stretch md:gap-4">
-              {/* Refined Subtle Open-File Action (No competing orange button!) */}
+              {/* Single Clean File Action: Buka File Audio -> Ganti Audio once a song is open */}
               <button
                 type="button"
                 onClick={openLocalFilePicker}
-                className="flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-bold transition hover:opacity-85 md:w-full"
+                disabled={isBusy}
+                title={
+                  tracks.length > 0
+                    ? "Ganti file audio lokal tanpa menjalankan AI (gratis untuk EQ, Tempo & Potong)"
+                    : "Buka file audio lokal dari perangkat"
+                }
+                className="flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-bold transition hover:opacity-85 disabled:opacity-45 md:w-full"
                 style={{
                   backgroundColor: "var(--bg-panel)",
                   borderColor: "var(--border-strong)",
                   color: "var(--text-main)",
                 }}
               >
-                <Plus className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                <span>Buka File Audio</span>
+                {tracks.length > 0 ? (
+                  <FolderOpen className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                ) : (
+                  <Plus className="h-4 w-4" style={{ color: "var(--accent)" }} />
+                )}
+                <span>{tracks.length > 0 ? "Ganti Audio" : "Buka File Audio"}</span>
               </button>
 
               {/* Group 1: WORKSPACE (Switches Center View Immediately) */}
@@ -3164,7 +3174,7 @@ export default function UraiNadaPage() {
                       ))}
                     </div>
 
-                    {uploadedFile && projectSource === "LOKAL" ? (
+                    {uploadedFile && projectSource === "LOKAL" && (
                       <button
                         type="button"
                         onClick={startSeparation}
@@ -3174,22 +3184,6 @@ export default function UraiNadaPage() {
                       >
                         {isBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
                         <span>Pisah Vokal AI</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={openLocalFilePicker}
-                        disabled={isBusy}
-                        title="Buka file audio lokal tanpa menjalankan AI (gratis untuk EQ, Tempo & Potong)"
-                        className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition hover:opacity-85 disabled:opacity-45"
-                        style={{
-                          backgroundColor: "var(--bg-panel)",
-                          borderColor: "var(--border-strong)",
-                          color: "var(--text-main)",
-                        }}
-                      >
-                        <FolderOpen className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                        <span>{projectSource === "TERPISAH" ? "Ganti Lagu" : "Buka Lagu"}</span>
                       </button>
                     )}
                   </div>
