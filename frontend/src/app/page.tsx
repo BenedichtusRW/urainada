@@ -4572,7 +4572,13 @@ export default function UraiNadaPage() {
                 {/* Unified macOS Multi-Track Timeline Canvas (Centered when empty, scrollable for 6 tracks!) */}
                 <div
                   className={`flex min-h-0 flex-1 flex-col overflow-y-auto ${
-                    tracks.length === 0 && !isLoadingAudio ? "p-5 sm:p-8" : "p-3 sm:p-4"
+                    tracks.length === 0 && !isLoadingAudio
+                      ? isCompactLandscape
+                        ? "p-2.5"
+                        : "p-5 sm:p-8"
+                      : isCompactLandscape
+                      ? "p-2"
+                      : "p-3 sm:p-4"
                   }`}
                 >
                   <div
@@ -4630,10 +4636,16 @@ export default function UraiNadaPage() {
                         {loadingAudioLabel}
                       </div>
                     ) : tracks.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center p-5 text-center sm:p-7">
+                      <div
+                        className={`flex flex-col items-center justify-center text-center ${
+                          isCompactLandscape ? "p-3" : "p-5 sm:p-7"
+                        }`}
+                      >
                         {resumableDraft && !dismissedResumeBanner && (
                           <div
-                            className="mb-5 flex w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left"
+                            className={`flex w-full items-center justify-between gap-3 rounded-2xl border text-left ${
+                              isCompactLandscape ? "mb-2.5 px-3 py-2" : "mb-5 px-4 py-3"
+                            }`}
                             style={{
                               backgroundColor: "var(--accent-soft)",
                               borderColor: "var(--accent)",
@@ -4676,99 +4688,165 @@ export default function UraiNadaPage() {
                           </div>
                         )}
 
-                        {/* Clean Interactive Studio Drop Zone */}
-                        <div
-                          onClick={() => {
-                            if (!isBusy) openLocalFilePicker();
-                          }}
-                          className="flex w-full cursor-pointer flex-col items-center rounded-2xl border-2 border-dashed px-5 py-7 transition hover:opacity-95 sm:px-8 sm:py-9"
-                          style={{
-                            backgroundColor: "var(--bg-canvas)",
-                            borderColor: "var(--border-strong)",
-                          }}
-                        >
+                        {/* Clean Interactive Studio Drop Zone (Horizontal compact bar in 360px phone landscape!) */}
+                        {isCompactLandscape ? (
                           <div
-                            className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl"
-                            style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-text)" }}
+                            onClick={() => {
+                              if (!isBusy) openLocalFilePicker();
+                            }}
+                            className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl border-2 border-dashed px-3.5 py-3 text-left transition hover:opacity-95"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-strong)",
+                            }}
                           >
-                            <Upload className="h-6 w-6" />
-                          </div>
-                          <h2 className="text-base font-extrabold tracking-tight sm:text-lg">
-                            Seret lagu ke sini atau pilih file
-                          </h2>
-                          <p
-                            className="mt-1 font-mono text-[11px]"
-                            style={{ color: "var(--text-muted)" }}
-                          >
-                            MP3 · WAV · FLAC · OGG · M4A · maks. 50 MB · 2 / 4 / 6 Track
-                          </p>
-
-                          {engineSource !== "server" && (
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <div
+                                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+                                style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-text)" }}
+                              >
+                                <Upload className="h-4 w-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <h2 className="truncate text-xs font-extrabold tracking-tight">
+                                  Seret lagu ke sini atau pilih file
+                                </h2>
+                                <p
+                                  className="truncate font-mono text-[10px]"
+                                  style={{ color: "var(--text-muted)" }}
+                                >
+                                  MP3 · WAV · FLAC · OGG · M4A · 2/4/6 Track
+                                </p>
+                              </div>
+                            </div>
                             <div
                               onClick={(e) => e.stopPropagation()}
-                              className="mt-4 inline-flex select-none rounded-xl border p-1"
-                              style={{
-                                backgroundColor: "var(--bg-subtle)",
-                                borderColor: "var(--border-subtle)",
-                              }}
+                              className="flex shrink-0 items-center gap-1.5"
                             >
-                              {(
-                                [
-                                  { id: "2stems" as const, label: "2 Track" },
-                                  { id: "4stems" as const, label: "4 Track" },
-                                  ...(canUse6Track
-                                    ? [{ id: "6stems" as const, label: "6 Track" }]
-                                    : []),
-                                ]
-                              ).map((m) => (
-                                <button
-                                  key={m.id}
-                                  type="button"
-                                  onClick={() => void handleSeparationModeChange(m.id)}
-                                  className="select-none rounded-lg px-3 py-1 text-xs font-bold transition"
-                                  style={{
-                                    backgroundColor: separationMode === m.id ? "var(--ink-bg)" : "transparent",
-                                    color: separationMode === m.id ? "var(--ink-fg)" : "var(--text-muted)",
-                                  }}
-                                >
-                                  {m.label}
-                                </button>
-                              ))}
+                              <button
+                                type="button"
+                                onClick={openLocalFilePicker}
+                                disabled={isBusy}
+                                className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-bold text-white transition hover:opacity-90 disabled:opacity-45"
+                                style={{ backgroundColor: "var(--accent)" }}
+                              >
+                                <FolderOpen className="h-3.5 w-3.5" />
+                                <span>Buka File</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={loadDemoSession}
+                                className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition hover:opacity-85"
+                                style={{
+                                  backgroundColor: "var(--bg-panel)",
+                                  borderColor: "var(--border-strong)",
+                                  color: "var(--text-main)",
+                                }}
+                              >
+                                <Music className="h-3.5 w-3.5" style={{ color: "var(--accent-text)" }} />
+                                <span>Contoh</span>
+                              </button>
                             </div>
-                          )}
-
-                          <div
-                            onClick={(e) => e.stopPropagation()}
-                            className="mt-5 flex flex-wrap items-center justify-center gap-2.5"
-                          >
-                            <button
-                              type="button"
-                              onClick={openLocalFilePicker}
-                              disabled={isBusy}
-                              className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-bold text-white transition hover:opacity-90 disabled:opacity-45 sm:text-sm"
-                              style={{ backgroundColor: "var(--accent)" }}
-                            >
-                              <FolderOpen className="h-4 w-4" />
-                              Buka File Lagu
-                            </button>
-                            <button
-                              type="button"
-                              onClick={loadDemoSession}
-                              className="inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold transition hover:opacity-85 sm:text-sm"
-                              style={{
-                                backgroundColor: "var(--bg-panel)",
-                                borderColor: "var(--border-strong)",
-                                color: "var(--text-main)",
-                              }}
-                            >
-                              <Music className="h-4 w-4" style={{ color: "var(--accent-text)" }} />
-                              Coba Lagu Contoh
-                            </button>
                           </div>
-                        </div>
+                        ) : (
+                          <div
+                            onClick={() => {
+                              if (!isBusy) openLocalFilePicker();
+                            }}
+                            className="flex w-full cursor-pointer flex-col items-center rounded-2xl border-2 border-dashed px-5 py-7 transition hover:opacity-95 sm:px-8 sm:py-9"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-strong)",
+                            }}
+                          >
+                            <div
+                              className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl"
+                              style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-text)" }}
+                            >
+                              <Upload className="h-6 w-6" />
+                            </div>
+                            <h2 className="text-base font-extrabold tracking-tight sm:text-lg">
+                              Seret lagu ke sini atau pilih file
+                            </h2>
+                            <p
+                              className="mt-1 font-mono text-[11px]"
+                              style={{ color: "var(--text-muted)" }}
+                            >
+                              MP3 · WAV · FLAC · OGG · M4A · maks. 50 MB · 2 / 4 / 6 Track
+                            </p>
+
+                            {engineSource !== "server" && (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="mt-4 inline-flex select-none rounded-xl border p-1"
+                                style={{
+                                  backgroundColor: "var(--bg-subtle)",
+                                  borderColor: "var(--border-subtle)",
+                                }}
+                              >
+                                {(
+                                  [
+                                    { id: "2stems" as const, label: "2 Track" },
+                                    { id: "4stems" as const, label: "4 Track" },
+                                    ...(canUse6Track
+                                      ? [{ id: "6stems" as const, label: "6 Track" }]
+                                      : []),
+                                  ]
+                                ).map((m) => (
+                                  <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={() => void handleSeparationModeChange(m.id)}
+                                    className="select-none rounded-lg px-3 py-1 text-xs font-bold transition"
+                                    style={{
+                                      backgroundColor: separationMode === m.id ? "var(--ink-bg)" : "transparent",
+                                      color: separationMode === m.id ? "var(--ink-fg)" : "var(--text-muted)",
+                                    }}
+                                  >
+                                    {m.label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="mt-5 flex flex-wrap items-center justify-center gap-2.5"
+                            >
+                              <button
+                                type="button"
+                                onClick={openLocalFilePicker}
+                                disabled={isBusy}
+                                className="inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-bold text-white transition hover:opacity-90 disabled:opacity-45 sm:text-sm"
+                                style={{ backgroundColor: "var(--accent)" }}
+                              >
+                                <FolderOpen className="h-4 w-4" />
+                                Buka File Lagu
+                              </button>
+                              <button
+                                type="button"
+                                onClick={loadDemoSession}
+                                className="inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold transition hover:opacity-85 sm:text-sm"
+                                style={{
+                                  backgroundColor: "var(--bg-panel)",
+                                  borderColor: "var(--border-strong)",
+                                  color: "var(--text-main)",
+                                }}
+                              >
+                                <Music className="h-4 w-4" style={{ color: "var(--accent-text)" }} />
+                                Coba Lagu Contoh
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
                         {localHistory.length + history.length > 0 && (
-                          <div className="mt-6 w-full space-y-2.5 border-t pt-5 text-left" style={{ borderColor: "var(--border-subtle)" }}>
+                          <div
+                            className={`w-full border-t text-left ${
+                              isCompactLandscape ? "mt-3 space-y-1.5 pt-2.5" : "mt-6 space-y-2.5 pt-5"
+                            }`}
+                            style={{ borderColor: "var(--border-subtle)" }}
+                          >
                             <div className="flex items-center justify-between">
                               <span
                                 className="font-mono text-[10px] font-bold uppercase tracking-wider"
