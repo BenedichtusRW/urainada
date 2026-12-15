@@ -17,6 +17,12 @@ export interface StemMetadata {
   downloadUrl?: string;
 }
 
+export interface TrackCutRegion {
+  id: string;
+  start: number;
+  end: number;
+}
+
 export interface StemTrack extends StemMetadata {
   buffer: AudioBuffer;
   peaks: number[];
@@ -24,6 +30,122 @@ export interface StemTrack extends StemMetadata {
   pan: number;
   muted: boolean;
   solo: boolean;
+  clipStart?: number;
+  clipEnd?: number;
+  cutRegions?: TrackCutRegion[];
+}
+
+export function hasTrackCustomEdits(track: StemTrack, totalDuration: number): boolean {
+  if (totalDuration <= 0) return false;
+  const start = track.clipStart ?? 0;
+  const end = track.clipEnd ?? totalDuration;
+  return (
+    start > 0.05 ||
+    end < totalDuration - 0.05 ||
+    (track.cutRegions !== undefined && track.cutRegions.length > 0)
+  );
+}
+
+/**
+ * Menghitung daftar rentang aktif (berbunyi) untuk 1 track dari [clipStart, clipEnd]
+ * dikurangi semua cutRegions (bagian tengah yang diheningkan).
+ */
+export function computeTrackActiveSegments(
+  track: StemTrack,
+  totalDuration: number
+): Array<{ start: number; end: number }> {
+  const dur = Math.max(0, totalDuration);
+  if (dur <= 0) return [];
+  const winStart = Math.max(0, Math.min(dur, track.clipStart ?? 0));
+  const winEnd = Math.max(winStart, Math.min(dur, track.clipEnd ?? dur));
+  if (winEnd - winStart < 0.02) return [];
+
+  const rawCuts = (track.cutRegions ?? [])
+    .map((c) => ({
+      start: Math.max(winStart, Math.min(winEnd, c.start)),
+      end: Math.max(winStart, Math.min(winEnd, c.end)),
+    }))
+    .filter((c) => c.end - c.start >= 0.05)
+    .sort((a, b) => a.start - b.start);
+
+  if (rawCuts.length === 0) {
+    return [{ start: winStart, end: winEnd }];
+  }
+
+  // Merge overlapping cuts
+  const mergedCuts: Array<{ start: number; end: number }> = [];
+  for (const c of rawCuts) {
+    const last = mergedCuts[mergedCuts.length - 1];
+    if (last && c.start <= last.end + 0.01) {
+      last.end = Math.max(last.end, c.end);
+    } else {
+      mergedCuts.push({ ...c });
+    }
+  }
+
+  const active: Array<{ start: number; end: number }> = [];
+  let cursor = winStart;
+  for (const cut of mergedCuts) {
+    if (cut.start > cursor + 0.01) {
+      active.push({ start: cursor, end: cut.start });
+    }
+    cursor = Math.max(cursor, cut.end);
+  }
+  if (winEnd > cursor + 0.01) {
+    active.push({ start: cursor, end: winEnd });
+  }
+  return active;
+}
+
+function scheduleTrackGateEnvelope(
+  gateParam: AudioParam,
+  track: StemTrack,
+  totalDuration: number,
+  playbackOffset: number,
+  startCtxTime: number,
+  rate: number,
+  endSongTime?: number
+): void {
+  const safeRate = Math.max(0.25, rate);
+  const fadeSec = 0.015;
+  gateParam.cancelScheduledValues(startCtxTime);
+
+  if (!hasTrackCustomEdits(track, totalDuration)) {
+    gateParam.setValueAtTime(1, startCtxTime);
+    return;
+  }
+
+  const segments = computeTrackActiveSegments(track, totalDuration);
+  if (segments.length === 0) {
+    gateParam.setValueAtTime(0, startCtxTime);
+    return;
+  }
+
+  const isInsideNow = segments.some(
+    (seg) => playbackOffset >= seg.start && playbackOffset < seg.end
+  );
+  gateParam.setValueAtTime(isInsideNow ? 1 : 0, startCtxTime);
+
+  for (const seg of segments) {
+    if (seg.end <= playbackOffset) continue;
+    if (endSongTime !== undefined && seg.start >= endSongTime) break;
+
+    if (seg.start > playbackOffset) {
+      const tIn = startCtxTime + (seg.start - playbackOffset) / safeRate;
+      const pre = Math.max(startCtxTime, tIn - 0.001);
+      gateParam.setValueAtTime(0, pre);
+      gateParam.linearRampToValueAtTime(1, tIn + fadeSec);
+    }
+
+    const boundedEnd =
+      endSongTime !== undefined ? Math.min(seg.end, endSongTime) : seg.end;
+    if (boundedEnd > playbackOffset && boundedEnd < totalDuration - 0.005) {
+      const tOut = startCtxTime + (boundedEnd - playbackOffset) / safeRate;
+      const rampStart = Math.max(startCtxTime, tOut - fadeSec);
+      gateParam.setValueAtTime(1, rampStart);
+      gateParam.linearRampToValueAtTime(0, tOut);
+    }
+  }
 }
 
 export interface EqSettings {
@@ -564,6 +686,7 @@ export async function renderMixdownToAudio(
   masterGain.connect(offline.destination);
 
   const anySolo = tracks.some((t) => t.solo);
+  const maxTrackDur = tracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
 
   for (const track of tracks) {
     const isAudible = anySolo ? track.solo : !track.muted;
@@ -579,11 +702,23 @@ export async function renderMixdownToAudio(
     const gain = offline.createGain();
     gain.gain.value = track.volume;
 
+    const clipGate = offline.createGain();
+    scheduleTrackGateEnvelope(
+      clipGate.gain,
+      track,
+      maxTrackDur,
+      trimStart,
+      0,
+      rate,
+      trimEnd
+    );
+
     const panner = offline.createStereoPanner();
     panner.pan.value = track.pan;
 
     src.connect(gain);
-    gain.connect(panner);
+    gain.connect(clipGate);
+    clipGate.connect(panner);
     panner.connect(bassFilter);
 
     src.start(0, trimStart, rawDuration);
@@ -883,7 +1018,13 @@ export class StudioAudioEngine {
 
   private activeNodes: Map<
     StemKey,
-    { source: AudioBufferSourceNode; gain: GainNode; panner: StereoPannerNode; analyser: AnalyserNode }
+    {
+      source: AudioBufferSourceNode;
+      gain: GainNode;
+      clipGate: GainNode;
+      panner: StereoPannerNode;
+      analyser: AnalyserNode;
+    }
   > = new Map();
 
   private centerCancelledCache: WeakMap<AudioBuffer, AudioBuffer> = new WeakMap();
@@ -1011,12 +1152,25 @@ export class StudioAudioEngine {
     const ctx = this.ctx;
     if (!ctx) return;
 
+    const nowSongPos = this.isPlaying ? this.getCurrentTime() : this.startOffset;
+    const rate = this.getEffectiveRate();
+
     for (const track of tracks) {
       const node = this.activeNodes.get(track.key);
       if (!node) continue;
       const audible = anySolo ? track.solo : !track.muted;
       node.gain.gain.setTargetAtTime(audible ? track.volume : 0, ctx.currentTime, 0.015);
       node.panner.pan.setTargetAtTime(track.pan, ctx.currentTime, 0.015);
+      if (this.isPlaying) {
+        scheduleTrackGateEnvelope(
+          node.clipGate.gain,
+          track,
+          this.duration,
+          nowSongPos,
+          ctx.currentTime,
+          rate
+        );
+      }
     }
   }
 
@@ -1127,6 +1281,16 @@ export class StudioAudioEngine {
       const audible = anySolo ? track.solo : !track.muted;
       gain.gain.value = audible ? track.volume : 0;
 
+      const clipGate = ctx.createGain();
+      scheduleTrackGateEnvelope(
+        clipGate.gain,
+        track,
+        this.duration,
+        pos,
+        startAt,
+        rate
+      );
+
       const panner = ctx.createStereoPanner();
       panner.pan.value = track.pan;
 
@@ -1134,7 +1298,8 @@ export class StudioAudioEngine {
       stemAnalyser.fftSize = 64;
 
       source.connect(gain);
-      gain.connect(stemAnalyser);
+      gain.connect(clipGate);
+      clipGate.connect(stemAnalyser);
       stemAnalyser.connect(panner);
       if (this.bassFilter) {
         panner.connect(this.bassFilter);
@@ -1144,7 +1309,13 @@ export class StudioAudioEngine {
         source.start(startAt, pos);
       }
 
-      this.activeNodes.set(track.key, { source, gain, panner, analyser: stemAnalyser });
+      this.activeNodes.set(track.key, {
+        source,
+        gain,
+        clipGate,
+        panner,
+        analyser: stemAnalyser,
+      });
     }
 
     this.startCtxTime = startAt;

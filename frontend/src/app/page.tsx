@@ -41,6 +41,7 @@ import {
   audioBufferToWavBlob,
   extractPeaks,
   generateStudioDemoStems,
+  hasTrackCustomEdits,
   renderMixdownToAudio,
   STEM_PRESETS,
   StudioAudioEngine,
@@ -279,6 +280,9 @@ export default function UraiNadaPage() {
   const [viewMode, setViewMode] = useState<ViewMode>("pro");
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("mixer");
   const [inspector, setInspector] = useState<InspectorPanel>(null);
+  const [cutterScope, setCutterScope] = useState<"global" | "pro">("global");
+  const [selectedProTrackKey, setSelectedProTrackKey] = useState<StemKey | null>(null);
+  const [proLockNotice, setProLockNotice] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showCloudConfirmModal, setShowCloudConfirmModal] = useState(false);
   const [showMobileLocalWarning, setShowMobileLocalWarning] = useState(false);
@@ -770,6 +774,217 @@ export default function UraiNadaPage() {
     setIsPlaying(true);
   }, [tracks.length, duration, trimStart, trimEnd]);
 
+  const updateTracks = useCallback((updater: (prev: StemTrack[]) => StemTrack[]) => {
+    setTracks((prev) => {
+      const next = updater(prev);
+      engineRef.current?.updateTrackMixer(next);
+      return next;
+    });
+  }, []);
+
+  const canUseProCutter = tracks.length > 1;
+  const effectiveCutterScope: "global" | "pro" = canUseProCutter ? cutterScope : "global";
+
+  const activeProTrack = useMemo(() => {
+    if (tracks.length === 0) return null;
+    return tracks.find((t) => t.key === selectedProTrackKey) ?? tracks[0];
+  }, [tracks, selectedProTrackKey]);
+
+  const editedProTrackCount = useMemo(
+    () => tracks.filter((t) => hasTrackCustomEdits(t, duration)).length,
+    [tracks, duration]
+  );
+
+  useEffect(() => {
+    if (!canUseProCutter && cutterScope === "pro") {
+      setCutterScope("global");
+    }
+    if (canUseProCutter && proLockNotice) {
+      setProLockNotice(false);
+    }
+  }, [canUseProCutter, cutterScope, proLockNotice]);
+
+  useEffect(() => {
+    if (tracks.length > 0 && (!selectedProTrackKey || !tracks.some((t) => t.key === selectedProTrackKey))) {
+      setSelectedProTrackKey(tracks[0].key);
+    }
+  }, [tracks, selectedProTrackKey]);
+
+  const handleTrackClipStart = useCallback(
+    (key: StemKey, nextStart: number) => {
+      if (duration <= 0) return;
+      updateTracks((prev) =>
+        prev.map((t) => {
+          if (t.key !== key) return t;
+          const curEnd = t.clipEnd ?? duration;
+          const clamped = Math.max(0, Math.min(Math.max(0, curEnd - 0.5), Number(nextStart.toFixed(2))));
+          return { ...t, clipStart: clamped };
+        })
+      );
+    },
+    [duration, updateTracks]
+  );
+
+  const handleTrackClipEnd = useCallback(
+    (key: StemKey, nextEnd: number) => {
+      if (duration <= 0) return;
+      updateTracks((prev) =>
+        prev.map((t) => {
+          if (t.key !== key) return t;
+          const curStart = t.clipStart ?? 0;
+          const clamped = Math.min(duration, Math.max(Math.min(duration, curStart + 0.5), Number(nextEnd.toFixed(2))));
+          return { ...t, clipEnd: clamped };
+        })
+      );
+    },
+    [duration, updateTracks]
+  );
+
+  const handleNudgeTrackClip = useCallback(
+    (key: StemKey, edge: "start" | "end", delta: number) => {
+      if (duration <= 0) return;
+      updateTracks((prev) =>
+        prev.map((t) => {
+          if (t.key !== key) return t;
+          const curStart = t.clipStart ?? 0;
+          const curEnd = t.clipEnd ?? duration;
+          if (edge === "start") {
+            const next = Math.max(0, Math.min(Math.max(0, curEnd - 0.5), Number((curStart + delta).toFixed(2))));
+            return { ...t, clipStart: next };
+          }
+          const next = Math.min(duration, Math.max(Math.min(duration, curStart + 0.5), Number((curEnd + delta).toFixed(2))));
+          return { ...t, clipEnd: next };
+        })
+      );
+    },
+    [duration, updateTracks]
+  );
+
+  const handleMarkTrackClipAtCurrent = useCallback(
+    (key: StemKey, edge: "start" | "end") => {
+      if (duration <= 0.5) return;
+      const now = Number((engineRef.current?.getCurrentTime() ?? currentTime).toFixed(2));
+      updateTracks((prev) =>
+        prev.map((t) => {
+          if (t.key !== key) return t;
+          const curStart = t.clipStart ?? 0;
+          const curEnd = t.clipEnd ?? duration;
+          if (edge === "start") {
+            const clampedA = Math.max(0, Math.min(duration - 0.5, now));
+            return {
+              ...t,
+              clipStart: clampedA,
+              clipEnd: curEnd <= clampedA + 0.5 ? duration : curEnd,
+            };
+          }
+          const clampedB = Math.min(duration, Math.max(0.5, now));
+          return {
+            ...t,
+            clipStart: curStart >= clampedB - 0.5 ? 0 : curStart,
+            clipEnd: clampedB,
+          };
+        })
+      );
+    },
+    [duration, currentTime, updateTracks]
+  );
+
+  const handleAddTrackMiddleCut = useCallback(
+    (key: StemKey) => {
+      if (duration <= 1) return;
+      const now = Number((engineRef.current?.getCurrentTime() ?? currentTime).toFixed(2));
+      updateTracks((prev) =>
+        prev.map((t) => {
+          if (t.key !== key) return t;
+          const winStart = t.clipStart ?? 0;
+          const winEnd = t.clipEnd ?? duration;
+          const span = winEnd - winStart;
+          if (span < 1.2) return t;
+          const defaultLen = Math.min(4, Math.max(1, Number((span * 0.2).toFixed(1))));
+          let cutStart = Math.max(winStart + 0.2, Math.min(winEnd - defaultLen - 0.2, now));
+          if (!Number.isFinite(cutStart) || cutStart < winStart) cutStart = winStart + 0.2;
+          const cutEnd = Math.min(winEnd - 0.1, Number((cutStart + defaultLen).toFixed(2)));
+          if (cutEnd - cutStart < 0.4) return t;
+          const id = `cut_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          return {
+            ...t,
+            cutRegions: [...(t.cutRegions ?? []), { id, start: Number(cutStart.toFixed(2)), end: cutEnd }],
+          };
+        })
+      );
+    },
+    [duration, currentTime, updateTracks]
+  );
+
+  const handleUpdateTrackMiddleCut = useCallback(
+    (key: StemKey, cutId: string, field: "start" | "end", value: number) => {
+      if (duration <= 0) return;
+      updateTracks((prev) =>
+        prev.map((t) => {
+          if (t.key !== key) return t;
+          const winStart = t.clipStart ?? 0;
+          const winEnd = t.clipEnd ?? duration;
+          const nextCuts = (t.cutRegions ?? []).map((c) => {
+            if (c.id !== cutId) return c;
+            if (field === "start") {
+              return {
+                ...c,
+                start: Math.max(winStart, Math.min(c.end - 0.4, Number(value.toFixed(2)))),
+              };
+            }
+            return {
+              ...c,
+              end: Math.min(winEnd, Math.max(c.start + 0.4, Number(value.toFixed(2)))),
+            };
+          });
+          return { ...t, cutRegions: nextCuts };
+        })
+      );
+    },
+    [duration, updateTracks]
+  );
+
+  const handleRemoveTrackMiddleCut = useCallback(
+    (key: StemKey, cutId: string) => {
+      updateTracks((prev) =>
+        prev.map((t) =>
+          t.key === key
+            ? { ...t, cutRegions: (t.cutRegions ?? []).filter((c) => c.id !== cutId) }
+            : t
+        )
+      );
+    },
+    [updateTracks]
+  );
+
+  const handleResetTrackEdits = useCallback(
+    (key: StemKey) => {
+      updateTracks((prev) =>
+        prev.map((t) =>
+          t.key === key ? { ...t, clipStart: 0, clipEnd: duration, cutRegions: [] } : t
+        )
+      );
+    },
+    [duration, updateTracks]
+  );
+
+  const handleResetAllTrackEdits = useCallback(() => {
+    updateTracks((prev) =>
+      prev.map((t) => ({ ...t, clipStart: 0, clipEnd: duration, cutRegions: [] }))
+    );
+  }, [duration, updateTracks]);
+
+  const handlePreviewProTrackSegment = useCallback(async () => {
+    const eng = engineRef.current;
+    if (!eng || !activeProTrack || duration <= 0) return;
+    eng.unlock();
+    playlistPlayerRef.current?.pause();
+    const startPos = Math.max(0, Math.min(duration - 0.2, (activeProTrack.clipStart ?? 0) > 1.5 ? (activeProTrack.clipStart ?? 0) - 1.5 : 0));
+    await eng.play(startPos);
+    setCurrentTime(startPos);
+    setIsPlaying(true);
+  }, [activeProTrack, duration]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && completionModal) {
@@ -808,10 +1023,18 @@ export default function UraiNadaPage() {
         setMetronomeOn((prev) => !prev);
       } else if (e.key === "[" && tracks.length > 0 && duration > 0.5) {
         e.preventDefault();
-        handleMarkTrimStart();
+        if (effectiveCutterScope === "pro" && inspector === "cutter" && activeProTrack) {
+          handleMarkTrackClipAtCurrent(activeProTrack.key, "start");
+        } else {
+          handleMarkTrimStart();
+        }
       } else if (e.key === "]" && tracks.length > 0 && duration > 0.5) {
         e.preventDefault();
-        handleMarkTrimEnd();
+        if (effectiveCutterScope === "pro" && inspector === "cutter" && activeProTrack) {
+          handleMarkTrackClipAtCurrent(activeProTrack.key, "end");
+        } else {
+          handleMarkTrimEnd();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -822,6 +1045,10 @@ export default function UraiNadaPage() {
     handleSeek,
     handleMarkTrimStart,
     handleMarkTrimEnd,
+    handleMarkTrackClipAtCurrent,
+    effectiveCutterScope,
+    inspector,
+    activeProTrack,
     tracks.length,
     duration,
     loopEnabled,
@@ -831,14 +1058,6 @@ export default function UraiNadaPage() {
     showMobileLocalWarning,
     completionModal,
   ]);
-
-  const updateTracks = useCallback((updater: (prev: StemTrack[]) => StemTrack[]) => {
-    setTracks((prev) => {
-      const next = updater(prev);
-      engineRef.current?.updateTrackMixer(next);
-      return next;
-    });
-  }, []);
 
   const applyMixPreset = (preset: "full" | "karaoke" | "acapella" | "rhythm") => {
     updateTracks((prev) =>
@@ -1937,10 +2156,20 @@ export default function UraiNadaPage() {
     const stemToken = `${track.key}:${format}`;
     setExportingStemId(stemToken);
     try {
-      const blob =
-        format === "mp3"
-          ? await audioBufferToMp3Blob(track.buffer, 192)
-          : audioBufferToWavBlob(track.buffer);
+      const blob = hasTrackCustomEdits(track, duration)
+        ? await renderMixdownToAudio(
+            [{ ...track, muted: false, solo: false, volume: 1, pan: 0 }],
+            { bass: 0, mid: 0, treble: 0 },
+            { reverbWet: 0, limiterEnabled: false, karaokeCenterCut: false },
+            1,
+            0,
+            0,
+            track.buffer.duration,
+            format
+          )
+        : format === "mp3"
+        ? await audioBufferToMp3Blob(track.buffer, 192)
+        : audioBufferToWavBlob(track.buffer);
       const finalName = await commitSavedBlob(saveTarget, blob);
       void recordPublicStat("export", finalName);
     } catch {
@@ -1970,7 +2199,11 @@ export default function UraiNadaPage() {
     fx.karaokeCenterCut ||
     isStemKaraokeOn;
   const speedModified = speed !== 1.0 || pitch !== 0 || metronomeOn;
-  const cutterModified = loopEnabled || trimStart > 0.1 || (duration > 0 && trimEnd < duration - 0.1);
+  const cutterModified =
+    loopEnabled ||
+    trimStart > 0.1 ||
+    (duration > 0 && trimEnd < duration - 0.1) ||
+    editedProTrackCount > 0;
 
   const activeMixPreset = useMemo<"full" | "karaoke" | "acapella" | "rhythm" | "custom">(() => {
     if (tracks.length === 0) return "custom";
@@ -3599,14 +3832,14 @@ export default function UraiNadaPage() {
                   </div>
                 )}
 
-                {/* Unified macOS Multi-Track Timeline Canvas (Centered when empty, full-bleed when active!) */}
+                {/* Unified macOS Multi-Track Timeline Canvas (Centered when empty, scrollable for 6 tracks!) */}
                 <div
                   className={`flex min-h-0 flex-1 flex-col overflow-y-auto ${
                     tracks.length === 0 && !isLoadingAudio ? "p-5 sm:p-8" : "p-3 sm:p-4"
                   }`}
                 >
                   <div
-                    className={`overflow-hidden rounded-2xl border ${
+                    className={`shrink-0 overflow-hidden rounded-2xl border ${
                       tracks.length === 0 && !isLoadingAudio ? "mx-auto my-auto w-full max-w-3xl" : "w-full"
                     }`}
                     style={{
@@ -3618,7 +3851,7 @@ export default function UraiNadaPage() {
                     {/* Sticky Timecode Ruler */}
                     {tracks.length > 0 && (
                       <div
-                        className="hidden items-center border-b lg:flex"
+                        className="sticky top-0 z-10 hidden items-center border-b lg:flex"
                         style={{
                           backgroundColor: "var(--bg-subtle)",
                           borderColor: "var(--border-subtle)",
@@ -3880,6 +4113,7 @@ export default function UraiNadaPage() {
                       <div>
                         {tracks.map((track) => {
                           const isAudible = anySolo ? track.solo : !track.muted;
+                          const isProTimeline = effectiveCutterScope === "pro" && inspector === "cutter";
                           return (
                             <TrackWaveformCanvas
                               key={track.key}
@@ -3891,14 +4125,27 @@ export default function UraiNadaPage() {
                               zoom={zoom}
                               currentTime={currentTime}
                               duration={duration}
-                              trimStart={trimStart}
-                              trimEnd={trimEnd}
-                              showTrimRegion={loopEnabled || inspector === "cutter"}
+                              trimStart={isProTimeline ? (track.clipStart ?? 0) : trimStart}
+                              trimEnd={isProTimeline ? (track.clipEnd ?? duration) : trimEnd}
+                              showTrimRegion={isProTimeline || loopEnabled || inspector === "cutter"}
+                              cutRegions={track.cutRegions}
+                              trimAccentColor={isProTimeline ? track.color : undefined}
+                              isProMode={isProTimeline}
+                              isProSelected={isProTimeline && activeProTrack?.key === track.key}
+                              onSelectProTrack={() => setSelectedProTrackKey(track.key)}
                               registerScroller={registerTimelineScroller}
                               onTimelineScroll={handleTimelineScroll}
                               onSeek={handleSeek}
-                              onTrimStartChange={handleSetTrimStart}
-                              onTrimEndChange={handleSetTrimEnd}
+                              onTrimStartChange={
+                                isProTimeline
+                                  ? (val) => handleTrackClipStart(track.key, val)
+                                  : handleSetTrimStart
+                              }
+                              onTrimEndChange={
+                                isProTimeline
+                                  ? (val) => handleTrackClipEnd(track.key, val)
+                                  : handleSetTrimEnd
+                              }
                               onToggleMute={() =>
                                 updateTracks((prev) =>
                                   prev.map((t) =>
@@ -4427,220 +4674,666 @@ export default function UraiNadaPage() {
                       </div>
                     ) : (
                       <>
-                        {/* Interactive Touch-First Visual A-B Waveform Bar */}
-                        <TrimRangeBar
-                          peaks={combinedTrimPeaks}
-                          duration={duration}
-                          currentTime={currentTime}
-                          trimStart={trimStart}
-                          trimEnd={trimEnd}
-                          theme={theme}
-                          palette={palette}
-                          onSeek={handleSeek}
-                          onTrimStartChange={handleSetTrimStart}
-                          onTrimEndChange={handleSetTrimEnd}
-                        />
-
-                        {/* Built-in Transport + 1-Tap Preview Cut (Essential for Mobile & Desktop!) */}
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={togglePlay}
-                            className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold transition hover:opacity-85"
+                        {/* Scope Switcher: Semua Track (Default) vs Per Track (Pro — Unlocked after AI Separation) */}
+                        <div className="space-y-1.5">
+                          <div
+                            className="grid grid-cols-2 gap-1 rounded-xl border p-1"
                             style={{
-                              backgroundColor: "var(--ink-bg)",
-                              borderColor: "var(--ink-bg)",
-                              color: "var(--ink-fg)",
+                              backgroundColor: "var(--bg-subtle)",
+                              borderColor: "var(--border-subtle)",
                             }}
                           >
-                            {isPlaying ? (
-                              <Pause className="h-3.5 w-3.5 fill-current" />
-                            ) : (
-                              <Play className="h-3.5 w-3.5 fill-current" />
-                            )}
-                            <span>{isPlaying ? "Jeda" : "Putar"}</span>
-                            <span className="font-mono text-[10px] opacity-80">
-                              {formatTimecode(currentTime)}
-                            </span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => void handlePreviewTrimSegment()}
-                            title="Lompat ke titik A dan putar ulang potongan A-B"
-                            className="flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 py-2 text-xs font-bold transition hover:opacity-85"
-                            style={{
-                              backgroundColor: "var(--accent-soft)",
-                              borderColor: "var(--accent)",
-                              color: "var(--accent)",
-                            }}
-                          >
-                            <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
-                            <span>Putar A-B</span>
-                          </button>
-                        </div>
-
-                        {/* Precision A & B Controls */}
-                        <div
-                          className="space-y-3.5 rounded-xl border p-3.5"
-                          style={{
-                            backgroundColor: "var(--bg-canvas)",
-                            borderColor: "var(--border-subtle)",
-                          }}
-                        >
-                          {/* Titik Mulai (A) */}
-                          <div className="space-y-2">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-bold">Titik Mulai (A)</span>
-                              <span className="font-mono font-bold tabular-nums" style={{ color: "var(--accent)" }}>
-                                {formatTimecode(trimStart)}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleNudgeTrimStart(-0.5)}
-                                className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
-                                style={{
-                                  backgroundColor: "var(--bg-panel)",
-                                  borderColor: "var(--border-subtle)",
-                                  color: "var(--text-main)",
-                                }}
-                              >
-                                -0.5s
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleNudgeTrimStart(0.5)}
-                                className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
-                                style={{
-                                  backgroundColor: "var(--bg-panel)",
-                                  borderColor: "var(--border-subtle)",
-                                  color: "var(--text-main)",
-                                }}
-                              >
-                                +0.5s
-                              </button>
-                              <button
-                                type="button"
-                                onClick={handleMarkTrimStart}
-                                title="Tetapkan titik mulai A di posisi putar sekarang (Shortcut: [)"
-                                className="flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition hover:opacity-85"
-                                style={{
-                                  backgroundColor: "var(--accent-soft)",
-                                  borderColor: "var(--accent)",
-                                  color: "var(--accent)",
-                                }}
-                              >
-                                <span>Set A di Sini</span>
-                                <kbd className="hidden font-mono text-[10px] opacity-80 md:inline">[</kbd>
-                              </button>
-                            </div>
-                            <input
-                              type="range"
-                              min="0"
-                              max={Math.max(0.5, duration - 0.5)}
-                              step="0.1"
-                              value={trimStart}
-                              onChange={(e) => handleSetTrimStart(parseFloat(e.target.value))}
-                              className="h-2 w-full cursor-pointer"
-                            />
-                          </div>
-
-                          {/* Titik Selesai (B) */}
-                          <div
-                            className="space-y-2 border-t pt-3"
-                            style={{ borderColor: "var(--border-subtle)" }}
-                          >
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-bold">Titik Selesai (B)</span>
-                              <span className="font-mono font-bold tabular-nums" style={{ color: "var(--accent)" }}>
-                                {formatTimecode(trimEnd)}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleNudgeTrimEnd(-0.5)}
-                                className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
-                                style={{
-                                  backgroundColor: "var(--bg-panel)",
-                                  borderColor: "var(--border-subtle)",
-                                  color: "var(--text-main)",
-                                }}
-                              >
-                                -0.5s
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleNudgeTrimEnd(0.5)}
-                                className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
-                                style={{
-                                  backgroundColor: "var(--bg-panel)",
-                                  borderColor: "var(--border-subtle)",
-                                  color: "var(--text-main)",
-                                }}
-                              >
-                                +0.5s
-                              </button>
-                              <button
-                                type="button"
-                                onClick={handleMarkTrimEnd}
-                                title="Tetapkan titik selesai B di posisi putar sekarang (Shortcut: ])"
-                                className="flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition hover:opacity-85"
-                                style={{
-                                  backgroundColor: "var(--accent-soft)",
-                                  borderColor: "var(--accent)",
-                                  color: "var(--accent)",
-                                }}
-                              >
-                                <span>Set B di Sini</span>
-                                <kbd className="hidden font-mono text-[10px] opacity-80 md:inline">]</kbd>
-                              </button>
-                            </div>
-                            <input
-                              type="range"
-                              min="0.5"
-                              max={Math.max(0.5, duration)}
-                              step="0.1"
-                              value={trimEnd}
-                              onChange={(e) => handleSetTrimEnd(parseFloat(e.target.value))}
-                              className="h-2 w-full cursor-pointer"
-                            />
-                          </div>
-
-                          <div
-                            className="flex items-center justify-between border-t pt-2.5 font-mono text-[11px]"
-                            style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
-                          >
-                            <span>Durasi potongan: {formatTimecode(Math.max(0, trimEnd - trimStart))}</span>
                             <button
                               type="button"
                               onClick={() => {
-                                setTrimStart(0);
-                                setTrimEnd(duration);
+                                setCutterScope("global");
+                                setProLockNotice(false);
                               }}
-                              className="font-bold underline"
-                              style={{ color: "var(--accent)" }}
+                              className="rounded-lg px-2 py-1.5 text-[11px] font-bold transition"
+                              style={{
+                                backgroundColor:
+                                  effectiveCutterScope === "global" ? "var(--bg-panel)" : "transparent",
+                                color:
+                                  effectiveCutterScope === "global"
+                                    ? "var(--text-main)"
+                                    : "var(--text-muted)",
+                                boxShadow:
+                                  effectiveCutterScope === "global"
+                                    ? "0 1px 2px rgba(0,0,0,0.08)"
+                                    : "none",
+                              }}
                             >
-                              Penuh
+                              Semua Track
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!canUseProCutter) {
+                                  setProLockNotice(true);
+                                  return;
+                                }
+                                setProLockNotice(false);
+                                setCutterScope("pro");
+                              }}
+                              title={
+                                canUseProCutter
+                                  ? "Potong masuk/keluar atau heningkan bagian tengah per instrumen secara terpisah"
+                                  : "Pisahkan lagu dengan AI (2, 4, atau 6 Track) terlebih dahulu untuk membuka Mode Pro"
+                              }
+                              className="inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-bold transition"
+                              style={{
+                                backgroundColor:
+                                  effectiveCutterScope === "pro" ? "var(--bg-panel)" : "transparent",
+                                color: !canUseProCutter
+                                  ? "var(--text-faint)"
+                                  : effectiveCutterScope === "pro"
+                                  ? "var(--accent-text)"
+                                  : "var(--text-muted)",
+                                boxShadow:
+                                  effectiveCutterScope === "pro"
+                                    ? "0 1px 2px rgba(0,0,0,0.08)"
+                                    : "none",
+                                opacity: canUseProCutter ? 1 : 0.72,
+                              }}
+                            >
+                              {!canUseProCutter && <Lock className="h-3 w-3 shrink-0" />}
+                              <span>Per Track (Pro)</span>
+                              {canUseProCutter && editedProTrackCount > 0 && (
+                                <span
+                                  className="rounded-full px-1.5 py-0.2 font-mono text-[9px] font-extrabold text-white"
+                                  style={{ backgroundColor: "var(--accent)" }}
+                                >
+                                  {editedProTrackCount}
+                                </span>
+                              )}
                             </button>
                           </div>
+
+                          {!canUseProCutter && proLockNotice && (
+                            <div
+                              className="rounded-xl border px-3 py-2 text-[11px] leading-snug"
+                              style={{
+                                backgroundColor: "var(--accent-soft)",
+                                borderColor: "var(--accent)",
+                                color: "var(--text-main)",
+                              }}
+                            >
+                              <strong>Mode Pro Per Track</strong> hanya aktif setelah lagu dipisahkan dengan{" "}
+                              <strong>Pisah Vokal AI</strong> (2, 4, atau 6 Track) — baik lewat AI lokal perangkat maupun Cloud AI.
+                            </div>
+                          )}
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => setLoopEnabled((p) => !p)}
-                          className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-bold transition"
-                          style={{
-                            backgroundColor: loopEnabled ? "var(--accent-soft)" : "var(--bg-subtle)",
-                            borderColor: loopEnabled ? "var(--accent)" : "var(--border-subtle)",
-                            color: loopEnabled ? "var(--accent)" : "var(--text-main)",
-                          }}
-                        >
-                          <Repeat className="h-3.5 w-3.5" />
-                          {loopEnabled ? "Ulangi Area A-B: AKTIF" : "Aktifkan Pengulangan A-B"}
-                        </button>
+                        {effectiveCutterScope === "global" ? (
+                          <>
+                            {/* Interactive Touch-First Visual A-B Waveform Bar (Global) */}
+                            <TrimRangeBar
+                              peaks={combinedTrimPeaks}
+                              duration={duration}
+                              currentTime={currentTime}
+                              trimStart={trimStart}
+                              trimEnd={trimEnd}
+                              theme={theme}
+                              palette={palette}
+                              onSeek={handleSeek}
+                              onTrimStartChange={handleSetTrimStart}
+                              onTrimEndChange={handleSetTrimEnd}
+                            />
+
+                            {/* Built-in Transport + 1-Tap Preview Cut (Essential for Mobile & Desktop!) */}
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={togglePlay}
+                                className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold transition hover:opacity-85"
+                                style={{
+                                  backgroundColor: "var(--ink-bg)",
+                                  borderColor: "var(--ink-bg)",
+                                  color: "var(--ink-fg)",
+                                }}
+                              >
+                                {isPlaying ? (
+                                  <Pause className="h-3.5 w-3.5 fill-current" />
+                                ) : (
+                                  <Play className="h-3.5 w-3.5 fill-current" />
+                                )}
+                                <span>{isPlaying ? "Jeda" : "Putar"}</span>
+                                <span className="font-mono text-[10px] opacity-80">
+                                  {formatTimecode(currentTime)}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => void handlePreviewTrimSegment()}
+                                title="Lompat ke titik A dan putar ulang potongan A-B"
+                                className="flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 py-2 text-xs font-bold transition hover:opacity-85"
+                                style={{
+                                  backgroundColor: "var(--accent-soft)",
+                                  borderColor: "var(--accent)",
+                                  color: "var(--accent-text)",
+                                }}
+                              >
+                                <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
+                                <span>Putar A-B</span>
+                              </button>
+                            </div>
+
+                            {/* Precision Global A & B Controls */}
+                            <div
+                              className="space-y-3.5 rounded-xl border p-3.5"
+                              style={{
+                                backgroundColor: "var(--bg-canvas)",
+                                borderColor: "var(--border-subtle)",
+                              }}
+                            >
+                              {/* Titik Mulai (A) */}
+                              <div className="space-y-2">
+                                <div className="flex items-center justify-between text-xs">
+                                  <span className="font-bold">Titik Mulai (A)</span>
+                                  <span className="font-mono font-bold tabular-nums" style={{ color: "var(--accent-text)" }}>
+                                    {formatTimecode(trimStart)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNudgeTrimStart(-0.5)}
+                                    className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
+                                    style={{
+                                      backgroundColor: "var(--bg-panel)",
+                                      borderColor: "var(--border-subtle)",
+                                      color: "var(--text-main)",
+                                    }}
+                                  >
+                                    -0.5s
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNudgeTrimStart(0.5)}
+                                    className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
+                                    style={{
+                                      backgroundColor: "var(--bg-panel)",
+                                      borderColor: "var(--border-subtle)",
+                                      color: "var(--text-main)",
+                                    }}
+                                  >
+                                    +0.5s
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleMarkTrimStart}
+                                    title="Tetapkan titik mulai A di posisi putar sekarang (Shortcut: [)"
+                                    className="flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition hover:opacity-85"
+                                    style={{
+                                      backgroundColor: "var(--accent-soft)",
+                                      borderColor: "var(--accent)",
+                                      color: "var(--accent-text)",
+                                    }}
+                                  >
+                                    <span>Set A di Sini</span>
+                                    <kbd className="hidden font-mono text-[10px] opacity-80 md:inline">[</kbd>
+                                  </button>
+                                </div>
+                                <input
+                                  type="range"
+                                  min="0"
+                                  max={Math.max(0.5, duration - 0.5)}
+                                  step="0.1"
+                                  value={trimStart}
+                                  onChange={(e) => handleSetTrimStart(parseFloat(e.target.value))}
+                                  className="h-2 w-full cursor-pointer"
+                                />
+                              </div>
+
+                              {/* Titik Selesai (B) */}
+                              <div
+                                className="space-y-2 border-t pt-3"
+                                style={{ borderColor: "var(--border-subtle)" }}
+                              >
+                                <div className="flex items-center justify-between text-xs">
+                                  <span className="font-bold">Titik Selesai (B)</span>
+                                  <span className="font-mono font-bold tabular-nums" style={{ color: "var(--accent-text)" }}>
+                                    {formatTimecode(trimEnd)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNudgeTrimEnd(-0.5)}
+                                    className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
+                                    style={{
+                                      backgroundColor: "var(--bg-panel)",
+                                      borderColor: "var(--border-subtle)",
+                                      color: "var(--text-main)",
+                                    }}
+                                  >
+                                    -0.5s
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNudgeTrimEnd(0.5)}
+                                    className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
+                                    style={{
+                                      backgroundColor: "var(--bg-panel)",
+                                      borderColor: "var(--border-subtle)",
+                                      color: "var(--text-main)",
+                                    }}
+                                  >
+                                    +0.5s
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleMarkTrimEnd}
+                                    title="Tetapkan titik selesai B di posisi putar sekarang (Shortcut: ])"
+                                    className="flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition hover:opacity-85"
+                                    style={{
+                                      backgroundColor: "var(--accent-soft)",
+                                      borderColor: "var(--accent)",
+                                      color: "var(--accent-text)",
+                                    }}
+                                  >
+                                    <span>Set B di Sini</span>
+                                    <kbd className="hidden font-mono text-[10px] opacity-80 md:inline">]</kbd>
+                                  </button>
+                                </div>
+                                <input
+                                  type="range"
+                                  min="0.5"
+                                  max={Math.max(0.5, duration)}
+                                  step="0.1"
+                                  value={trimEnd}
+                                  onChange={(e) => handleSetTrimEnd(parseFloat(e.target.value))}
+                                  className="h-2 w-full cursor-pointer"
+                                />
+                              </div>
+
+                              <div
+                                className="flex items-center justify-between border-t pt-2.5 font-mono text-[11px]"
+                                style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
+                              >
+                                <span>Durasi potongan: {formatTimecode(Math.max(0, trimEnd - trimStart))}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTrimStart(0);
+                                    setTrimEnd(duration);
+                                  }}
+                                  className="font-bold underline"
+                                  style={{ color: "var(--accent-text)" }}
+                                >
+                                  Penuh
+                                </button>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => setLoopEnabled((p) => !p)}
+                              className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border py-2.5 text-xs font-bold transition"
+                              style={{
+                                backgroundColor: loopEnabled ? "var(--accent-soft)" : "var(--bg-subtle)",
+                                borderColor: loopEnabled ? "var(--accent)" : "var(--border-subtle)",
+                                color: loopEnabled ? "var(--accent-text)" : "var(--text-main)",
+                              }}
+                            >
+                              <Repeat className="h-3.5 w-3.5" />
+                              {loopEnabled ? "Ulangi Area A-B: AKTIF" : "Aktifkan Pengulangan A-B"}
+                            </button>
+                          </>
+                        ) : activeProTrack ? (
+                          <>
+                            {/* PRO MODE: Independent Per-Track Arrangement Trimmer */}
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="font-bold" style={{ color: "var(--text-muted)" }}>
+                                  Pilih Instrumen yang Dipotong:
+                                </span>
+                                {editedProTrackCount > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={handleResetAllTrackEdits}
+                                    className="btn-danger-soft rounded px-1.5 py-0.5 text-[10px] font-bold"
+                                  >
+                                    Reset Semua
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {tracks.map((tr) => {
+                                  const selected = activeProTrack.key === tr.key;
+                                  const edited = hasTrackCustomEdits(tr, duration);
+                                  return (
+                                    <button
+                                      key={tr.key}
+                                      type="button"
+                                      onClick={() => setSelectedProTrackKey(tr.key)}
+                                      className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition"
+                                      style={{
+                                        backgroundColor: selected ? "var(--bg-canvas)" : "var(--bg-subtle)",
+                                        borderColor: selected ? tr.color : "var(--border-subtle)",
+                                        color: selected ? "var(--text-main)" : "var(--text-muted)",
+                                      }}
+                                    >
+                                      <span
+                                        className="h-2 w-2 shrink-0 rounded-full"
+                                        style={{ backgroundColor: tr.color }}
+                                      />
+                                      <span className="max-w-[110px] truncate">{tr.label}</span>
+                                      {edited && (
+                                        <span
+                                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                          style={{ backgroundColor: "var(--accent-text)" }}
+                                        />
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            {/* Track-Specific Interactive Mini Waveform (Touch-First Mobile + Desktop) */}
+                            <TrimRangeBar
+                              peaks={activeProTrack.peaks}
+                              duration={duration}
+                              currentTime={currentTime}
+                              trimStart={activeProTrack.clipStart ?? 0}
+                              trimEnd={activeProTrack.clipEnd ?? duration}
+                              theme={theme}
+                              palette={palette}
+                              accentColor={activeProTrack.color}
+                              cutRegions={activeProTrack.cutRegions ?? []}
+                              onSeek={handleSeek}
+                              onTrimStartChange={(val) => handleTrackClipStart(activeProTrack.key, val)}
+                              onTrimEndChange={(val) => handleTrackClipEnd(activeProTrack.key, val)}
+                            />
+
+                            {/* Built-in Transport + Preview Track Entry */}
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                onClick={togglePlay}
+                                className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold transition hover:opacity-85"
+                                style={{
+                                  backgroundColor: "var(--ink-bg)",
+                                  borderColor: "var(--ink-bg)",
+                                  color: "var(--ink-fg)",
+                                }}
+                              >
+                                {isPlaying ? (
+                                  <Pause className="h-3.5 w-3.5 fill-current" />
+                                ) : (
+                                  <Play className="h-3.5 w-3.5 fill-current" />
+                                )}
+                                <span>{isPlaying ? "Jeda" : "Putar"}</span>
+                                <span className="font-mono text-[10px] opacity-80">
+                                  {formatTimecode(currentTime)}
+                                </span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => void handlePreviewProTrackSegment()}
+                                title="Cek momen masuk track ini bersama track lainnya"
+                                className="flex min-h-[38px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-2.5 py-2 text-xs font-bold transition hover:opacity-85"
+                                style={{
+                                  backgroundColor: "var(--accent-soft)",
+                                  borderColor: "var(--accent)",
+                                  color: "var(--accent-text)",
+                                }}
+                              >
+                                <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
+                                <span>Cek Masuk</span>
+                              </button>
+                            </div>
+
+                            {/* Per-Track Entry (A) & Exit (B) Precision Card */}
+                            <div
+                              className="space-y-3 rounded-xl border p-3.5"
+                              style={{
+                                backgroundColor: "var(--bg-canvas)",
+                                borderColor: "var(--border-subtle)",
+                              }}
+                            >
+                              <div className="space-y-2">
+                                <div className="flex items-center justify-between text-xs">
+                                  <span className="font-bold">Mulai Bunyi (A)</span>
+                                  <span className="font-mono font-bold tabular-nums" style={{ color: "var(--accent-text)" }}>
+                                    {formatTimecode(activeProTrack.clipStart ?? 0)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNudgeTrackClip(activeProTrack.key, "start", -0.5)}
+                                    className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
+                                    style={{
+                                      backgroundColor: "var(--bg-panel)",
+                                      borderColor: "var(--border-subtle)",
+                                      color: "var(--text-main)",
+                                    }}
+                                  >
+                                    -0.5s
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNudgeTrackClip(activeProTrack.key, "start", 0.5)}
+                                    className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
+                                    style={{
+                                      backgroundColor: "var(--bg-panel)",
+                                      borderColor: "var(--border-subtle)",
+                                      color: "var(--text-main)",
+                                    }}
+                                  >
+                                    +0.5s
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMarkTrackClipAtCurrent(activeProTrack.key, "start")}
+                                    className="flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition hover:opacity-85"
+                                    style={{
+                                      backgroundColor: "var(--accent-soft)",
+                                      borderColor: "var(--accent)",
+                                      color: "var(--accent-text)",
+                                    }}
+                                  >
+                                    <span>Set A di Sini</span>
+                                    <kbd className="hidden font-mono text-[10px] opacity-80 md:inline">[</kbd>
+                                  </button>
+                                </div>
+                                <input
+                                  type="range"
+                                  min="0"
+                                  max={Math.max(0.5, duration - 0.5)}
+                                  step="0.1"
+                                  value={activeProTrack.clipStart ?? 0}
+                                  onChange={(e) => handleTrackClipStart(activeProTrack.key, parseFloat(e.target.value))}
+                                  className="h-2 w-full cursor-pointer"
+                                />
+                              </div>
+
+                              <div
+                                className="space-y-2 border-t pt-3"
+                                style={{ borderColor: "var(--border-subtle)" }}
+                              >
+                                <div className="flex items-center justify-between text-xs">
+                                  <span className="font-bold">Berhenti Bunyi (B)</span>
+                                  <span className="font-mono font-bold tabular-nums" style={{ color: "var(--accent-text)" }}>
+                                    {formatTimecode(activeProTrack.clipEnd ?? duration)}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNudgeTrackClip(activeProTrack.key, "end", -0.5)}
+                                    className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
+                                    style={{
+                                      backgroundColor: "var(--bg-panel)",
+                                      borderColor: "var(--border-subtle)",
+                                      color: "var(--text-main)",
+                                    }}
+                                  >
+                                    -0.5s
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNudgeTrackClip(activeProTrack.key, "end", 0.5)}
+                                    className="min-h-[34px] rounded-lg border px-2 font-mono text-[11px] font-bold transition hover:opacity-80"
+                                    style={{
+                                      backgroundColor: "var(--bg-panel)",
+                                      borderColor: "var(--border-subtle)",
+                                      color: "var(--text-main)",
+                                    }}
+                                  >
+                                    +0.5s
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMarkTrackClipAtCurrent(activeProTrack.key, "end")}
+                                    className="flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-bold transition hover:opacity-85"
+                                    style={{
+                                      backgroundColor: "var(--accent-soft)",
+                                      borderColor: "var(--accent)",
+                                      color: "var(--accent-text)",
+                                    }}
+                                  >
+                                    <span>Set B di Sini</span>
+                                    <kbd className="hidden font-mono text-[10px] opacity-80 md:inline">]</kbd>
+                                  </button>
+                                </div>
+                                <input
+                                  type="range"
+                                  min="0.5"
+                                  max={Math.max(0.5, duration)}
+                                  step="0.1"
+                                  value={activeProTrack.clipEnd ?? duration}
+                                  onChange={(e) => handleTrackClipEnd(activeProTrack.key, parseFloat(e.target.value))}
+                                  className="h-2 w-full cursor-pointer"
+                                />
+                              </div>
+
+                              <div
+                                className="flex items-center justify-between border-t pt-2.5 font-mono text-[11px]"
+                                style={{ borderColor: "var(--border-subtle)", color: "var(--text-muted)" }}
+                              >
+                                <span className="truncate">{activeProTrack.label}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleResetTrackEdits(activeProTrack.key)}
+                                  className="shrink-0 font-bold underline"
+                                  style={{ color: "var(--accent-text)" }}
+                                >
+                                  Reset Track
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Optional Middle Cut-Outs (Mute Instrument Mid-Song Then Bring It Back!) */}
+                            <div
+                              className="space-y-2.5 rounded-xl border p-3"
+                              style={{
+                                backgroundColor: "var(--bg-canvas)",
+                                borderColor: "var(--border-subtle)",
+                              }}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div>
+                                  <p className="text-xs font-bold">Heningkan Bagian Tengah</p>
+                                  <p className="text-[10px]" style={{ color: "var(--text-faint)" }}>
+                                    Hilangkan {activeProTrack.label.toLowerCase()} di tengah lalu muncul lagi
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddTrackMiddleCut(activeProTrack.key)}
+                                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition hover:opacity-85"
+                                  style={{
+                                    backgroundColor: "var(--bg-panel)",
+                                    borderColor: "var(--border-strong)",
+                                    color: "var(--text-main)",
+                                  }}
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  <span>Potong</span>
+                                </button>
+                              </div>
+
+                              {(activeProTrack.cutRegions ?? []).length > 0 && (
+                                <div className="space-y-2">
+                                  {(activeProTrack.cutRegions ?? []).map((cut, idx) => (
+                                    <div
+                                      key={cut.id}
+                                      className="space-y-1.5 rounded-lg border p-2.5"
+                                      style={{
+                                        backgroundColor: "var(--bg-panel)",
+                                        borderColor: "var(--border-subtle)",
+                                      }}
+                                    >
+                                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                                        <span className="font-mono font-bold" style={{ color: "var(--danger)" }}>
+                                          Potong #{idx + 1} · {formatTimecode(cut.start)} – {formatTimecode(cut.end)}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemoveTrackMiddleCut(activeProTrack.key, cut.id)}
+                                          title="Hapus potongan ini"
+                                          className="btn-danger-icon flex h-6 w-6 items-center justify-center rounded-md border border-transparent"
+                                        >
+                                          <Trash2 className="h-3 w-3" />
+                                        </button>
+                                      </div>
+                                      <div className="grid grid-cols-2 gap-2">
+                                        <div className="space-y-0.5">
+                                          <span className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
+                                            Mulai hening
+                                          </span>
+                                          <input
+                                            type="range"
+                                            min={activeProTrack.clipStart ?? 0}
+                                            max={Math.max(activeProTrack.clipStart ?? 0, cut.end - 0.4)}
+                                            step="0.1"
+                                            value={cut.start}
+                                            onChange={(e) =>
+                                              handleUpdateTrackMiddleCut(
+                                                activeProTrack.key,
+                                                cut.id,
+                                                "start",
+                                                parseFloat(e.target.value)
+                                              )
+                                            }
+                                            className="h-1.5 w-full cursor-pointer"
+                                          />
+                                        </div>
+                                        <div className="space-y-0.5">
+                                          <span className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
+                                            Muncul lagi
+                                          </span>
+                                          <input
+                                            type="range"
+                                            min={Math.min(activeProTrack.clipEnd ?? duration, cut.start + 0.4)}
+                                            max={activeProTrack.clipEnd ?? duration}
+                                            step="0.1"
+                                            value={cut.end}
+                                            onChange={(e) =>
+                                              handleUpdateTrackMiddleCut(
+                                                activeProTrack.key,
+                                                cut.id,
+                                                "end",
+                                                parseFloat(e.target.value)
+                                              )
+                                            }
+                                            className="h-1.5 w-full cursor-pointer"
+                                          />
+                                        </div>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        ) : null}
 
                         <div className="grid grid-cols-2 gap-2">
                           <button
@@ -4655,7 +5348,7 @@ export default function UraiNadaPage() {
                             ) : (
                               <Download className="h-3.5 w-3.5" />
                             )}
-                            Potongan MP3
+                            {effectiveCutterScope === "pro" ? "Simpan Mix MP3" : "Potongan MP3"}
                           </button>
                           <button
                             type="button"
@@ -4669,7 +5362,7 @@ export default function UraiNadaPage() {
                             }}
                           >
                             <Download className="h-3.5 w-3.5" />
-                            Potongan WAV
+                            {effectiveCutterScope === "pro" ? "Simpan Mix WAV" : "Potongan WAV"}
                           </button>
                         </div>
                       </>

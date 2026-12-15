@@ -2,7 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, Volume2, VolumeX } from "lucide-react";
-import type { StemTrack } from "@/lib/audioEngine";
+import {
+  hasTrackCustomEdits,
+  type StemTrack,
+  type TrackCutRegion,
+} from "@/lib/audioEngine";
 
 const MIN_TRIM_GAP = 0.5;
 
@@ -18,6 +22,11 @@ interface TrackWaveformCanvasProps {
   trimStart: number;
   trimEnd: number;
   showTrimRegion: boolean;
+  cutRegions?: TrackCutRegion[];
+  trimAccentColor?: string;
+  isProMode?: boolean;
+  isProSelected?: boolean;
+  onSelectProTrack?: () => void;
   registerScroller?: (id: string, el: HTMLDivElement | null) => void;
   onTimelineScroll?: (scrollLeft: number, source: HTMLDivElement) => void;
   onSeek: (time: number) => void;
@@ -42,6 +51,11 @@ export default function TrackWaveformCanvas({
   trimStart,
   trimEnd,
   showTrimRegion,
+  cutRegions,
+  trimAccentColor,
+  isProMode = false,
+  isProSelected = false,
+  onSelectProTrack,
   registerScroller,
   onTimelineScroll,
   onSeek,
@@ -84,9 +98,15 @@ export default function TrackWaveformCanvas({
 
     const isLight = theme === "light";
     const rootStyle = getComputedStyle(document.documentElement);
-    const accentHex = rootStyle.getPropertyValue("--accent").trim() || "#4f46e5";
-    const accentSoft = rootStyle.getPropertyValue("--accent-soft").trim() || "rgba(79, 70, 229, 0.12)";
+    const accentHex = rootStyle.getPropertyValue("--accent").trim() || "#d97706";
+    const accentSoft = rootStyle.getPropertyValue("--accent-soft").trim() || "rgba(217, 119, 6, 0.14)";
+    const dangerHex = rootStyle.getPropertyValue("--danger").trim() || "#f87171";
     const activeWaveColor = track.key === "original" ? accentHex : track.color;
+    const handleColor = trimAccentColor || accentHex;
+    const trackCuts = cutRegions ?? track.cutRegions ?? [];
+    const perTrackStart = track.clipStart ?? 0;
+    const perTrackEnd = track.clipEnd ?? duration;
+    const trackEdited = hasTrackCustomEdits(track, duration);
 
     ctx.save();
     ctx.scale(dpr, dpr);
@@ -119,17 +139,24 @@ export default function TrackWaveformCanvas({
       ex = (trimEnd / duration) * width;
 
       // Dim excluded outer areas so kept A-B region stands out immediately
-      ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.11)" : "rgba(0, 0, 0, 0.44)";
+      ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.12)" : "rgba(0, 0, 0, 0.50)";
       if (sx > 0) ctx.fillRect(0, 0, sx, height);
       if (ex < width) ctx.fillRect(ex, 0, width - ex, height);
 
-      ctx.fillStyle = accentSoft;
+      ctx.fillStyle = isProMode ? `${handleColor}18` : accentSoft;
       ctx.fillRect(sx, 0, Math.max(2, ex - sx), height);
 
       // Top & bottom accent rails for active cut window
-      ctx.fillStyle = accentHex;
+      ctx.fillStyle = handleColor;
       ctx.fillRect(sx, 0, Math.max(2, ex - sx), 2);
       ctx.fillRect(sx, height - 2, Math.max(2, ex - sx), 2);
+    } else if (trackEdited && duration > 0) {
+      // Even when inspector is closed, keep per-track silent areas clearly shaded
+      const psx = (perTrackStart / duration) * width;
+      const pex = (perTrackEnd / duration) * width;
+      ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.11)" : "rgba(0, 0, 0, 0.48)";
+      if (psx > 0) ctx.fillRect(0, 0, psx, height);
+      if (pex < width) ctx.fillRect(pex, 0, width - pex, height);
     }
 
     // Mirrored High-DPI Waveform Bars (Adapts Density Cleanly to Zoom Width)
@@ -152,11 +179,20 @@ export default function TrackWaveformCanvas({
       }
 
       const x = i * step;
-      const amp = Math.max(1.5, peakVal * maxAmp * (isAudible ? Math.max(0.25, track.volume) : 0.2));
+      const barTime = duration > 0 ? ((x + barW * 0.5) / width) * duration : 0;
+      const isCutOut =
+        duration > 0 &&
+        (barTime < perTrackStart ||
+          barTime > perTrackEnd ||
+          trackCuts.some((c) => barTime >= c.start && barTime <= c.end));
+      const amp = Math.max(
+        1.5,
+        peakVal * maxAmp * (isAudible ? (isCutOut ? 0.35 : Math.max(0.25, track.volume)) : 0.2)
+      );
       const isPlayed = x <= playheadX;
 
-      if (!isAudible) {
-        ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.12)" : "rgba(255, 255, 255, 0.12)";
+      if (!isAudible || isCutOut) {
+        ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.13)" : "rgba(255, 255, 255, 0.13)";
       } else if (isPlayed) {
         ctx.fillStyle = activeWaveColor;
       } else {
@@ -168,9 +204,44 @@ export default function TrackWaveformCanvas({
       ctx.fill();
     }
 
+    // Middle Cut-Out Blocks (Heningkan Bagian Tengah)
+    if (trackCuts.length > 0 && duration > 0) {
+      for (const cut of trackCuts) {
+        const cx1 = (Math.max(0, cut.start) / duration) * width;
+        const cx2 = (Math.min(duration, cut.end) / duration) * width;
+        const cw = Math.max(2, cx2 - cx1);
+        ctx.fillStyle = isLight ? "rgba(220, 38, 38, 0.13)" : "rgba(248, 113, 113, 0.16)";
+        ctx.fillRect(cx1, 0, cw, height);
+
+        // Diagonal subtle cut hatch
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(cx1, 0, cw, height);
+        ctx.clip();
+        ctx.strokeStyle = isLight ? "rgba(220, 38, 38, 0.26)" : "rgba(248, 113, 113, 0.28)";
+        ctx.lineWidth = 1;
+        for (let hx = cx1 - height; hx < cx2 + height; hx += 10) {
+          ctx.beginPath();
+          ctx.moveTo(hx, height);
+          ctx.lineTo(hx + height, 0);
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        ctx.strokeStyle = dangerHex;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(cx1, 0);
+        ctx.lineTo(cx1, height);
+        ctx.moveTo(cx2, 0);
+        ctx.lineTo(cx2, height);
+        ctx.stroke();
+      }
+    }
+
     // Draggable A & B Marker Lines + Top Pill Badges (rendered above waveform)
     if (showTrimRegion && duration > 0) {
-      ctx.strokeStyle = accentHex;
+      ctx.strokeStyle = handleColor;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(sx, 0);
@@ -184,7 +255,7 @@ export default function TrackWaveformCanvas({
       const drawBadge = (edgeX: number, label: "A" | "B", alignRight: boolean) => {
         const rawX = alignRight ? edgeX - pillW : edgeX;
         const bx = Math.max(1, Math.min(width - pillW - 1, rawX));
-        ctx.fillStyle = accentHex;
+        ctx.fillStyle = handleColor;
         ctx.beginPath();
         ctx.roundRect(bx, 2, pillW, pillH, 4);
         ctx.fill();
@@ -210,7 +281,21 @@ export default function TrackWaveformCanvas({
     }
 
     ctx.restore();
-  }, [track, theme, palette, isAudible, zoom, currentTime, duration, trimStart, trimEnd, showTrimRegion]);
+  }, [
+    track,
+    theme,
+    palette,
+    isAudible,
+    zoom,
+    currentTime,
+    duration,
+    trimStart,
+    trimEnd,
+    showTrimRegion,
+    cutRegions,
+    trimAccentColor,
+    isProMode,
+  ]);
 
   useEffect(() => {
     drawWaveform();
@@ -277,23 +362,29 @@ export default function TrackWaveformCanvas({
   };
 
   const meterPct = isAudible ? Math.round(liveLevel * 100) : 0;
+  const trackEdited = hasTrackCustomEdits(track, duration);
 
   return (
     <div
       className="flex flex-col border-b last:border-b-0 lg:flex-row"
       style={{
-        backgroundColor: "var(--bg-panel)",
+        backgroundColor: isProMode && isProSelected ? "var(--bg-subtle)" : "var(--bg-panel)",
         borderColor: "var(--border-subtle)",
         opacity: isAudible ? 1 : 0.65,
       }}
     >
       {/* Compact macOS Logic-Style Channel Header (~104px tall so 4 tracks fit at once!) */}
       <div
-        className="relative flex w-full shrink-0 flex-col justify-between gap-2 border-b px-3.5 py-2.5 lg:w-64 lg:border-r lg:border-b-0"
+        onClick={() => {
+          if (isProMode) onSelectProTrack?.();
+        }}
+        className={`relative flex w-full shrink-0 flex-col justify-between gap-2 border-b px-3.5 py-2.5 lg:w-64 lg:border-r lg:border-b-0 ${
+          isProMode ? "cursor-pointer" : ""
+        }`}
         style={{ borderColor: "var(--border-subtle)" }}
       >
         <div
-          className="absolute inset-y-0 left-0 w-1"
+          className={`absolute inset-y-0 left-0 ${isProMode && isProSelected ? "w-1.5" : "w-1"}`}
           style={{
             backgroundColor: isAudible
               ? track.key === "original"
@@ -306,9 +397,22 @@ export default function TrackWaveformCanvas({
         {/* Row 1: Track Title + Tactile Mute / Solo / Download */}
         <div className="flex items-center justify-between gap-2 pl-1.5">
           <div className="min-w-0">
-            <h3 className="truncate text-[13px] font-bold leading-tight" style={{ color: "var(--text-main)" }}>
-              {track.label}
-            </h3>
+            <div className="flex items-center gap-1.5">
+              <h3 className="truncate text-[13px] font-bold leading-tight" style={{ color: "var(--text-main)" }}>
+                {track.label}
+              </h3>
+              {trackEdited && (
+                <span
+                  className="shrink-0 rounded px-1 py-0.5 font-mono text-[9px] font-bold"
+                  style={{
+                    backgroundColor: "var(--accent-soft)",
+                    color: "var(--accent-text)",
+                  }}
+                >
+                  POTONG
+                </span>
+              )}
+            </div>
             <p className="truncate text-[11px]" style={{ color: "var(--text-faint)" }}>
               {track.subtitle}
             </p>
@@ -448,6 +552,7 @@ export default function TrackWaveformCanvas({
           <canvas
             ref={canvasRef}
             onPointerDown={(e) => {
+              if (isProMode) onSelectProTrack?.();
               const hit = detectTrimHandle(e.clientX, e.pointerType === "touch");
               if (hit !== "none") {
                 e.preventDefault();

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { TrackCutRegion } from "@/lib/audioEngine";
 
 const MIN_TRIM_GAP = 0.5;
 
@@ -12,6 +13,8 @@ interface TrimRangeBarProps {
   trimEnd: number;
   theme: "light" | "dark";
   palette?: "indigo" | "teal" | "gold";
+  accentColor?: string;
+  cutRegions?: TrackCutRegion[];
   onSeek: (time: number) => void;
   onTrimStartChange: (time: number) => void;
   onTrimEndChange: (time: number) => void;
@@ -25,6 +28,8 @@ export default function TrimRangeBar({
   trimEnd,
   theme,
   palette = "indigo",
+  accentColor,
+  cutRegions = [],
   onSeek,
   onTrimStartChange,
   onTrimEndChange,
@@ -51,8 +56,11 @@ export default function TrimRangeBar({
 
     const isLight = theme === "light";
     const rootStyle = getComputedStyle(document.documentElement);
-    const accentHex = rootStyle.getPropertyValue("--accent").trim() || "#4f46e5";
-    const accentSoft = rootStyle.getPropertyValue("--accent-soft").trim() || "rgba(79, 70, 229, 0.12)";
+    const accentHex = accentColor || rootStyle.getPropertyValue("--accent").trim() || "#d97706";
+    const accentSoft = accentColor
+      ? `${accentColor}1c`
+      : rootStyle.getPropertyValue("--accent-soft").trim() || "rgba(217, 119, 6, 0.14)";
+    const dangerHex = rootStyle.getPropertyValue("--danger").trim() || "#f87171";
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, width, height);
@@ -77,8 +85,10 @@ export default function TrimRangeBar({
           if (peaks[p] > peakVal) peakVal = peaks[p];
         }
         const x = i * step;
-        const inRange = x + barW >= sx && x <= ex;
-        const amp = Math.max(1.5, peakVal * maxAmp);
+        const barTime = duration > 0 ? ((x + barW * 0.5) / width) * duration : 0;
+        const inCut = cutRegions.some((c) => barTime >= c.start && barTime <= c.end);
+        const inRange = x + barW >= sx && x <= ex && !inCut;
+        const amp = Math.max(1.5, peakVal * maxAmp * (inCut ? 0.35 : 1));
         if (inRange) {
           ctx.fillStyle = accentHex;
         } else {
@@ -91,7 +101,7 @@ export default function TrimRangeBar({
     }
 
     // Dim outside A-B
-    ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.10)" : "rgba(0, 0, 0, 0.42)";
+    ctx.fillStyle = isLight ? "rgba(15, 23, 42, 0.12)" : "rgba(0, 0, 0, 0.48)";
     if (sx > 0) ctx.fillRect(0, 0, sx, height);
     if (ex < width) ctx.fillRect(ex, 0, width - ex, height);
 
@@ -101,6 +111,24 @@ export default function TrimRangeBar({
     ctx.fillStyle = accentHex;
     ctx.fillRect(sx, 0, Math.max(2, ex - sx), 2);
     ctx.fillRect(sx, height - 2, Math.max(2, ex - sx), 2);
+
+    // Middle cut-out regions
+    if (cutRegions.length > 0 && duration > 0) {
+      for (const cut of cutRegions) {
+        const cx1 = (Math.max(0, cut.start) / duration) * width;
+        const cx2 = (Math.min(duration, cut.end) / duration) * width;
+        ctx.fillStyle = isLight ? "rgba(220, 38, 38, 0.16)" : "rgba(248, 113, 113, 0.22)";
+        ctx.fillRect(cx1, 0, Math.max(2, cx2 - cx1), height);
+        ctx.strokeStyle = dangerHex;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(cx1, 0);
+        ctx.lineTo(cx1, height);
+        ctx.moveTo(cx2, 0);
+        ctx.lineTo(cx2, height);
+        ctx.stroke();
+      }
+    }
 
     // Live Playhead
     if (duration > 0) {
@@ -114,7 +142,7 @@ export default function TrimRangeBar({
     }
 
     ctx.restore();
-  }, [peaks, duration, currentTime, trimStart, trimEnd, theme, palette]);
+  }, [peaks, duration, currentTime, trimStart, trimEnd, theme, palette, accentColor, cutRegions]);
 
   useEffect(() => {
     draw();
@@ -207,11 +235,11 @@ export default function TrimRangeBar({
           className="pointer-events-none absolute inset-y-0 z-10 flex items-start"
           style={{ left: `${startPct}%` }}
         >
-          <div className="h-full w-0.5" style={{ backgroundColor: "var(--accent)" }} />
+          <div className="h-full w-0.5" style={{ backgroundColor: accentColor || "var(--accent)" }} />
           <span
             className="-ml-[1px] mt-0.5 inline-flex h-5 w-5 items-center justify-center rounded-r-md font-mono text-[10px] font-extrabold text-white shadow-sm"
             style={{
-              backgroundColor: "var(--accent)",
+              backgroundColor: accentColor || "var(--accent)",
               transform: activeDrag === "start" ? "scale(1.12)" : "scale(1)",
             }}
           >
@@ -228,13 +256,13 @@ export default function TrimRangeBar({
           <span
             className="-mr-[1px] mt-0.5 inline-flex h-5 w-5 items-center justify-center rounded-l-md font-mono text-[10px] font-extrabold text-white shadow-sm"
             style={{
-              backgroundColor: "var(--accent)",
+              backgroundColor: accentColor || "var(--accent)",
               transform: activeDrag === "end" ? "scale(1.12)" : "scale(1)",
             }}
           >
             B
           </span>
-          <div className="h-full w-0.5" style={{ backgroundColor: "var(--accent)" }} />
+          <div className="h-full w-0.5" style={{ backgroundColor: accentColor || "var(--accent)" }} />
         </div>
       </div>
 
