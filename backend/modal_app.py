@@ -143,7 +143,7 @@ def cleanup_old_job_dirs() -> None:
 USE_GPU = os.getenv("MODAL_USE_GPU", "0") == "1"
 WORKER_GPU = "T4" if USE_GPU else None
 WORKER_CPU = 2.0 if USE_GPU else 8.0
-WORKER_MEMORY = 8192 if USE_GPU else 8192
+WORKER_MEMORY = 6144 if USE_GPU else 4096
 
 
 @app.function(
@@ -153,7 +153,7 @@ WORKER_MEMORY = 8192 if USE_GPU else 8192
     memory=WORKER_MEMORY,
     max_containers=2,
     timeout=300,
-    scaledown_window=15,
+    scaledown_window=5,
     volumes={"/data": jobs_vol},
 )
 def separate_on_gpu(job_id: str, input_rel_path: str, mode: str) -> None:
@@ -311,9 +311,9 @@ def separate_on_gpu(job_id: str, input_rel_path: str, mode: str) -> None:
 
 @app.function(
     image=web_image,
-    cpu=0.5,
-    memory=1024,
-    scaledown_window=60,
+    cpu=0.25,
+    memory=384,
+    scaledown_window=10,
     secrets=[auth_secret],
     volumes={"/data": jobs_vol},
 )

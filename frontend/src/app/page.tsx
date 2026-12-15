@@ -74,17 +74,7 @@ type InspectorPanel = "eq" | "speed" | "cutter" | null;
 type SeparationMode = "2stems" | "4stems" | "6stems";
 type EngineSource = "browser" | "server";
 type JobStatus = "idle" | "uploading" | "queued" | "processing" | "done" | "error";
-type ServerHealth = "checking" | "online" | "offline";
-
-interface HealthPayload {
-  status: string;
-  service?: string;
-  engines?: Record<string, string>;
-  max_upload_mb?: number;
-  max_duration_sec?: number;
-  active_jobs?: number;
-  auth_required?: boolean;
-}
+type ServerHealth = "online" | "offline";
 
 interface StatusResponse {
   status: "queued" | "processing" | "done" | "error";
@@ -118,7 +108,7 @@ const DEFAULT_API_BASE =
 const HISTORY_KEY = "urainada_history_v1";
 const THEME_KEY = "urainada_theme_v1";
 const VIEW_KEY = "urainada_view_v1";
-const ENGINE_KEY = "urainada_engine_v2";
+const ENGINE_KEY = "urainada_engine_v3";
 const LOCAL_STATS_KEY = "urainada_local_stats_v1";
 const VISIT_SESSION_KEY = "urainada_visit_counted_v1";
 
@@ -222,13 +212,12 @@ export default function UraiNadaPage() {
   const [inspector, setInspector] = useState<InspectorPanel>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
 
-  // Engine & Server Config (Default: Cloud Serverless AI — 0% AI RAM on Mobile, 2/4/6 Track)
-  const [engineSource, setEngineSource] = useState<EngineSource>("server");
+  // Engine & Server Config (Auto: Laptop = Browser AI $0 | Mobile = Cloud AI 0% RAM crash)
+  const [engineSource, setEngineSource] = useState<EngineSource>("browser");
   const [modelCached, setModelCached] = useState(false);
   const [modelSizeLabel, setModelSizeLabel] = useState("~88 MB");
   const [modelVariant, setModelVariant] = useState<"fp16" | "fp32">("fp16");
-  const [serverHealth, setServerHealth] = useState<ServerHealth>("checking");
-  const [serverInfo, setServerInfo] = useState<HealthPayload | null>(null);
+  const [serverHealth, setServerHealth] = useState<ServerHealth>("online");
 
   // Audio Project State
   const [projectTitle, setProjectTitle] = useState("Belum ada lagu");
@@ -334,6 +323,19 @@ export default function UraiNadaPage() {
     }
   }, []);
 
+  const handleEngineSourceChange = useCallback((next: EngineSource) => {
+    setEngineSource(next);
+    try {
+      localStorage.setItem(ENGINE_KEY, next);
+    } catch {
+      // ignore
+    }
+    if (next === "browser" && separationModeRef.current === "6stems") {
+      setSeparationMode("4stems");
+      separationModeRef.current = "4stems";
+    }
+  }, []);
+
   const loadDemoSession = useCallback(async () => {
     setIsLoadingAudio(true);
     setErrorMessage(null);
@@ -401,7 +403,11 @@ export default function UraiNadaPage() {
         setViewMode("simple");
       }
       const savedEngine = localStorage.getItem(ENGINE_KEY) as EngineSource | null;
-      if (savedEngine === "browser" || savedEngine === "server") setEngineSource(savedEngine);
+      if (savedEngine === "browser" || savedEngine === "server") {
+        setEngineSource(savedEngine);
+      } else {
+        setEngineSource(isLikelyMobileDevice() ? "server" : "browser");
+      }
       const rawHistory = localStorage.getItem(HISTORY_KEY);
       if (rawHistory) setHistory(JSON.parse(rawHistory));
     } catch {
@@ -447,39 +453,7 @@ export default function UraiNadaPage() {
     };
   }, [stopTimers, recordPublicStat]);
 
-  const checkHealth = useCallback(async () => {
-    setServerHealth("checking");
-    try {
-      const controller = new AbortController();
-      const t = setTimeout(() => controller.abort(), 15000);
-      const res = await fetch(`${normalizedBaseUrl}/`, { signal: controller.signal });
-      clearTimeout(t);
-      if (res.ok) {
-        const info: HealthPayload = await res.json().catch(() => ({ status: "ok" }));
-        setServerInfo(info);
-        setServerHealth("online");
-      } else {
-        setServerInfo(null);
-        setServerHealth("offline");
-      }
-    } catch {
-      setServerInfo(null);
-      setServerHealth("offline");
-    }
-  }, [normalizedBaseUrl]);
-
   useEffect(() => {
-    if (engineSource === "server") {
-      checkHealth();
-    }
-  }, [checkHealth, engineSource]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(ENGINE_KEY, engineSource);
-    } catch {
-      // ignore
-    }
     if (engineSource === "browser" && separationMode === "6stems") {
       setSeparationMode("4stems");
     }
@@ -692,7 +666,7 @@ export default function UraiNadaPage() {
     autoSeparateAfterImportRef.current = false;
 
     if (!file) return;
-    const maxMb = serverInfo?.max_upload_mb ?? 50;
+    const maxMb = 50;
     const validation = await validateAudioFileClient(file, maxMb);
     if (!validation.ok) {
       setErrorMessage(validation.error ?? "File audio tidak valid.");
@@ -3998,7 +3972,7 @@ export default function UraiNadaPage() {
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => setEngineSource("server")}
+                onClick={() => handleEngineSourceChange("server")}
                 className="rounded-2xl border p-3 text-left transition"
                 style={{
                   backgroundColor: engineSource === "server" ? "var(--accent-soft)" : "var(--bg-canvas)",
@@ -4006,7 +3980,7 @@ export default function UraiNadaPage() {
                 }}
               >
                 <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-xs font-bold">Cloud AI (Default)</span>
+                  <span className="text-xs font-bold">Cloud AI (HP)</span>
                   <span
                     className="rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold"
                     style={{
@@ -4015,17 +3989,17 @@ export default function UraiNadaPage() {
                       color: serverHealth === "online" ? "#10b981" : "var(--text-muted)",
                     }}
                   >
-                    {serverHealth === "online" ? "SIAP" : serverHealth === "offline" ? "OFFLINE" : "..."}
+                    {serverHealth === "online" ? "SIAP" : "OFFLINE"}
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] leading-snug" style={{ color: "var(--text-muted)" }}>
-                  Ringan di HP (0% beban RAM AI), dukung 2, 4, &amp; 6 Track.
+                  Otomatis di HP (0% RAM AI), 1x proses bebas 2, 4, &amp; 6 Track.
                 </p>
               </button>
 
               <button
                 type="button"
-                onClick={() => setEngineSource("browser")}
+                onClick={() => handleEngineSourceChange("browser")}
                 className="rounded-2xl border p-3 text-left transition"
                 style={{
                   backgroundColor: engineSource === "browser" ? "var(--accent-soft)" : "var(--bg-canvas)",
@@ -4045,7 +4019,7 @@ export default function UraiNadaPage() {
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] leading-snug" style={{ color: "var(--text-muted)" }}>
-                  100% offline di perangkat (disarankan untuk laptop/PC).
+                  Otomatis di Laptop/PC (100% offline, hemat kuota cloud).
                 </p>
               </button>
             </div>
