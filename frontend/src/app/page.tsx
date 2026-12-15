@@ -7,7 +7,6 @@ import {
   ChevronDown,
   Clock,
   Coffee,
-  Cpu,
   Download,
   FolderOpen,
   Gauge,
@@ -5589,275 +5588,274 @@ export default function UraiNadaPage() {
         </div>
       )}
 
-      {/* PRIVACY & LOCAL STORAGE MODAL */}
-      {showSettingsModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
-          style={{ backgroundColor: "rgba(0,0,0,0.48)" }}
-          onClick={() => setShowSettingsModal(false)}
-        >
+      {/* SETTINGS MODAL (Compact, anti-clutter with collapsible privacy/engine details) */}
+      {showSettingsModal && (() => {
+        const hasAnyCache = modelCached || model6sCached;
+        const cachedSizeText =
+          modelCached && model6sCached
+            ? modelVariant === "fp16"
+              ? "~218 MB"
+              : "~302 MB"
+            : model6sCached
+            ? "~130 MB"
+            : modelSizeLabel;
+
+        return (
           <div
-            className="w-full max-w-lg space-y-4 rounded-3xl border p-6"
-            style={{
-              backgroundColor: "var(--bg-panel)",
-              borderColor: "var(--border-subtle)",
-              boxShadow: "var(--shadow-card)",
-            }}
-            onClick={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
+            style={{ backgroundColor: "rgba(0,0,0,0.48)" }}
+            onClick={() => setShowSettingsModal(false)}
           >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <Cpu className="h-5 w-5" style={{ color: "var(--accent)" }} />
-                <div>
-                  <h2 className="text-base font-bold">Mesin AI & Privasi</h2>
-                  <p className="text-xs" style={{ color: "var(--text-muted)" }}>
-                    Pilih mode pemrosesan cloud atau lokal serta kelola cache
-                  </p>
+            <div
+              className="max-h-[90vh] w-full max-w-md space-y-3.5 overflow-y-auto rounded-3xl border p-5"
+              style={{
+                backgroundColor: "var(--bg-panel)",
+                borderColor: "var(--border-subtle)",
+                boxShadow: "var(--shadow-card)",
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Compact Header */}
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Settings className="h-4 w-4" style={{ color: "var(--accent-text)" }} />
+                  <h2 className="text-base font-bold">Pengaturan</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowSettingsModal(false)}
+                  aria-label="Tutup Pengaturan"
+                  className="rounded-lg p-1.5 transition hover:opacity-80"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {/* Color Palette Switcher (Mobile-only inside Settings; Desktop uses top-right 3 dots) */}
+              <div className="space-y-1.5 sm:hidden">
+                <span
+                  className="block text-[11px] font-semibold uppercase tracking-wider"
+                  style={{ color: "var(--text-faint)" }}
+                >
+                  Tema Warna
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  {PALETTE_OPTIONS.map((opt) => {
+                    const active = palette === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setPalette(opt.id)}
+                        className="flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-bold transition"
+                        style={{
+                          backgroundColor: active ? "var(--accent-soft)" : "var(--bg-canvas)",
+                          borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                        }}
+                      >
+                        <span
+                          className="h-3 w-3 shrink-0 rounded-full"
+                          style={{ backgroundColor: opt.swatch }}
+                        />
+                        <span className="truncate">{opt.shortLabel}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowSettingsModal(false)}
-                className="rounded-lg p-1.5"
-                style={{ color: "var(--text-muted)" }}
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
 
-            {/* Live Color Palette Switcher (Mobile-only inside Settings; Desktop uses top-right 3 dots) */}
-            <div className="space-y-2 sm:hidden">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-bold">Tema Warna UraiNada</span>
-                <span className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
-                  Coba langsung · Tersimpan otomatis
+              {/* AI Separation Engine Selector */}
+              <div className="space-y-1.5">
+                <span
+                  className="block text-[11px] font-semibold uppercase tracking-wider"
+                  style={{ color: "var(--text-faint)" }}
+                >
+                  Mesin Pemisah AI
                 </span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleEngineSourceChange("server")}
+                    className="rounded-2xl border p-3 text-left transition"
+                    style={{
+                      backgroundColor: engineSource === "server" ? "var(--accent-soft)" : "var(--bg-canvas)",
+                      borderColor: engineSource === "server" ? "var(--accent)" : "var(--border-subtle)",
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-bold">Cloud AI</span>
+                      <span
+                        className="shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold"
+                        style={{
+                          backgroundColor:
+                            serverHealth === "online" ? "rgba(16,185,129,0.15)" : "var(--bg-subtle)",
+                          color: serverHealth === "online" ? "#10b981" : "var(--text-muted)",
+                        }}
+                      >
+                        {serverHealth === "online" ? "SIAP" : "OFFLINE"}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      Ringan untuk HP
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleEngineSourceChange("browser")}
+                    className="rounded-2xl border p-3 text-left transition"
+                    style={{
+                      backgroundColor: engineSource === "browser" ? "var(--accent-soft)" : "var(--bg-canvas)",
+                      borderColor: engineSource === "browser" ? "var(--accent)" : "var(--border-subtle)",
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="text-xs font-bold">Lokal Browser</span>
+                      <span
+                        className="shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold"
+                        style={{
+                          backgroundColor: hasAnyCache ? "rgba(16,185,129,0.15)" : "var(--bg-subtle)",
+                          color: hasAnyCache ? "#10b981" : "var(--text-muted)",
+                        }}
+                      >
+                        {hasAnyCache ? "SIAP" : modelSizeLabel}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      Offline di Laptop
+                    </p>
+                  </button>
+                </div>
               </div>
-              <div className="grid grid-cols-3 gap-2">
-                {PALETTE_OPTIONS.map((opt) => {
-                  const active = palette === opt.id;
-                  return (
+
+              {/* Compact 1-Row Cache Control */}
+              {(engineSource === "browser" || hasAnyCache) && (
+                <div
+                  className="flex items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold">Cache Model</div>
+                    <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                      {hasAnyCache ? `${cachedSizeText} tersimpan` : "Belum diunduh"}
+                    </div>
+                  </div>
+                  {hasAnyCache ? (
                     <button
-                      key={opt.id}
                       type="button"
-                      onClick={() => setPalette(opt.id)}
-                      className="flex flex-col items-start gap-1.5 rounded-xl border p-2.5 text-left transition"
+                      onClick={async () => {
+                        await clearBrowserModelCache();
+                        setModelCached(false);
+                        setModel6sCached(false);
+                      }}
+                      className="btn-danger-soft inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold"
                       style={{
-                        backgroundColor: active ? "var(--accent-soft)" : "var(--bg-canvas)",
-                        borderColor: active ? "var(--accent)" : "var(--border-subtle)",
+                        backgroundColor: "var(--danger-soft)",
+                        borderColor: "var(--danger)",
                       }}
                     >
-                      <div className="flex w-full items-center justify-between gap-1">
-                        <span className="inline-flex items-center gap-1">
-                          <span
-                            className="h-3.5 w-3.5 rounded-full"
-                            style={{ backgroundColor: opt.swatch }}
-                          />
-                          <span
-                            className="h-2.5 w-2.5 rounded-full"
-                            style={{ backgroundColor: opt.hi }}
-                          />
-                        </span>
-                        {active && (
-                          <span
-                            className="h-1.5 w-1.5 rounded-full"
-                            style={{ backgroundColor: "var(--accent)" }}
-                          />
-                        )}
-                      </div>
-                      <span className="text-[11px] font-bold leading-tight">{opt.label}</span>
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Hapus
                     </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Primary Engine Selector */}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => handleEngineSourceChange("server")}
-                className="rounded-2xl border p-3 text-left transition"
-                style={{
-                  backgroundColor: engineSource === "server" ? "var(--accent-soft)" : "var(--bg-canvas)",
-                  borderColor: engineSource === "server" ? "var(--accent)" : "var(--border-subtle)",
-                }}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-xs font-bold">Cloud AI (HP)</span>
-                  <span
-                    className="rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold"
-                    style={{
-                      backgroundColor:
-                        serverHealth === "online" ? "rgba(16,185,129,0.15)" : "var(--bg-subtle)",
-                      color: serverHealth === "online" ? "#10b981" : "var(--text-muted)",
-                    }}
-                  >
-                    {serverHealth === "online" ? "SIAP" : "OFFLINE"}
-                  </span>
+                  ) : (
+                    <span
+                      className="shrink-0 rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold"
+                      style={{
+                        backgroundColor: "var(--bg-subtle)",
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      Otomatis
+                    </span>
+                  )}
                 </div>
-                <p className="mt-1 text-[11px] leading-snug" style={{ color: "var(--text-muted)" }}>
-                  Otomatis di HP (0% RAM AI), 1x proses bebas 2, 4, &amp; 6 Track.
-                </p>
-              </button>
+              )}
 
-              <button
-                type="button"
-                onClick={() => handleEngineSourceChange("browser")}
-                className="rounded-2xl border p-3 text-left transition"
-                style={{
-                  backgroundColor: engineSource === "browser" ? "var(--accent-soft)" : "var(--bg-canvas)",
-                  borderColor: engineSource === "browser" ? "var(--accent)" : "var(--border-subtle)",
-                }}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="text-xs font-bold">Lokal di Browser</span>
-                  <span
-                    className="rounded-full px-1.5 py-0.5 font-mono text-[9px] font-bold"
-                    style={{
-                      backgroundColor: modelCached ? "rgba(16,185,129,0.15)" : "var(--bg-subtle)",
-                      color: modelCached ? "#10b981" : "var(--text-muted)",
-                    }}
-                  >
-                    {modelCached ? "CACHE SIAP" : modelSizeLabel}
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] leading-snug" style={{ color: "var(--text-muted)" }}>
-                  Otomatis di Laptop/PC (100% offline, dukung 2, 4, &amp; 6 Track).
-                </p>
-              </button>
-            </div>
-
-            {/* Local AI Model Cache Control (shown when browser mode or cache exists) */}
-            {(engineSource === "browser" || modelCached || model6sCached) && (
-              <div
-                className="space-y-2.5 rounded-2xl border p-3.5 text-xs"
+              {/* Collapsible Privacy & Technical Details Dropdown */}
+              <details
+                className="group rounded-2xl border"
                 style={{
                   backgroundColor: "var(--bg-canvas)",
                   borderColor: "var(--border-subtle)",
                 }}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold">
-                    Cache Model Offline ({modelVariant === "fp16" ? "FP16 Cepat" : "FP32"})
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-semibold select-none [&::-webkit-details-marker]:hidden">
+                  <span className="flex items-center gap-2">
+                    <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                    Privasi &amp; Detail Mesin
                   </span>
-                  <span
-                    className="rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold"
-                    style={{
-                      backgroundColor:
-                        modelCached || model6sCached ? "rgba(16,185,129,0.15)" : "var(--bg-subtle)",
-                      color: modelCached || model6sCached ? "#10b981" : "var(--text-muted)",
-                    }}
-                  >
-                    {modelCached || model6sCached
-                      ? "TERSIMPAN"
-                      : `UNDUH SAAT PAKAI (${modelSizeLabel})`}
-                  </span>
-                </div>
-                <p className="leading-relaxed" style={{ color: "var(--text-muted)" }}>
-                  {modelCached && model6sCached
-                    ? `Total ${modelVariant === "fp16" ? "~218 MB" : "~302 MB"} tersimpan permanen di browser laptop (2/4 Track ${modelSizeLabel} + 6 Track ~130 MB).`
-                    : model6sCached
-                    ? `Model 6 Track (~130 MB) tersimpan permanen di browser laptop; model 2/4 Track (${modelSizeLabel}) akan diunduh jika dipakai.`
-                    : modelCached
-                    ? `Model 2/4 Track (${modelSizeLabel}) tersimpan permanen di browser laptop; model 6 Track (~130 MB) opsional saat dipakai.`
-                    : `Model lokal (${modelSizeLabel} untuk 2/4 Track, opsional ~130 MB untuk 6 Track) akan diunduh sekali saat dipakai.`}
-                </p>
-                {(modelCached || model6sCached) && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await clearBrowserModelCache();
-                      setModelCached(false);
-                      setModel6sCached(false);
-                    }}
-                    className="btn-danger-soft inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold"
-                    style={{
-                      backgroundColor: "var(--danger-soft)",
-                      borderColor: "var(--danger)",
-                    }}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    Hapus Cache Model (
-                    {modelCached && model6sCached
-                      ? modelVariant === "fp16"
-                        ? "~218 MB"
-                        : "~302 MB"
-                      : model6sCached
-                      ? "~130 MB"
-                      : modelSizeLabel}
-                    )
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Human-Friendly Privacy Guarantee */}
-            <div
-              className="rounded-2xl border p-4 text-xs"
-              style={{
-                backgroundColor: "var(--bg-canvas)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-muted)",
-              }}
-            >
-              <div className="mb-2 flex items-center gap-2 font-bold" style={{ color: "var(--text-main)" }}>
-                <Lock className="h-3.5 w-3.5 text-emerald-500" />
-                Privasi Audio Terjaga
-              </div>
-              {engineSource === "server" ? (
-                <ul className="space-y-1.5">
-                  <li>- Pemisahan diproses di server cloud sehingga HP tetap ringan tanpa crash memori</li>
-                  <li>- File lagu asli langsung dihapus begitu proses selesai; hasil sementara hangus otomatis dalam 30 menit</li>
-                  <li>- Mendukung 2 Track, 4 Track, dan 6 Track (Gitar &amp; Piano) hingga 50 MB</li>
-                </ul>
-              ) : (
-                <ul className="space-y-1.5">
-                  <li>- Pemisahan vokal dan instrumen berjalan 100% langsung di perangkat Anda</li>
-                  <li>- File lagu tidak pernah dikirim ke server eksternal</li>
-                  <li>- Mendukung format MP3, WAV, FLAC, OGG, dan M4A hingga 50 MB</li>
-                </ul>
-              )}
-            </div>
-
-            <div
-              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-[11px]"
-              style={{
-                backgroundColor: "var(--bg-canvas)",
-                borderColor: "var(--border-subtle)",
-                color: "var(--text-muted)",
-              }}
-            >
-              <span>
-                Built by{" "}
-                <a
-                  href={GITHUB_PROFILE_URL}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="font-bold underline-offset-2 hover:underline"
-                  style={{ color: "var(--text-main)" }}
+                  <ChevronDown
+                    className="h-4 w-4 shrink-0 transition-transform duration-200 group-open:rotate-180"
+                    style={{ color: "var(--text-muted)" }}
+                  />
+                </summary>
+                <div
+                  className="space-y-2 border-t px-3.5 py-3 text-[11px] leading-relaxed"
+                  style={{
+                    borderColor: "var(--border-subtle)",
+                    color: "var(--text-muted)",
+                  }}
                 >
-                  ben_dev
-                </a>{" "}
-                · Bantu biaya server VPS / GPU
-              </span>
-              <a
-                href={SOCIABUZZ_SUPPORT_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-bold transition hover:opacity-90"
+                  <p>
+                    <strong style={{ color: "var(--text-main)" }}>Cloud AI:</strong> Lagu asli langsung dihapus
+                    setelah selesai; file hasil hangus otomatis dalam 30 menit (maks. 50 MB, dukung 2/4/6 Track).
+                  </p>
+                  <p>
+                    <strong style={{ color: "var(--text-main)" }}>Lokal Browser:</strong> Berjalan 100% di
+                    perangkat tanpa mengunggah audio ke server.
+                  </p>
+                  <p>
+                    <strong style={{ color: "var(--text-main)" }}>
+                      Status Cache ({modelVariant === "fp16" ? "FP16" : "FP32"}):
+                    </strong>{" "}
+                    2/4 Track ({modelSizeLabel}) {modelCached ? "tersimpan" : "belum"} · 6 Track (~130 MB){" "}
+                    {model6sCached ? "tersimpan" : "belum"}.
+                  </p>
+                </div>
+              </details>
+
+              {/* Clean Single-Row Footer */}
+              <div
+                className="flex items-center justify-between gap-2 border-t pt-3 text-[11px]"
                 style={{
-                  backgroundColor: "var(--accent-soft)",
-                  color: "var(--accent-text)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-muted)",
                 }}
               >
-                <Coffee className="h-3.5 w-3.5" />
-                <span>SociaBuzz</span>
-              </a>
+                <span>
+                  Built by{" "}
+                  <a
+                    href={GITHUB_PROFILE_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-bold underline-offset-2 hover:underline"
+                    style={{ color: "var(--text-main)" }}
+                  >
+                    ben_dev
+                  </a>
+                </span>
+                <a
+                  href={SOCIABUZZ_SUPPORT_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-bold transition hover:opacity-90"
+                  style={{
+                    backgroundColor: "var(--accent-soft)",
+                    color: "var(--accent-text)",
+                  }}
+                >
+                  <Coffee className="h-3.5 w-3.5" />
+                  <span>Bantu Biaya VPS</span>
+                </a>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MOBILE LOCAL AI CONFIRMATION MODAL (Warns phone users before downloading 88-172 MB model) */}
       {showMobileLocalWarning && (
