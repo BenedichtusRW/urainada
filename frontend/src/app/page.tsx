@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -107,6 +107,9 @@ type SeparationMode = "2stems" | "4stems" | "6stems";
 type EngineSource = "browser" | "server";
 type JobStatus = "idle" | "uploading" | "queued" | "processing" | "done" | "error";
 type ServerHealth = "online" | "offline";
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 interface StatusResponse {
   status: "queued" | "processing" | "done" | "error";
@@ -330,10 +333,11 @@ export default function UraiNadaPage() {
     rawMp3ByUrl: Map<string, ArrayBuffer>;
   } | null>(null);
 
-  // Universal UX Preferences (Dark Mode default for comfortable studio viewing)
+  // Universal UX Preferences (Dark Mode default; SSR defaults to "simple" for rich SEO HTML + 0 jump via <head> boot sync)
   const [theme, setTheme] = useState<ThemeMode>("dark");
   const [palette, setPalette] = useState<PaletteMode>("gold");
-  const [viewMode, setViewMode] = useState<ViewMode>("pro");
+  const [viewMode, setViewMode] = useState<ViewMode>("simple");
+  const prefsHydratedRef = useRef(false);
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("mixer");
   const [inspector, setInspector] = useState<InspectorPanel>(null);
   const [cutterScope, setCutterScope] = useState<"global" | "pro">("global");
@@ -679,6 +683,7 @@ export default function UraiNadaPage() {
   }, []);
 
   useEffect(() => {
+    if (!prefsHydratedRef.current) return;
     document.documentElement.setAttribute("data-theme", theme);
     try {
       localStorage.setItem(THEME_KEY, theme);
@@ -688,6 +693,7 @@ export default function UraiNadaPage() {
   }, [theme]);
 
   useEffect(() => {
+    if (!prefsHydratedRef.current) return;
     document.documentElement.setAttribute("data-palette", palette);
     try {
       localStorage.setItem(PALETTE_KEY, palette);
@@ -834,13 +840,19 @@ export default function UraiNadaPage() {
     };
   }, [stopTimers]);
 
-  useEffect(() => {
+  // Synchronously align theme, palette, and viewMode before first browser paint after hydration (0 F5 jump)
+  useIsomorphicLayoutEffect(() => {
+    let resolvedView: ViewMode = "simple";
     try {
       const savedTheme = localStorage.getItem(THEME_KEY) as ThemeMode | null;
-      if (savedTheme === "light" || savedTheme === "dark") setTheme(savedTheme);
+      if (savedTheme === "light" || savedTheme === "dark") {
+        setTheme(savedTheme);
+        document.documentElement.setAttribute("data-theme", savedTheme);
+      }
       const savedPalette = localStorage.getItem(PALETTE_KEY) as PaletteMode | null;
       if (savedPalette === "indigo" || savedPalette === "teal" || savedPalette === "gold") {
         setPalette(savedPalette);
+        document.documentElement.setAttribute("data-palette", savedPalette);
       }
       const modeParam =
         typeof window !== "undefined"
@@ -848,16 +860,32 @@ export default function UraiNadaPage() {
           : null;
       const savedView = localStorage.getItem(VIEW_KEY) as ViewMode | null;
       if (modeParam === "playlist") {
-        setViewMode("playlist");
+        resolvedView = "playlist";
       } else if (modeParam === "studio" || modeParam === "pro") {
-        setViewMode("pro");
+        resolvedView = "pro";
       } else if (modeParam === "mudah" || modeParam === "simple") {
-        setViewMode("simple");
+        resolvedView = "simple";
       } else if (savedView === "simple" || savedView === "pro" || savedView === "playlist") {
-        setViewMode(savedView);
-      } else if (typeof window !== "undefined" && window.innerWidth < 768) {
-        setViewMode("simple");
+        resolvedView = savedView;
       }
+      setViewMode(resolvedView);
+    } catch {
+      // ignore
+    }
+    prefsHydratedRef.current = true;
+    if (resolvedView === "simple" && typeof document !== "undefined") {
+      document.documentElement.removeAttribute("data-boot-cloak");
+    }
+  }, []);
+
+  useIsomorphicLayoutEffect(() => {
+    if (prefsHydratedRef.current && typeof document !== "undefined") {
+      document.documentElement.removeAttribute("data-boot-cloak");
+    }
+  }, [viewMode]);
+
+  useEffect(() => {
+    try {
       const mobile = isLikelyMobileDevice();
       setIsMobileClient(mobile);
       if (typeof document !== "undefined") {
@@ -3007,6 +3035,7 @@ export default function UraiNadaPage() {
 
   return (
     <div
+      data-urainada-shell="1"
       className={`flex flex-col ${
         viewMode === "pro"
           ? landscapeActive

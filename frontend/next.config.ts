@@ -1,5 +1,29 @@
 import type { NextConfig } from "next";
 
+const isDev = process.env.NODE_ENV !== "production";
+
+const customApiOrigin = (() => {
+  const raw = process.env.NEXT_PUBLIC_API_BASE_URL?.trim();
+  if (!raw) return null;
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return null;
+  }
+})();
+
+const connectSrc = [
+  "connect-src 'self' blob: data:",
+  "https://*.modal.run",
+  "https://cdn.jsdelivr.net",
+  "https://huggingface.co",
+  "https://*.huggingface.co",
+  "https://*.hf.co",
+  "https://*.cloudfront.net",
+  ...(customApiOrigin ? [customApiOrigin] : []),
+  ...(isDev ? ["http://127.0.0.1:*", "http://localhost:*"] : []),
+].join(" ");
+
 const securityHeaders = [
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "DENY" },
@@ -19,7 +43,7 @@ const securityHeaders = [
       "img-src 'self' data: blob:",
       "font-src 'self' data: https://fonts.gstatic.com",
       "media-src 'self' blob: data: https:",
-      "connect-src 'self' blob: data: https: http://127.0.0.1:* http://localhost:*",
+      connectSrc,
       "object-src 'none'",
       "base-uri 'self'",
       "frame-ancestors 'none'",

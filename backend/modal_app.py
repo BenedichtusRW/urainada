@@ -362,14 +362,19 @@ def web():
         if not hmac.compare_digest(expected, sig.lower()):
             raise HTTPException(status_code=403, detail="Tanda tangan tiket tidak valid.")
 
-    async def enforce_rate_limit(request: Request) -> None:
+    def get_rate_limit_key(request: Request) -> str:
         forwarded = request.headers.get("x-forwarded-for", "")
+        fwd_parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+        # Use rightmost proxy-appended IP so spoofed client X-Forwarded-For prefixes cannot bypass limits
         client_ip = (
-            forwarded.split(",")[0].strip()
-            if forwarded
+            fwd_parts[-1]
+            if fwd_parts
             else (request.client.host if request.client else "unknown")
         )
-        ip_key = "ip_" + hashlib.sha256(f"urainada-rl:{client_ip}".encode("utf-8")).hexdigest()[:20]
+        return "ip_" + hashlib.sha256(f"urainada-rl:{client_ip}".encode("utf-8")).hexdigest()[:20]
+
+    async def check_or_consume_rate_limit(request: Request, consume: bool) -> None:
+        ip_key = get_rate_limit_key(request)
         now = time.time()
         hour_cutoff = now - 3600
         day_cutoff = now - 86400
@@ -390,8 +395,9 @@ def web():
                     detail=f"Batas pemakaian harian tercapai (maks. {RATE_LIMIT_PER_DAY} lagu/hari). Coba lagi besok atau gunakan mode Lokal di Browser pada laptop.",
                 )
 
-            recent_day.append(now)
-            await ratelimit_dict.put.aio(ip_key, recent_day)
+            if consume:
+                recent_day.append(now)
+                await ratelimit_dict.put.aio(ip_key, recent_day)
 
     api = FastAPI(
         title="UraiNada Modal Cloud API",
@@ -442,7 +448,8 @@ def web():
         file: UploadFile = File(...),
         mode: str = Form("2stems"),
     ):
-        await enforce_rate_limit(request)
+        # Phase 1: fast read-only check before reading upload stream (never burns quota on invalid files)
+        await check_or_consume_rate_limit(request, consume=False)
 
         if mode not in {"2stems", "4stems", "6stems"}:
             raise HTTPException(status_code=400, detail="Mode harus 2stems, 4stems, atau 6stems.")
@@ -504,6 +511,13 @@ def web():
                 status_code=400,
                 detail=f"Durasi lagu melebihi batas {MAX_DURATION_SECONDS // 60} menit.",
             )
+
+        # Phase 2: consume quota only after file format, size, and duration are 100% validated
+        try:
+            await check_or_consume_rate_limit(request, consume=True)
+        except HTTPException:
+            tmp_input.unlink(missing_ok=True)
+            raise
 
         job_dir = DATA_DIR / job_id
         input_path = job_dir / f"input{ext}"

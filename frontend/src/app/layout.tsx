@@ -177,6 +177,8 @@ const STRUCTURED_DATA = {
   ],
 };
 
+const BOOT_PREFS_SCRIPT = `(function(){var d=document.documentElement;try{var t=localStorage.getItem("urainada_theme_v2");if(t==="light"||t==="dark")d.setAttribute("data-theme",t);var p=localStorage.getItem("urainada_palette_v1");if(p==="indigo"||p==="teal"||p==="gold")d.setAttribute("data-palette",p);var q=new URLSearchParams(window.location.search).get("mode");q=q?q.toLowerCase():"";var sv=localStorage.getItem("urainada_view_v1");var v=q==="playlist"?"playlist":(q==="studio"||q==="pro")?"pro":(q==="mudah"||q==="simple")?"simple":(sv==="simple"||sv==="pro"||sv==="playlist")?sv:"simple";d.setAttribute("data-boot-view",v);if(v!=="simple"){d.setAttribute("data-boot-cloak","1");setTimeout(function(){d.removeAttribute("data-boot-cloak");},900);}}catch(e){}try{if((window.location.pathname||"/")==="/"){var red=window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches;if(!red&&sessionStorage.getItem("urainada_intro_seen_v3")!=="1"){d.setAttribute("data-intro-pending","1");setTimeout(function(){d.removeAttribute("data-intro-pending");},2200);}}}catch(e){}})();`;
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -190,6 +192,9 @@ export default function RootLayout({
       suppressHydrationWarning
       className={`${plusJakarta.variable} ${jetbrainsMono.variable}`}
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: BOOT_PREFS_SCRIPT }} />
+      </head>
       <body className="min-h-screen font-sans antialiased">
         <script
           type="application/ld+json"

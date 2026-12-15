@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 
-const INTRO_SESSION_KEY = "urainada_intro_seen_v2";
+const INTRO_SESSION_KEY = "urainada_intro_seen_v3";
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 /**
  * 1.9s (0.4x Slow-Mo) Kinetic SVG Micro-Signature Intro for UraiNada:
- * - Renders nothing during SSR (0 SEO/LCP penalty).
+ * - Coordinated with <head> pre-paint data-intro-pending so the main page never flashes before intro.
+ * - Renders nothing during SSR (0 SEO penalty; Googlebot reads full DOM).
  * - Plays once per browser tab session (never interrupts F5 while editing).
  * - Draws the exact permanent D1 logo strokes (U white -> n gold) via pure CSS.
  * - Pointer-events disabled throughout so the app underneath stays immediately reachable.
@@ -14,12 +17,20 @@ const INTRO_SESSION_KEY = "urainada_intro_seen_v2";
 export default function BrandMicroIntro() {
   const [visible, setVisible] = useState(false);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (typeof window === "undefined") return;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const root = document.documentElement;
+
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      root.removeAttribute("data-intro-pending");
+      return;
+    }
 
     try {
-      if (window.sessionStorage.getItem(INTRO_SESSION_KEY) === "1") return;
+      if (window.sessionStorage.getItem(INTRO_SESSION_KEY) === "1") {
+        root.removeAttribute("data-intro-pending");
+        return;
+      }
       window.sessionStorage.setItem(INTRO_SESSION_KEY, "1");
     } catch {
       // Ignore restricted storage environments and play once cleanly
@@ -33,10 +44,17 @@ export default function BrandMicroIntro() {
     return () => window.clearTimeout(timer);
   }, []);
 
+  useIsomorphicLayoutEffect(() => {
+    if (visible && typeof document !== "undefined") {
+      document.documentElement.removeAttribute("data-intro-pending");
+    }
+  }, [visible]);
+
   if (!visible) return null;
 
   return (
     <div
+      data-urainada-intro="1"
       aria-hidden="true"
       className="urainada-intro-curtain pointer-events-none fixed inset-0 z-[70] flex flex-col items-center justify-center gap-3"
       style={{
