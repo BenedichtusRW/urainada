@@ -254,6 +254,7 @@ export default function UraiNadaPage() {
   const [engineSource, setEngineSource] = useState<EngineSource>("browser");
   const [isMobileClient, setIsMobileClient] = useState(false);
   const [modelCached, setModelCached] = useState(false);
+  const [model6sCached, setModel6sCached] = useState(false);
   const [modelSizeLabel, setModelSizeLabel] = useState("~88 MB");
   const [modelVariant, setModelVariant] = useState<"fp16" | "fp32">("fp16");
   const [serverHealth, setServerHealth] = useState<ServerHealth>("online");
@@ -459,6 +460,7 @@ export default function UraiNadaPage() {
 
     getBrowserModelInfo().then((info) => {
       setModelCached(info.cached);
+      setModel6sCached(info.cached6s);
       setModelSizeLabel(info.sizeLabel);
       setModelVariant(info.variant);
     });
@@ -1183,7 +1185,11 @@ export default function UraiNadaPage() {
       );
 
       stopTimers();
-      setModelCached(true);
+      if (modeForBrowser === "6stems") {
+        setModel6sCached(true);
+      } else {
+        setModelCached(true);
+      }
 
       if (result.lowMemory) {
         sourceBufferRef.current = null;
@@ -4471,7 +4477,7 @@ export default function UraiNadaPage() {
             </div>
 
             {/* Local AI Model Cache Control (shown when browser mode or cache exists) */}
-            {(engineSource === "browser" || modelCached) && (
+            {(engineSource === "browser" || modelCached || model6sCached) && (
               <div
                 className="space-y-2.5 rounded-2xl border p-3.5 text-xs"
                 style={{
@@ -4486,22 +4492,27 @@ export default function UraiNadaPage() {
                   <span
                     className="rounded-full px-2.5 py-0.5 font-mono text-[10px] font-bold"
                     style={{
-                      backgroundColor: modelCached ? "rgba(16,185,129,0.15)" : "var(--bg-subtle)",
-                      color: modelCached ? "#10b981" : "var(--text-muted)",
+                      backgroundColor:
+                        modelCached || model6sCached ? "rgba(16,185,129,0.15)" : "var(--bg-subtle)",
+                      color: modelCached || model6sCached ? "#10b981" : "var(--text-muted)",
                     }}
                   >
-                    {modelCached ? "TERSIMPAN" : `UNDUH SAAT PAKAI (${modelSizeLabel})`}
+                    {modelCached || model6sCached
+                      ? "TERSIMPAN"
+                      : `UNDUH SAAT PAKAI (${modelSizeLabel})`}
                   </span>
                 </div>
                 <p className="leading-relaxed" style={{ color: "var(--text-muted)" }}>
-                  Model lokal ({modelSizeLabel}) hanya dipakai saat mode Browser Offline aktif dan otomatis jadi cadangan di laptop.
+                  Model lokal tersimpan permanen di browser laptop ({modelSizeLabel} untuk 2/4 Track
+                  {model6sCached ? " + ~130 MB untuk 6 Track" : ", dan opsional ~130 MB jika memakai 6 Track"}).
                 </p>
-                {modelCached && (
+                {(modelCached || model6sCached) && (
                   <button
                     type="button"
                     onClick={async () => {
                       await clearBrowserModelCache();
                       setModelCached(false);
+                      setModel6sCached(false);
                     }}
                     className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition hover:opacity-85"
                     style={{
@@ -4511,7 +4522,13 @@ export default function UraiNadaPage() {
                     }}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    Hapus Cache Model ({modelSizeLabel})
+                    Hapus Cache Model (
+                    {modelCached && model6sCached
+                      ? `${modelSizeLabel} + ~130 MB`
+                      : model6sCached
+                      ? "~130 MB"
+                      : modelSizeLabel}
+                    )
                   </button>
                 )}
               </div>

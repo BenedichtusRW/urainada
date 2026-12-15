@@ -710,7 +710,7 @@ export async function separateInBrowserWithDemucs(
       phase: "init",
       percent: baseSepPct - 10,
       message: want6s
-        ? "Langkah 2/3 · Memuat model 6 Track lokal (Gitar & Piano, sekitar 10-20 detik)..."
+        ? "Langkah 2/3 · Memuat model 6 Track WASM lokal (Gitar & Piano, sekitar 5-15 detik)..."
         : useFp16
         ? "Langkah 2/3 · Memuat runtime WebGPU FP16 hemat RAM (sekitar 3-10 detik)..."
         : hasWebGpu
@@ -733,34 +733,18 @@ export async function separateInBrowserWithDemucs(
     ort.env.wasm.simd = true;
 
     if (want6s) {
-      // Verified flags for htdemucs_6s_fp16weights.onnx: disabled opt + memArena=false prevents WASM32 bad_alloc
+      // Official StemSplit htdemucs_6s_fp16weights.onnx browser config: pure WASM EP avoids WebGPU JSEP
+      // shader-compilation hangs on 4096-tap Conv1d STFT + mixed FP16-weight Cast ops.
       const opts6s: import("onnxruntime-web").InferenceSession.SessionOptions = {
         graphOptimizationLevel: "disabled",
         enableCpuMemArena: false,
         enableMemPattern: false,
+        executionProviders: ["wasm"],
       };
       try {
-        if (hasWebGpu) {
-          cachedProviderLabel = "WebGPU · 6 Track";
-          cachedSession = await ort.InferenceSession.create(modelBuffer, {
-            ...opts6s,
-            executionProviders: ["webgpu", "wasm"],
-          });
-        } else {
-          cachedProviderLabel = !lowMem && isIsolated ? "WASM Multi-Thread · 6 Track" : "WASM · 6 Track";
-          cachedSession = await ort.InferenceSession.create(modelBuffer, {
-            ...opts6s,
-            executionProviders: ["wasm"],
-          });
-        }
-        cachedSessionKind = "6s";
-      } catch {
-        // Fallback to pure WASM if WebGPU rejects any op in htdemucs_6s
-        cachedProviderLabel = !lowMem && isIsolated ? "WASM Multi-Thread · 6 Track" : "WASM · 6 Track";
-        cachedSession = await ort.InferenceSession.create(modelBuffer, {
-          ...opts6s,
-          executionProviders: ["wasm"],
-        });
+        cachedProviderLabel =
+          !lowMem && isIsolated ? "WASM Multi-Thread · 6 Track" : "WASM · 6 Track";
+        cachedSession = await ort.InferenceSession.create(new Uint8Array(modelBuffer), opts6s);
         cachedSessionKind = "6s";
       } finally {
         modelBuffer = null;
