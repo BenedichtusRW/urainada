@@ -358,6 +358,9 @@ export default function UraiNadaPage() {
   const [landscapeActive, setLandscapeActive] = useState(false);
   const [wantedLandscape, setWantedLandscape] = useState(false);
   const wantedLandscapeRef = useRef(false);
+  const landscapeUsedFullscreenRef = useRef(false);
+  const pendingLandscapeResumeRef = useRef(false);
+  const leftAppWhileLandscapeRef = useRef(false);
   const [isShortLandscapeViewport, setIsShortLandscapeViewport] = useState(false);
   const [landscapeNote, setLandscapeNote] = useState<string | null>(null);
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
@@ -935,9 +938,13 @@ export default function UraiNadaPage() {
   // Keep Mobile Landscape Fullscreen state in sync if user exits via Android Back / swipe gesture
   useEffect(() => {
     const syncFullscreenState = () => {
+      if (!landscapeUsedFullscreenRef.current) return;
       const doc = document as FullscreenDocument;
       const active = Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
       if (!active) {
+        if (document.hidden || leftAppWhileLandscapeRef.current) {
+          pendingLandscapeResumeRef.current = true;
+        }
         try {
           (screen.orientation as LockableOrientation | undefined)?.unlock?.();
         } catch {
@@ -1004,23 +1011,60 @@ export default function UraiNadaPage() {
       wantedLandscapeRef.current = true;
       setWantedLandscape(true);
     }
-    const rootEl = document.documentElement as FullscreenElement;
-    try {
-      if (rootEl.requestFullscreen) {
-        await rootEl.requestFullscreen();
-      } else if (rootEl.webkitRequestFullscreen) {
-        await rootEl.webkitRequestFullscreen();
-      } else {
-        if (!silent) {
-          setLandscapeNote("Browser ini membatasi layar penuh otomatis. Buka kunci rotasi HP untuk memiringkan layar.");
-        }
-        return;
-      }
+
+    const standaloneNow =
+      typeof window !== "undefined" &&
+      (window.matchMedia?.("(display-mode: standalone)").matches ||
+        Boolean((navigator as Navigator & { standalone?: boolean }).standalone));
+    const ori = screen.orientation as LockableOrientation | undefined;
+
+    // PATH A: Installed PWA (standalone) — lock orientation directly WITHOUT requestFullscreen!
+    // Avoids Android fullscreen toast AND auto-relocks seamlessly after returning from File Picker.
+    if (standaloneNow && ori?.lock) {
       try {
-        await (screen.orientation as LockableOrientation | undefined)?.lock?.("landscape");
+        await ori.lock("landscape");
+        landscapeUsedFullscreenRef.current = false;
+        pendingLandscapeResumeRef.current = false;
+        document.documentElement.dataset.landscape = "1";
+        setLandscapeActive(true);
+        if (!silent && viewMode === "simple") {
+          setViewMode("pro");
+          try {
+            localStorage.setItem(VIEW_KEY, "pro");
+          } catch {
+            // ignore
+          }
+        }
+        if (!silent) setShowSettingsModal(false);
+        return;
       } catch {
-        // Fullscreen still succeeded even if orientation lock is restricted by OS/browser
+        // Some Android builds still require fullscreen before orientation.lock — fall through to Path B
       }
+    }
+
+    // PATH B: In-Browser (or PWA fallback) — Fullscreen + Orientation Lock
+    const rootEl = document.documentElement as FullscreenElement;
+    const doc = document as FullscreenDocument;
+    try {
+      if (!doc.fullscreenElement && !doc.webkitFullscreenElement) {
+        if (rootEl.requestFullscreen) {
+          await rootEl.requestFullscreen();
+        } else if (rootEl.webkitRequestFullscreen) {
+          await rootEl.webkitRequestFullscreen();
+        } else {
+          if (!silent) {
+            setLandscapeNote("Browser ini membatasi layar penuh otomatis. Buka kunci rotasi HP untuk memiringkan layar.");
+          }
+          return;
+        }
+      }
+      landscapeUsedFullscreenRef.current = true;
+      try {
+        await ori?.lock?.("landscape");
+      } catch {
+        // Fullscreen still succeeded even if orientation lock is restricted by OS
+      }
+      pendingLandscapeResumeRef.current = false;
       document.documentElement.dataset.landscape = "1";
       setLandscapeActive(true);
       if (!silent && viewMode === "simple") {
@@ -1035,7 +1079,10 @@ export default function UraiNadaPage() {
         setShowSettingsModal(false);
       }
     } catch {
-      if (!silent) {
+      if (silent && wantedLandscapeRef.current) {
+        // Android browser expired gesture while File Picker was open -> arm 1-tap seamless resume
+        pendingLandscapeResumeRef.current = true;
+      } else if (!silent) {
         setLandscapeNote("Gagal masuk layar penuh. Pastikan browser mengizinkan mode layar penuh.");
       }
     }
@@ -1043,14 +1090,16 @@ export default function UraiNadaPage() {
 
   const tryReenterLandscape = useCallback(() => {
     if (!wantedLandscapeRef.current) return;
-    const doc = document as FullscreenDocument;
-    if (doc.fullscreenElement || doc.webkitFullscreenElement) return;
+    pendingLandscapeResumeRef.current = true;
     void handleEnterLandscape(true);
   }, [handleEnterLandscape]);
 
   const handleExitLandscape = useCallback(async () => {
     setLandscapeNote(null);
     wantedLandscapeRef.current = false;
+    pendingLandscapeResumeRef.current = false;
+    leftAppWhileLandscapeRef.current = false;
+    landscapeUsedFullscreenRef.current = false;
     setWantedLandscape(false);
     try {
       (screen.orientation as LockableOrientation | undefined)?.unlock?.();
@@ -1070,6 +1119,53 @@ export default function UraiNadaPage() {
     delete document.documentElement.dataset.landscape;
     setLandscapeActive(false);
   }, []);
+
+  // Auto-resume Landscape when returning from Android File Picker (works instantly in PWA,
+  // and on very next tap in Chrome/Brave when Android OS revoked gesture during file browsing)
+  useEffect(() => {
+    const onBlurOrHide = () => {
+      if (wantedLandscapeRef.current) {
+        leftAppWhileLandscapeRef.current = true;
+      }
+    };
+    const onReturnToApp = () => {
+      if (document.visibilityState === "hidden") {
+        onBlurOrHide();
+        return;
+      }
+      if (wantedLandscapeRef.current && leftAppWhileLandscapeRef.current) {
+        leftAppWhileLandscapeRef.current = false;
+        pendingLandscapeResumeRef.current = true;
+        // Small delay lets Android Activity finish transitioning back before re-locking orientation
+        window.setTimeout(() => {
+          if (wantedLandscapeRef.current) {
+            void handleEnterLandscape(true);
+          }
+        }, 120);
+      }
+    };
+    const onFirstTapAfterPicker = (e: MouseEvent) => {
+      if (!pendingLandscapeResumeRef.current || !wantedLandscapeRef.current) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-exit-landscape="1"]')) {
+        pendingLandscapeResumeRef.current = false;
+        return;
+      }
+      pendingLandscapeResumeRef.current = false;
+      void handleEnterLandscape(true);
+    };
+
+    window.addEventListener("blur", onBlurOrHide);
+    window.addEventListener("focus", onReturnToApp);
+    document.addEventListener("visibilitychange", onReturnToApp);
+    document.addEventListener("click", onFirstTapAfterPicker, true);
+    return () => {
+      window.removeEventListener("blur", onBlurOrHide);
+      window.removeEventListener("focus", onReturnToApp);
+      document.removeEventListener("visibilitychange", onReturnToApp);
+      document.removeEventListener("click", onFirstTapAfterPicker, true);
+    };
+  }, [handleEnterLandscape]);
 
   useEffect(() => {
     let rafId = 0;
@@ -3113,6 +3209,7 @@ export default function UraiNadaPage() {
             {landscapeActive ? (
               <button
                 type="button"
+                data-exit-landscape="1"
                 onClick={() => void handleExitLandscape()}
                 title="Keluar Mode Landscape"
                 aria-label="Keluar Mode Landscape"
@@ -6720,11 +6817,15 @@ export default function UraiNadaPage() {
                         ) : (
                           <Maximize2 className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent-text)" }} />
                         )}
-                        <span>Mode Landscape di Browser</span>
+                        <span>{isStandalonePwa ? "Mode Landscape" : "Mode Landscape di Browser"}</span>
                       </div>
                       <div className="mt-0.5 text-[11px]" style={{ color: "var(--text-muted)" }}>
                         {landscapeActive
-                          ? "Layar penuh miring aktif"
+                          ? isStandalonePwa
+                            ? "Miring aktif (otomatis balik setelah pilih file)"
+                            : "Layar penuh miring aktif"
+                          : isStandalonePwa
+                          ? "Miring otomatis tanpa notif layar penuh"
                           : canFullscreen
                           ? "Miring layar penuh tanpa buka kunci rotasi"
                           : "iOS Safari membatasi layar penuh; gunakan rotasi HP"}
@@ -6733,6 +6834,7 @@ export default function UraiNadaPage() {
                     {landscapeActive ? (
                       <button
                         type="button"
+                        data-exit-landscape="1"
                         onClick={() => void handleExitLandscape()}
                         className="shrink-0 rounded-xl border px-3 py-1.5 text-xs font-bold transition hover:opacity-85"
                         style={{
