@@ -40,6 +40,8 @@ let cachedSession: import("onnxruntime-web").InferenceSession | null = null;
 let cachedSessionKind: "4s" | "6s" | null = null;
 let cachedOrt: typeof import("onnxruntime-web") | null = null;
 let cachedProviderLabel: string = "WASM";
+let worker6s: Worker | null = null;
+let worker6sReady = false;
 
 export function isLowMemoryDevice(): boolean {
   if (typeof navigator === "undefined") return false;
@@ -48,7 +50,20 @@ export function isLowMemoryDevice(): boolean {
   return uaMobile || (typeof devMem === "number" && devMem <= 4);
 }
 
+function terminateWorker6s(): void {
+  if (worker6s) {
+    try {
+      worker6s.terminate();
+    } catch {
+      // ignore
+    }
+    worker6s = null;
+  }
+  worker6sReady = false;
+}
+
 async function releaseCachedSession(): Promise<void> {
+  terminateWorker6s();
   if (!cachedSession) return;
   const sess = cachedSession;
   cachedSession = null;
@@ -666,6 +681,114 @@ async function runZeroLeakSeparate6s(
   };
 }
 
+async function runDemucs6sInWorker(
+  modelBuffer: ArrayBuffer | null,
+  left: Float32Array,
+  right: Float32Array,
+  numThreads: number,
+  baseSepPct: number,
+  onProgress: (p: BrowserAiProgress) => void
+): Promise<{
+  provider: string;
+  stems: {
+    drums: { left: Float32Array; right: Float32Array };
+    bass: { left: Float32Array; right: Float32Array };
+    other: { left: Float32Array; right: Float32Array };
+    vocals: { left: Float32Array; right: Float32Array };
+    guitar: { left: Float32Array; right: Float32Array };
+    piano: { left: Float32Array; right: Float32Array };
+  };
+}> {
+  if (!worker6s) {
+    worker6s = new Worker(new URL("./demucs6s.worker.ts", import.meta.url), { type: "module" });
+    worker6sReady = false;
+  }
+  const activeWorker = worker6s;
+
+  return new Promise((resolve, reject) => {
+    const cleanupHandlers = () => {
+      activeWorker.onmessage = null;
+      activeWorker.onerror = null;
+    };
+
+    activeWorker.onmessage = (ev: MessageEvent) => {
+      const data = ev.data as
+        | { type: "stage"; stage: "init" | "separate"; provider: string; totalSegments?: number }
+        | { type: "progress"; current: number; total: number; provider: string }
+        | {
+            type: "done";
+            provider: string;
+            stems: {
+              drums: { left: Float32Array; right: Float32Array };
+              bass: { left: Float32Array; right: Float32Array };
+              other: { left: Float32Array; right: Float32Array };
+              vocals: { left: Float32Array; right: Float32Array };
+              guitar: { left: Float32Array; right: Float32Array };
+              piano: { left: Float32Array; right: Float32Array };
+            };
+          }
+        | { type: "error"; message: string };
+
+      if (!data) return;
+      if (data.type === "stage") {
+        cachedProviderLabel = data.provider;
+        if (data.stage === "init") {
+          onProgress({
+            phase: "init",
+            percent: Math.max(5, baseSepPct - 10),
+            message: "Langkah 2/3 · Memuat model 6 Track di background (UI tetap aktif)...",
+          });
+        } else {
+          worker6sReady = true;
+          onProgress({
+            phase: "separate",
+            percent: baseSepPct,
+            message: `Langkah 3/3 · Memisahkan 6 Track (${data.provider}) — bagian 0/${data.totalSegments ?? 1}`,
+          });
+        }
+      } else if (data.type === "progress") {
+        cachedProviderLabel = data.provider;
+        const span = 99 - baseSepPct;
+        const uiPct = Math.min(99, Math.round(baseSepPct + (data.current / data.total) * span));
+        onProgress({
+          phase: "separate",
+          percent: uiPct,
+          message: `Langkah 3/3 · Memisahkan 6 Track (${data.provider}) — bagian ${data.current}/${data.total}`,
+        });
+      } else if (data.type === "done") {
+        worker6sReady = true;
+        cachedProviderLabel = data.provider;
+        cleanupHandlers();
+        resolve({ provider: data.provider, stems: data.stems });
+      } else if (data.type === "error") {
+        cleanupHandlers();
+        terminateWorker6s();
+        reject(new Error(data.message || "Worker 6 Track gagal memproses audio."));
+      }
+    };
+
+    activeWorker.onerror = (err) => {
+      cleanupHandlers();
+      terminateWorker6s();
+      reject(new Error(err.message || "Worker 6 Track mengalami error."));
+    };
+
+    const transfer: Transferable[] = [left.buffer, right.buffer];
+    if (modelBuffer) transfer.push(modelBuffer);
+
+    activeWorker.postMessage(
+      {
+        type: "run",
+        modelBuffer,
+        left,
+        right,
+        numThreads,
+      },
+      transfer
+    );
+  });
+}
+
 export async function separateInBrowserWithDemucs(
   audioCtx: AudioContext,
   sourceBuffer: AudioBuffer,
@@ -676,6 +799,137 @@ export async function separateInBrowserWithDemucs(
   const want6s = mode === "6stems";
   const desiredKind: "4s" | "6s" = want6s ? "6s" : "4s";
   let baseSepPct = 15;
+
+  // Off-thread dedicated Web Worker path for 6-Track (zero main-thread UI freeze!)
+  if (want6s && typeof Worker !== "undefined") {
+    // Release any 4-stem main-thread session first to free RAM
+    if (cachedSession) {
+      const prev = cachedSession;
+      cachedSession = null;
+      cachedSessionKind = null;
+      try {
+        await prev.release();
+      } catch {
+        // ignore
+      }
+    }
+
+    const isIsolated = typeof self !== "undefined" && Boolean(self.crossOriginIsolated);
+    const numThreads =
+      !lowMem && isIsolated
+        ? Math.min(4, Math.max(1, navigator.hardwareConcurrency || 2))
+        : 1;
+
+    let modelBuffer: ArrayBuffer | null = null;
+    if (!worker6s || !worker6sReady) {
+      onProgress({
+        phase: "cache",
+        percent: 2,
+        message: "Memeriksa cache model 6 Track (Gitar & Piano)...",
+      });
+      modelBuffer = await getCachedModelBuffer(MODEL_6S.key);
+      if (!modelBuffer) {
+        modelBuffer = await downloadModelWithProgress(MODEL_6S, onProgress);
+        baseSepPct = 70;
+      } else {
+        baseSepPct = 20;
+      }
+    } else {
+      baseSepPct = 10;
+    }
+
+    onProgress({
+      phase: "resample",
+      percent: Math.max(5, baseSepPct - 12),
+      message: "Menyiapkan audio stereo 44.1 kHz untuk 6 Track...",
+    });
+    const resampled6 = await resampleToStereo44100(sourceBuffer);
+
+    const workerRes = await runDemucs6sInWorker(
+      modelBuffer,
+      resampled6.left,
+      resampled6.right,
+      numThreads,
+      baseSepPct,
+      onProgress
+    );
+    modelBuffer = null;
+
+    if (lowMem) {
+      terminateWorker6s();
+    }
+
+    const make6Track = (key: StemKey, l: Float32Array, r: Float32Array): StemTrack => {
+      const preset = STEM_PRESETS[key];
+      const buffer = buildAudioBuffer(audioCtx, l, r, 44100);
+      return {
+        key,
+        label: preset.label,
+        subtitle: preset.subtitle,
+        color: preset.color,
+        downloadName: preset.downloadName,
+        buffer,
+        peaks: extractPeaks(buffer, lowMem ? 320 : 640),
+        volume: 0.95,
+        pan: 0,
+        muted: false,
+        solo: false,
+      };
+    };
+
+    const { drums, bass, other, vocals, guitar, piano } = workerRes.stems;
+    const vocalsTrack = make6Track("vocals", vocals.left, vocals.right);
+    const drumsTrack = make6Track("drums", drums.left, drums.right);
+    const bassTrack = make6Track("bass", bass.left, bass.right);
+    const guitarTrack = make6Track("guitar", guitar.left, guitar.right);
+    const pianoTrack = make6Track("piano", piano.left, piano.right);
+    const otherTrack = make6Track("other", other.left, other.right);
+
+    const len = vocals.left.length;
+    const other4L = new Float32Array(len);
+    const other4R = new Float32Array(len);
+    const instL = new Float32Array(len);
+    const instR = new Float32Array(len);
+    for (let i = 0; i < len; i++) {
+      const oL = guitar.left[i] + piano.left[i] + other.left[i];
+      const oR = guitar.right[i] + piano.right[i] + other.right[i];
+      other4L[i] = Math.max(-1, Math.min(1, oL));
+      other4R[i] = Math.max(-1, Math.min(1, oR));
+      instL[i] = Math.max(-1, Math.min(1, drums.left[i] + bass.left[i] + oL));
+      instR[i] = Math.max(-1, Math.min(1, drums.right[i] + bass.right[i] + oR));
+    }
+
+    const tracks6: StemTrack[] = [
+      { ...vocalsTrack },
+      { ...drumsTrack },
+      { ...bassTrack },
+      guitarTrack,
+      pianoTrack,
+      otherTrack,
+    ];
+    const tracks4: StemTrack[] = [
+      { ...vocalsTrack },
+      { ...drumsTrack },
+      { ...bassTrack },
+      make6Track("other", other4L, other4R),
+    ];
+    const tracks2: StemTrack[] = [{ ...vocalsTrack }, make6Track("instrumental", instL, instR)];
+
+    onProgress({ phase: "done", percent: 100, message: "Pemisahan 6 Track AI selesai." });
+    return {
+      tracks: tracks6,
+      tracks2,
+      tracks4,
+      tracks6,
+      provider: workerRes.provider,
+      lowMemory: lowMem,
+    };
+  }
+
+  // Release worker if switching back to 4-stem main-thread WebGPU session
+  if (!want6s && worker6s) {
+    terminateWorker6s();
+  }
 
   // Release cached session if switching between 4-stem and 6-stem ONNX models
   if (cachedSession && cachedSessionKind !== desiredKind) {

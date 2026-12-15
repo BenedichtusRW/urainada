@@ -1148,9 +1148,10 @@ export default function UraiNadaPage() {
 
     setElapsedSec(0);
     setProgressPercent(2);
+    const startedAt = Date.now();
     elapsedTimerRef.current = setInterval(() => {
-      setElapsedSec((prev) => prev + 1);
-    }, 1000);
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 500);
 
     setJobStatus("processing");
     setStatusMessage(
@@ -1321,9 +1322,10 @@ export default function UraiNadaPage() {
 
     setElapsedSec(0);
     setProgressPercent(8);
+    const cloudStartedAt = Date.now();
     elapsedTimerRef.current = setInterval(() => {
-      setElapsedSec((prev) => prev + 1);
-    }, 1000);
+      setElapsedSec(Math.floor((Date.now() - cloudStartedAt) / 1000));
+    }, 500);
 
     setJobStatus("uploading");
     setStatusMessage("Mengunggah lagu untuk pemisahan lengkap (2, 4, & 6 Track)...");
