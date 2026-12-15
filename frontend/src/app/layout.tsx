@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Plus_Jakarta_Sans, JetBrains_Mono } from "next/font/google";
+import PwaServiceWorkerRegister from "@/components/PwaServiceWorkerRegister";
 import "./globals.css";
 
 const SITE_URL = "https://urainada.bened.web.id";
@@ -200,6 +201,7 @@ export default function RootLayout({
           type="application/ld+json"
           dangerouslySetInnerHTML={{ __html: JSON.stringify(STRUCTURED_DATA) }}
         />
+        <PwaServiceWorkerRegister />
         {children}
       </body>
     </html>
