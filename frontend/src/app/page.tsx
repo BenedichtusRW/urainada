@@ -338,7 +338,6 @@ export default function UraiNadaPage() {
   const [showMobileLocalWarning, setShowMobileLocalWarning] = useState(false);
   const [showProResetConfirmModal, setShowProResetConfirmModal] = useState(false);
   const [playlistPlaying, setPlaylistPlaying] = useState(false);
-  const [playlistQueueCount, setPlaylistQueueCount] = useState(0);
   const [completionModal, setCompletionModal] = useState<{
     kind: "separate" | "export";
     title: string;
@@ -351,6 +350,8 @@ export default function UraiNadaPage() {
   const [isMobileClient, setIsMobileClient] = useState(false);
   const [canFullscreen, setCanFullscreen] = useState(false);
   const [landscapeActive, setLandscapeActive] = useState(false);
+  const [wantedLandscape, setWantedLandscape] = useState(false);
+  const wantedLandscapeRef = useRef(false);
   const [isShortLandscapeViewport, setIsShortLandscapeViewport] = useState(false);
   const [landscapeNote, setLandscapeNote] = useState<string | null>(null);
   const isCompactLandscape = landscapeActive || isShortLandscapeViewport;
@@ -945,8 +946,12 @@ export default function UraiNadaPage() {
     };
   }, []);
 
-  const handleEnterLandscape = useCallback(async () => {
-    setLandscapeNote(null);
+  const handleEnterLandscape = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLandscapeNote(null);
+      wantedLandscapeRef.current = true;
+      setWantedLandscape(true);
+    }
     const rootEl = document.documentElement as FullscreenElement;
     try {
       if (rootEl.requestFullscreen) {
@@ -954,7 +959,9 @@ export default function UraiNadaPage() {
       } else if (rootEl.webkitRequestFullscreen) {
         await rootEl.webkitRequestFullscreen();
       } else {
-        setLandscapeNote("Browser ini membatasi layar penuh otomatis. Buka kunci rotasi HP untuk memiringkan layar.");
+        if (!silent) {
+          setLandscapeNote("Browser ini membatasi layar penuh otomatis. Buka kunci rotasi HP untuk memiringkan layar.");
+        }
         return;
       }
       try {
@@ -964,7 +971,7 @@ export default function UraiNadaPage() {
       }
       document.documentElement.dataset.landscape = "1";
       setLandscapeActive(true);
-      if (viewMode === "simple") {
+      if (!silent && viewMode === "simple") {
         setViewMode("pro");
         try {
           localStorage.setItem(VIEW_KEY, "pro");
@@ -972,14 +979,27 @@ export default function UraiNadaPage() {
           // ignore
         }
       }
-      setShowSettingsModal(false);
+      if (!silent) {
+        setShowSettingsModal(false);
+      }
     } catch {
-      setLandscapeNote("Gagal masuk layar penuh. Pastikan browser mengizinkan mode layar penuh.");
+      if (!silent) {
+        setLandscapeNote("Gagal masuk layar penuh. Pastikan browser mengizinkan mode layar penuh.");
+      }
     }
   }, [viewMode]);
 
+  const tryReenterLandscape = useCallback(() => {
+    if (!wantedLandscapeRef.current) return;
+    const doc = document as FullscreenDocument;
+    if (doc.fullscreenElement || doc.webkitFullscreenElement) return;
+    void handleEnterLandscape(true);
+  }, [handleEnterLandscape]);
+
   const handleExitLandscape = useCallback(async () => {
     setLandscapeNote(null);
+    wantedLandscapeRef.current = false;
+    setWantedLandscape(false);
     try {
       (screen.orientation as LockableOrientation | undefined)?.unlock?.();
     } catch {
@@ -2866,6 +2886,7 @@ export default function UraiNadaPage() {
         onChange={(e) => {
           const picked = e.target.files?.[0] ?? null;
           e.target.value = "";
+          tryReenterLandscape();
           handleFileImport(picked);
         }}
         className="hidden"
@@ -2950,19 +2971,26 @@ export default function UraiNadaPage() {
               <button
                 type="button"
                 onClick={() => handleViewModeChange("pro")}
-                className="rounded-md px-2 py-1 text-[11px] font-bold transition sm:px-3 sm:text-xs"
+                className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-bold transition sm:px-3 sm:text-xs"
                 style={{
                   backgroundColor: viewMode === "pro" ? "var(--bg-panel)" : "transparent",
                   color: viewMode === "pro" ? "var(--text-main)" : "var(--text-muted)",
                   boxShadow: viewMode === "pro" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
                 }}
               >
-                Studio
+                <span>Studio</span>
+                {isPlaying && viewMode !== "pro" && (
+                  <span className="eq-mini" aria-label="Sedang memutar di Studio">
+                    <span className="eq-mini-bar" />
+                    <span className="eq-mini-bar" />
+                    <span className="eq-mini-bar" />
+                  </span>
+                )}
               </button>
               <button
                 type="button"
                 onClick={() => handleViewModeChange("playlist")}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-bold transition sm:px-3 sm:text-xs"
+                className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-bold transition sm:px-3 sm:text-xs"
                 style={{
                   backgroundColor: viewMode === "playlist" ? "var(--bg-panel)" : "transparent",
                   color: viewMode === "playlist" ? "var(--text-main)" : "var(--text-muted)",
@@ -2971,7 +2999,11 @@ export default function UraiNadaPage() {
               >
                 <span>Playlist</span>
                 {playlistPlaying && viewMode !== "playlist" && (
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  <span className="eq-mini" aria-label="Sedang memutar di Playlist">
+                    <span className="eq-mini-bar" />
+                    <span className="eq-mini-bar" />
+                    <span className="eq-mini-bar" />
+                  </span>
                 )}
               </button>
             </div>
@@ -3026,7 +3058,7 @@ export default function UraiNadaPage() {
               <span className="hidden md:inline">{theme === "light" ? "Gelap" : "Terang"}</span>
             </button>
 
-            {landscapeActive && (
+            {landscapeActive ? (
               <button
                 type="button"
                 onClick={() => void handleExitLandscape()}
@@ -3042,7 +3074,19 @@ export default function UraiNadaPage() {
                 <Minimize2 className="h-3.5 w-3.5 shrink-0" />
                 <span>Keluar</span>
               </button>
-            )}
+            ) : wantedLandscape && canFullscreen ? (
+              <button
+                type="button"
+                onClick={() => void handleEnterLandscape(false)}
+                title="Kembali ke Mode Lanskap Layar Penuh"
+                aria-label="Kembali ke Mode Lanskap"
+                className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[11px] font-bold text-white transition hover:opacity-90"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+                <span>Lanskap</span>
+              </button>
+            ) : null}
 
             <button
               type="button"
@@ -4089,32 +4133,6 @@ export default function UraiNadaPage() {
                         style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)" }}
                       >
                         {localHistory.length + history.length}
-                      </span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleViewModeChange("playlist")}
-                    className="hidden shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition hover:opacity-85 md:flex"
-                    style={{
-                      backgroundColor: "transparent",
-                      color: "var(--text-muted)",
-                    }}
-                  >
-                    <span className="flex items-center gap-2 md:gap-2.5">
-                      <ListMusic
-                        className="h-4 w-4 shrink-0"
-                        style={{ color: playlistPlaying ? "var(--accent)" : "var(--text-faint)" }}
-                      />
-                      <span>Pemutar Efek</span>
-                    </span>
-                    {playlistQueueCount > 0 && (
-                      <span
-                        className="rounded-full px-1.5 py-0.2 font-mono text-[10px] font-bold"
-                        style={{ backgroundColor: "var(--bg-subtle)", color: "var(--text-muted)" }}
-                      >
-                        {playlistQueueCount}
                       </span>
                     )}
                   </button>
@@ -6393,9 +6411,9 @@ export default function UraiNadaPage() {
           palette={palette}
           compactLandscape={isCompactLandscape}
           onBeforePlay={handlePlaylistBeforePlay}
-          onQueueCountChange={setPlaylistQueueCount}
           onPlayingChange={setPlaylistPlaying}
           onExportComplete={(fileName) => void recordPublicStat("export", fileName)}
+          onFilesPicked={tryReenterLandscape}
         />
       </div>
 

@@ -201,6 +201,43 @@ body {
   border-color: var(--danger);
 }
 
+/* Animated 3-bar mini equalizer indicator for active playback in nav tabs */
+@keyframes urainada-eq-pulse {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-mini {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 10px;
+  width: 10px;
+}
+
+.eq-mini-bar {
+  width: 2px;
+  height: 100%;
+  border-radius: 9999px;
+  background-color: var(--accent-text);
+  transform-origin: bottom center;
+  animation: urainada-eq-pulse 0.78s ease-in-out infinite;
+}
+
+.eq-mini-bar:nth-child(2) {
+  animation-delay: -0.26s;
+  animation-duration: 0.64s;
+}
+
+.eq-mini-bar:nth-child(3) {
+  animation-delay: -0.52s;
+  animation-duration: 0.88s;
+}
+
 /* Tactile studio range slider */
 input[type="range"] {
   -webkit-appearance: none;

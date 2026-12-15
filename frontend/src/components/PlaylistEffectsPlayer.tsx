@@ -66,6 +66,7 @@ interface PlaylistEffectsPlayerProps {
   onQueueCountChange?: (count: number) => void;
   onPlayingChange?: (playing: boolean) => void;
   onExportComplete?: (fileName?: string) => void;
+  onFilesPicked?: () => void;
 }
 
 interface PlaylistItem {
@@ -126,6 +127,7 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
       onQueueCountChange,
       onPlayingChange,
       onExportComplete,
+      onFilesPicked,
     },
     ref
   ) {
@@ -763,6 +765,7 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
               handleAddFiles(e.target.files);
             }
             e.target.value = "";
+            onFilesPicked?.();
           }}
           className="hidden"
         />
@@ -776,6 +779,7 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
               handleAddFiles(e.target.files);
             }
             e.target.value = "";
+            onFilesPicked?.();
           }}
           className="hidden"
         />
