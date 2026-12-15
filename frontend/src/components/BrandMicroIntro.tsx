@@ -56,47 +56,50 @@ export default function BrandMicroIntro() {
     <div
       data-urainada-intro="1"
       aria-hidden="true"
-      className="urainada-intro-curtain pointer-events-none fixed inset-0 z-[70] flex flex-col items-center justify-center gap-3"
+      className="urainada-intro-curtain pointer-events-none fixed inset-0 z-[70]"
       style={{
         backgroundColor: "var(--bg-app)",
         color: "var(--text-main)",
       }}
     >
-      <svg
-        xmlns="http://www.w3.org/2000/svg"
-        viewBox="0 0 32 32"
-        fill="none"
-        className="urainada-intro-box h-16 w-16"
-        aria-hidden="true"
-      >
-        <rect width="32" height="32" rx="8" fill="#18181B" />
-        <rect
-          x="0.5"
-          y="0.5"
-          width="31"
-          height="31"
-          rx="7.5"
-          stroke="rgba(255,255,255,0.14)"
-          strokeWidth="1"
-        />
-        <path
-          className="urainada-intro-path-u"
-          d="M 6 9.5 V 17.5 C 6 22.8 9.2 24.5 11.6 24.5 C 14.1 24.5 15.2 22.2 15.6 18.2"
-          stroke="#FFFFFF"
-          strokeWidth="2.8"
-          strokeLinecap="round"
-        />
-        <path
-          className="urainada-intro-path-n"
-          d="M 16.4 13.8 C 16.8 9.8 17.9 7.5 20.4 7.5 C 22.8 7.5 26 9.2 26 14.5 V 22.5"
-          stroke="#F59E0B"
-          strokeWidth="2.8"
-          strokeLinecap="round"
-        />
-      </svg>
-      <span className="urainada-intro-wordmark text-base font-extrabold tracking-tight">
-        UraiNada
-      </span>
+      {/* Lock centered stage to constant 100svh so mobile address/nav bar insets never nudge the logo upward */}
+      <div className="flex h-[100svh] w-full flex-col items-center justify-center gap-3">
+        <svg
+          xmlns="http://www.w3.org/2000/svg"
+          viewBox="0 0 32 32"
+          fill="none"
+          className="urainada-intro-box h-16 w-16 shrink-0"
+          aria-hidden="true"
+        >
+          <rect width="32" height="32" rx="8" fill="#18181B" />
+          <rect
+            x="0.5"
+            y="0.5"
+            width="31"
+            height="31"
+            rx="7.5"
+            stroke="rgba(255,255,255,0.14)"
+            strokeWidth="1"
+          />
+          <path
+            className="urainada-intro-path-u"
+            d="M 6 9.5 V 17.5 C 6 22.8 9.2 24.5 11.6 24.5 C 14.1 24.5 15.2 22.2 15.6 18.2"
+            stroke="#FFFFFF"
+            strokeWidth="2.8"
+            strokeLinecap="round"
+          />
+          <path
+            className="urainada-intro-path-n"
+            d="M 16.4 13.8 C 16.8 9.8 17.9 7.5 20.4 7.5 C 22.8 7.5 26 9.2 26 14.5 V 22.5"
+            stroke="#F59E0B"
+            strokeWidth="2.8"
+            strokeLinecap="round"
+          />
+        </svg>
+        <span className="urainada-intro-wordmark h-5 text-base font-extrabold leading-none tracking-tight">
+          UraiNada
+        </span>
+      </div>
     </div>
   );
 }
