@@ -5623,8 +5623,8 @@ export default function UraiNadaPage() {
               </button>
             </div>
 
-            {/* Live Color Palette Switcher (Works on Mobile & Desktop) */}
-            <div className="space-y-2">
+            {/* Live Color Palette Switcher (Mobile-only inside Settings; Desktop uses top-right 3 dots) */}
+            <div className="space-y-2 sm:hidden">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-bold">Tema Warna UraiNada</span>
                 <span className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
