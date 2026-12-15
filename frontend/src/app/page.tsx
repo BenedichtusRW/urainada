@@ -5,6 +5,7 @@ import {
   Activity,
   ChevronDown,
   Clock,
+  Coffee,
   Cpu,
   Download,
   FolderOpen,
@@ -71,6 +72,10 @@ import UraiNadaLogo from "@/components/UraiNadaLogo";
 import PlaylistEffectsPlayer, {
   type PlaylistEffectsPlayerHandle,
 } from "@/components/PlaylistEffectsPlayer";
+import SupportFooter, {
+  GITHUB_PROFILE_URL,
+  SOCIABUZZ_SUPPORT_URL,
+} from "@/components/SupportFooter";
 
 type ViewMode = "simple" | "pro" | "playlist";
 type ThemeMode = "light" | "dark";
@@ -249,6 +254,12 @@ export default function UraiNadaPage() {
   const [showCloudConfirmModal, setShowCloudConfirmModal] = useState(false);
   const [playlistPlaying, setPlaylistPlaying] = useState(false);
   const [playlistQueueCount, setPlaylistQueueCount] = useState(0);
+  const [supportToast, setSupportToast] = useState<{
+    title: string;
+    subtitle: string;
+  } | null>(null);
+  const supportToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSupportToastAtRef = useRef<number>(0);
 
   // Engine & Server Config (Auto: Laptop = Browser AI $0 | Mobile = Cloud AI 0% RAM crash)
   const [engineSource, setEngineSource] = useState<EngineSource>("browser");
@@ -414,25 +425,56 @@ export default function UraiNadaPage() {
     }
   }, []);
 
-  const recordPublicStat = useCallback(async (event: "view" | "separate" | "export") => {
-    try {
-      const res = await fetch("/api/stats", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ event }),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as PublicStats;
-        if (data.configured) {
-          setPublicStats(data);
-          return;
-        }
-      }
-    } catch {
-      // ignore network error and use local fallback
+  const triggerSupportToast = useCallback((kind: "separate" | "export") => {
+    const now = Date.now();
+    // Respectful 90-second cooldown so rapid stem downloads never spam the user
+    if (now - lastSupportToastAtRef.current < 90_000) return;
+    lastSupportToastAtRef.current = now;
+    if (supportToastTimerRef.current) {
+      clearTimeout(supportToastTimerRef.current);
     }
-    setPublicStats(bumpLocalFallbackStats(event));
+    setSupportToast(
+      kind === "separate"
+        ? {
+            title: "Lagu selesai dipisahkan!",
+            subtitle: "Bantu patungan biaya server AI / VPS agar UraiNada tetap gratis.",
+          }
+        : {
+            title: "Unduhan audio siap!",
+            subtitle: "Merasa terbantu? Dukung biaya server AI / VPS lewat SociaBuzz.",
+          }
+    );
+    supportToastTimerRef.current = setTimeout(() => {
+      setSupportToast(null);
+      supportToastTimerRef.current = null;
+    }, 12_000);
   }, []);
+
+  const recordPublicStat = useCallback(
+    async (event: "view" | "separate" | "export") => {
+      if (event === "separate" || event === "export") {
+        triggerSupportToast(event);
+      }
+      try {
+        const res = await fetch("/api/stats", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ event }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as PublicStats;
+          if (data.configured) {
+            setPublicStats(data);
+            return;
+          }
+        }
+      } catch {
+        // ignore network error and use local fallback
+      }
+      setPublicStats(bumpLocalFallbackStats(event));
+    },
+    [triggerSupportToast]
+  );
 
   useEffect(() => {
     try {
@@ -2788,6 +2830,8 @@ export default function UraiNadaPage() {
               </div>
             </div>
           )}
+
+          <SupportFooter />
         </main>
       )}
 
@@ -3017,6 +3061,41 @@ export default function UraiNadaPage() {
                   <span>Metronome</span>
                   <kbd className="font-bold">C</kbd>
                 </div>
+              </div>
+
+              <div
+                className="space-y-1.5 rounded-xl border p-2.5 text-[10px]"
+                style={{
+                  backgroundColor: "var(--bg-panel)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-muted)",
+                }}
+              >
+                <a
+                  href={SOCIABUZZ_SUPPORT_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 font-bold transition hover:opacity-90"
+                  style={{
+                    backgroundColor: "var(--accent-soft)",
+                    color: "var(--accent)",
+                  }}
+                >
+                  <Coffee className="h-3.5 w-3.5 shrink-0" />
+                  <span>Dukung Server AI / VPS</span>
+                </a>
+                <p className="text-center" style={{ color: "var(--text-faint)" }}>
+                  Built by{" "}
+                  <a
+                    href={GITHUB_PROFILE_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-bold underline-offset-2 hover:underline"
+                    style={{ color: "var(--text-main)" }}
+                  >
+                    ben_dev
+                  </a>
+                </p>
               </div>
             </div>
           </aside>
@@ -4499,8 +4578,13 @@ export default function UraiNadaPage() {
                   </span>
                 </div>
                 <p className="leading-relaxed" style={{ color: "var(--text-muted)" }}>
-                  Model lokal tersimpan permanen di browser laptop ({modelSizeLabel} untuk 2/4 Track
-                  {model6sCached ? " + ~130 MB untuk 6 Track" : ", dan opsional ~130 MB jika memakai 6 Track"}).
+                  {modelCached && model6sCached
+                    ? `Model 2/4 Track (${modelSizeLabel}) dan 6 Track (~130 MB) tersimpan permanen di browser laptop.`
+                    : model6sCached
+                    ? `Model 6 Track (~130 MB) tersimpan permanen di browser laptop; model 2/4 Track (${modelSizeLabel}) akan diunduh jika dipakai.`
+                    : modelCached
+                    ? `Model 2/4 Track (${modelSizeLabel}) tersimpan permanen di browser laptop; model 6 Track (~130 MB) opsional saat dipakai.`
+                    : `Model lokal (${modelSizeLabel} untuk 2/4 Track, opsional ~130 MB untuk 6 Track) akan diunduh sekali saat dipakai.`}
                 </p>
                 {(modelCached || model6sCached) && (
                   <button
@@ -4557,6 +4641,94 @@ export default function UraiNadaPage() {
                 </ul>
               )}
             </div>
+
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-[11px]"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-muted)",
+              }}
+            >
+              <span>
+                Built by{" "}
+                <a
+                  href={GITHUB_PROFILE_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="font-bold underline-offset-2 hover:underline"
+                  style={{ color: "var(--text-main)" }}
+                >
+                  ben_dev
+                </a>{" "}
+                · Bantu biaya server VPS / GPU
+              </span>
+              <a
+                href={SOCIABUZZ_SUPPORT_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-bold transition hover:opacity-90"
+                style={{
+                  backgroundColor: "var(--accent-soft)",
+                  color: "var(--accent)",
+                }}
+              >
+                <Coffee className="h-3.5 w-3.5" />
+                <span>SociaBuzz</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUBTLE POST-SUCCESS SUPPORT TOAST (Dismissible, 90s cooldown, non-blocking) */}
+      {supportToast && (
+        <div
+          className={`fixed right-4 z-40 w-[calc(100vw-2rem)] max-w-sm rounded-2xl border p-3.5 shadow-xl transition ${
+            viewMode === "pro" ? "bottom-20" : "bottom-5"
+          }`}
+          style={{
+            backgroundColor: "var(--bg-panel)",
+            borderColor: "var(--border-strong)",
+            boxShadow: "var(--shadow-card)",
+          }}
+        >
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold">{supportToast.title}</p>
+              <p className="mt-0.5 text-[11px] leading-snug" style={{ color: "var(--text-muted)" }}>
+                {supportToast.subtitle}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSupportToast(null)}
+              aria-label="Tutup notifikasi"
+              className="shrink-0 rounded-lg p-1 opacity-65 hover:opacity-100"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="mt-2.5 flex items-center justify-between gap-2">
+            <a
+              href={SOCIABUZZ_SUPPORT_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-bold text-white transition hover:opacity-90"
+              style={{ backgroundColor: "var(--accent)" }}
+            >
+              <Coffee className="h-3.5 w-3.5" />
+              <span>Dukung Server AI / VPS</span>
+            </a>
+            <button
+              type="button"
+              onClick={() => setSupportToast(null)}
+              className="text-[11px] font-semibold opacity-70 hover:opacity-100"
+              style={{ color: "var(--text-muted)" }}
+            >
+              Nanti saja
+            </button>
           </div>
         </div>
       )}

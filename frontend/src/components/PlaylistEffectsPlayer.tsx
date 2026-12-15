@@ -47,6 +47,8 @@ import {
   type ZipEntryInput,
 } from "@/lib/playlistEngine";
 
+import SupportFooter from "@/components/SupportFooter";
+
 export interface PlaylistEffectsPlayerHandle {
   pause: () => void;
   togglePlay: () => void;
@@ -942,169 +944,39 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                 </div>
               </div>
 
-              {/* Local Zero-Credit Export Strip (Single Track & Bulk ZIP, Free Format Choice) */}
-              <div
-                className="space-y-2.5 border-t pt-3.5"
-                style={{ borderColor: "var(--border-subtle)" }}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  {/* Format Picker: Applies to both single & bulk */}
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="font-mono text-[10px] font-bold uppercase tracking-wider"
-                      style={{ color: "var(--text-faint)" }}
-                    >
-                      Format
-                    </span>
-                    <div
-                      className="inline-flex rounded-lg border p-0.5"
-                      style={{
-                        backgroundColor: "var(--bg-subtle)",
-                        borderColor: "var(--border-subtle)",
-                      }}
-                    >
-                      {(
-                        [
-                          { id: "mp3" as const, label: "MP3", hint: "192 kbps · Ringan untuk HP" },
-                          { id: "wav" as const, label: "WAV", hint: "Lossless 16-bit · Kualitas penuh" },
-                        ]
-                      ).map((fmt) => (
-                        <button
-                          key={fmt.id}
-                          type="button"
-                          disabled={isExporting}
-                          onClick={() => setExportFormat(fmt.id)}
-                          title={fmt.hint}
-                          className="rounded-md px-2.5 py-1 font-mono text-[11px] font-bold transition disabled:opacity-50"
-                          style={{
-                            backgroundColor:
-                              exportFormat === fmt.id ? "var(--bg-panel)" : "transparent",
-                            color:
-                              exportFormat === fmt.id ? "var(--text-main)" : "var(--text-muted)",
-                            boxShadow:
-                              exportFormat === fmt.id ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
-                          }}
-                        >
-                          {fmt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Action Buttons */}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={!activeTrack || isExporting}
-                      onClick={() => {
-                        if (activeTrack) void handleDownloadSingle(activeTrack);
-                      }}
-                      title={`Unduh lagu aktif dengan efek (${exportFormat.toUpperCase()})`}
-                      className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition hover:opacity-85 disabled:opacity-40"
-                      style={{
-                        backgroundColor: "var(--bg-canvas)",
-                        borderColor: "var(--border-strong)",
-                        color: "var(--text-main)",
-                      }}
-                    >
-                      {activeTrack && exportingItemId === activeTrack.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--accent)" }} />
-                      ) : (
-                        <Download className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                      )}
-                      <span>
-                        {activeTrack && exportingItemId === activeTrack.id
-                          ? "Merender..."
-                          : `Unduh Lagu (${exportFormat.toUpperCase()})`}
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={queue.length === 0 || isExporting}
-                      onClick={() => void handleDownloadBulkZip()}
-                      title={`Unduh seluruh ${queue.length} lagu sekaligus dengan efek aktif sebagai .zip (${exportFormat.toUpperCase()})`}
-                      className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition hover:opacity-90 disabled:opacity-40"
-                      style={{
-                        backgroundColor: "var(--ink-bg)",
-                        color: "var(--ink-fg)",
-                      }}
-                    >
-                      {bulkProgress ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Archive className="h-3.5 w-3.5" />
-                      )}
-                      <span>
-                        {bulkProgress
-                          ? `${bulkProgress.current}/${bulkProgress.total}`
-                          : queue.length > 1
-                          ? `Unduh Semua (.zip)`
-                          : `Unduh (${exportFormat.toUpperCase()})`}
-                      </span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Live Bulk Render Progress */}
-                {bulkProgress && (
-                  <div
-                    className="space-y-1.5 rounded-2xl border px-3.5 py-2.5"
+              {activeTrack && (
+                <div
+                  className="flex flex-wrap items-center justify-between gap-2 border-t pt-3"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <span className="text-[11px]" style={{ color: "var(--text-faint)" }}>
+                    Simpan lagu yang sedang diputar beserta efek aktifnya (0 kredit).
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isExporting}
+                    onClick={() => void handleDownloadSingle(activeTrack)}
+                    title={`Unduh lagu aktif dengan efek (${exportFormat.toUpperCase()})`}
+                    className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition hover:opacity-85 disabled:opacity-40"
                     style={{
-                      backgroundColor: "var(--accent-soft)",
-                      borderColor: "var(--accent)",
+                      backgroundColor: "var(--bg-canvas)",
+                      borderColor: "var(--border-strong)",
+                      color: "var(--text-main)",
                     }}
                   >
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
-                        <span className="truncate">
-                          Merender {bulkProgress.current}/{bulkProgress.total} ({exportFormat.toUpperCase()}):{" "}
-                          {bulkProgress.title}
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          bulkCancelRef.current = true;
-                        }}
-                        className="shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-bold"
-                        style={{
-                          backgroundColor: "var(--bg-panel)",
-                          borderColor: "var(--border-strong)",
-                          color: "var(--text-main)",
-                        }}
-                      >
-                        Batal
-                      </button>
-                    </div>
-                    <div
-                      className="h-1.5 w-full overflow-hidden rounded-full"
-                      style={{ backgroundColor: "var(--bg-panel)" }}
-                    >
-                      <div
-                        className="h-full rounded-full transition-[width] duration-200"
-                        style={{
-                          width: `${Math.round((bulkProgress.current / bulkProgress.total) * 100)}%`,
-                          backgroundColor: "var(--accent)",
-                        }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {/* Subtle Format / Pitch Tips */}
-                {exportFormat === "wav" && queue.length >= 6 && !bulkProgress && (
-                  <p className="text-[11px]" style={{ color: "var(--text-faint)" }}>
-                    Catatan: WAV lossless berukuran sekitar 35–45 MB per lagu. Pilih MP3 jika ingin ukuran .zip ringan untuk HP.
-                  </p>
-                )}
-                {fx.preservesPitch && Math.abs(fx.speed - 1) > 0.01 && !bulkProgress && (
-                  <p className="text-[11px]" style={{ color: "var(--text-faint)" }}>
-                    Catatan ekspor: saat disimpan ke file, perubahan tempo mengikuti nada alami (gaya Slowed / Nightcore).
-                  </p>
-                )}
-              </div>
+                    {exportingItemId === activeTrack.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--accent)" }} />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                    )}
+                    <span>
+                      {exportingItemId === activeTrack.id
+                        ? "Merender..."
+                        : `Unduh Lagu Ini (${exportFormat.toUpperCase()})`}
+                    </span>
+                  </button>
+                </div>
+              )}
             </section>
 
             {/* GLOBAL EFFECTS RACK CARD */}
@@ -1521,6 +1393,140 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
               </div>
             )}
 
+            {/* Queue Export Controls (Format MP3/WAV + Bulk ZIP directly inside Antrean Playlist) */}
+            {queue.length > 0 && (
+              <div
+                className="space-y-2.5 border-t pt-3.5"
+                style={{ borderColor: "var(--border-subtle)" }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="font-mono text-[10px] font-bold uppercase tracking-wider"
+                      style={{ color: "var(--text-faint)" }}
+                    >
+                      Format
+                    </span>
+                    <div
+                      className="inline-flex rounded-lg border p-0.5"
+                      style={{
+                        backgroundColor: "var(--bg-subtle)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      {(
+                        [
+                          { id: "mp3" as const, label: "MP3", hint: "192 kbps · Ringan untuk HP" },
+                          { id: "wav" as const, label: "WAV", hint: "Lossless 16-bit · Kualitas penuh" },
+                        ]
+                      ).map((fmt) => (
+                        <button
+                          key={fmt.id}
+                          type="button"
+                          disabled={isExporting}
+                          onClick={() => setExportFormat(fmt.id)}
+                          title={fmt.hint}
+                          className="rounded-md px-2.5 py-1 font-mono text-[11px] font-bold transition disabled:opacity-50"
+                          style={{
+                            backgroundColor:
+                              exportFormat === fmt.id ? "var(--bg-panel)" : "transparent",
+                            color:
+                              exportFormat === fmt.id ? "var(--text-main)" : "var(--text-muted)",
+                            boxShadow:
+                              exportFormat === fmt.id ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                          }}
+                        >
+                          {fmt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isExporting}
+                    onClick={() => void handleDownloadBulkZip()}
+                    title={`Unduh seluruh ${queue.length} lagu sekaligus dengan efek aktif (${exportFormat.toUpperCase()})`}
+                    className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition hover:opacity-90 disabled:opacity-40"
+                    style={{
+                      backgroundColor: "var(--ink-bg)",
+                      color: "var(--ink-fg)",
+                    }}
+                  >
+                    {bulkProgress ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Archive className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {bulkProgress
+                        ? `${bulkProgress.current}/${bulkProgress.total}`
+                        : queue.length > 1
+                        ? `Unduh Semua (.zip · ${exportFormat.toUpperCase()})`
+                        : `Unduh (${exportFormat.toUpperCase()})`}
+                    </span>
+                  </button>
+                </div>
+
+                {bulkProgress && (
+                  <div
+                    className="space-y-1.5 rounded-2xl border px-3.5 py-2.5"
+                    style={{
+                      backgroundColor: "var(--accent-soft)",
+                      borderColor: "var(--accent)",
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
+                        <span className="truncate">
+                          Merender {bulkProgress.current}/{bulkProgress.total} ({exportFormat.toUpperCase()}):{" "}
+                          {bulkProgress.title}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          bulkCancelRef.current = true;
+                        }}
+                        className="shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-bold"
+                        style={{
+                          backgroundColor: "var(--bg-panel)",
+                          borderColor: "var(--border-strong)",
+                          color: "var(--text-main)",
+                        }}
+                      >
+                        Batal
+                      </button>
+                    </div>
+                    <div
+                      className="h-1.5 w-full overflow-hidden rounded-full"
+                      style={{ backgroundColor: "var(--bg-panel)" }}
+                    >
+                      <div
+                        className="h-full rounded-full transition-[width] duration-200"
+                        style={{
+                          width: `${Math.round((bulkProgress.current / bulkProgress.total) * 100)}%`,
+                          backgroundColor: "var(--accent)",
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {exportFormat === "wav" && queue.length >= 6 && !bulkProgress && (
+                  <p className="text-[11px]" style={{ color: "var(--text-faint)" }}>
+                    Catatan: WAV lossless berukuran sekitar 35–45 MB per lagu. Pilih MP3 jika ingin ukuran .zip ringan untuk HP.
+                  </p>
+                )}
+                {fx.preservesPitch && Math.abs(fx.speed - 1) > 0.01 && !bulkProgress && (
+                  <p className="text-[11px]" style={{ color: "var(--text-faint)" }}>
+                    Catatan ekspor: saat disimpan ke file, perubahan tempo mengikuti nada alami (gaya Slowed / Nightcore).
+                  </p>
+                )}
+              </div>
+            )}
+
             <p
               className="border-t pt-3 text-[11px] leading-relaxed"
               style={{
@@ -1534,6 +1540,8 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
             </p>
           </section>
         </div>
+
+        <SupportFooter />
       </main>
     );
   }
