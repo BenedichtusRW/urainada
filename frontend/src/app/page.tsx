@@ -21,6 +21,7 @@ import {
   Pause,
   Play,
   Plus,
+  Redo2,
   Repeat,
   RotateCcw,
   Scissors,
@@ -28,6 +29,7 @@ import {
   Sliders,
   Sun,
   Trash2,
+  Undo2,
   Upload,
   Volume2,
   VolumeX,
@@ -114,6 +116,27 @@ interface PublicStats {
   views: number;
   separations: number;
   exports: number;
+}
+
+interface TrackEditState {
+  volume: number;
+  pan: number;
+  muted: boolean;
+  solo: boolean;
+  clipStart?: number;
+  clipEnd?: number;
+  cutRegions?: Array<{ id: string; start: number; end: number }>;
+}
+
+interface StudioEditSnapshot {
+  trackEdits: Partial<Record<StemKey, TrackEditState>>;
+  trimStart: number;
+  trimEnd: number;
+  cutterScope: "global" | "pro";
+  eq: EqSettings;
+  fx: StudioFxSettings;
+  speed: number;
+  pitch: number;
 }
 
 const DEFAULT_API_BASE =
@@ -353,6 +376,152 @@ export default function UraiNadaPage() {
   const [loopEnabled, setLoopEnabled] = useState(false);
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
+
+  // Studio Undo / Redo History (Ctrl+Z / Ctrl+Y / CapCut-style step reversal)
+  const undoStackRef = useRef<StudioEditSnapshot[]>([]);
+  const redoStackRef = useRef<StudioEditSnapshot[]>([]);
+  const lastUndoPushRef = useRef<{ group: string; at: number }>({ group: "", at: 0 });
+  const [historyCounts, setHistoryCounts] = useState<{ undo: number; redo: number }>({
+    undo: 0,
+    redo: 0,
+  });
+  const studioStateRef = useRef<{
+    tracks: StemTrack[];
+    trimStart: number;
+    trimEnd: number;
+    cutterScope: "global" | "pro";
+    eq: EqSettings;
+    fx: StudioFxSettings;
+    speed: number;
+    pitch: number;
+  }>({
+    tracks: [],
+    trimStart: 0,
+    trimEnd: 0,
+    cutterScope: "global",
+    eq: { bass: 0, mid: 0, treble: 0 },
+    fx: { reverbWet: 0, limiterEnabled: true, karaokeCenterCut: false },
+    speed: 1.0,
+    pitch: 0,
+  });
+  studioStateRef.current = { tracks, trimStart, trimEnd, cutterScope, eq, fx, speed, pitch };
+
+  const captureStudioSnapshot = useCallback((): StudioEditSnapshot => {
+    const cur = studioStateRef.current;
+    const trackEdits: Partial<Record<StemKey, TrackEditState>> = {};
+    for (const t of cur.tracks) {
+      trackEdits[t.key] = {
+        volume: t.volume,
+        pan: t.pan,
+        muted: t.muted,
+        solo: t.solo,
+        clipStart: t.clipStart,
+        clipEnd: t.clipEnd,
+        cutRegions: t.cutRegions ? t.cutRegions.map((c) => ({ ...c })) : [],
+      };
+    }
+    return {
+      trackEdits,
+      trimStart: cur.trimStart,
+      trimEnd: cur.trimEnd,
+      cutterScope: cur.cutterScope,
+      eq: { ...cur.eq },
+      fx: { ...cur.fx },
+      speed: cur.speed,
+      pitch: cur.pitch,
+    };
+  }, []);
+
+  const clearStudioUndoHistory = useCallback(() => {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    lastUndoPushRef.current = { group: "", at: 0 };
+    setHistoryCounts({ undo: 0, redo: 0 });
+  }, []);
+
+  const recordUndoPoint = useCallback(
+    (group: string) => {
+      if (studioStateRef.current.tracks.length === 0) return;
+      const now = Date.now();
+      if (
+        group.startsWith("drag:") &&
+        lastUndoPushRef.current.group === group &&
+        now - lastUndoPushRef.current.at < 750
+      ) {
+        lastUndoPushRef.current.at = now;
+        return;
+      }
+      const snap = captureStudioSnapshot();
+      undoStackRef.current.push(snap);
+      if (undoStackRef.current.length > 40) {
+        undoStackRef.current.shift();
+      }
+      redoStackRef.current = [];
+      lastUndoPushRef.current = { group, at: now };
+      setHistoryCounts({ undo: undoStackRef.current.length, redo: 0 });
+    },
+    [captureStudioSnapshot]
+  );
+
+  const applyStudioSnapshot = useCallback((snap: StudioEditSnapshot) => {
+    setTracks((prev) => {
+      const next = prev.map((t) => {
+        const saved = snap.trackEdits[t.key];
+        if (!saved) return t;
+        return {
+          ...t,
+          volume: saved.volume,
+          pan: saved.pan,
+          muted: saved.muted,
+          solo: saved.solo,
+          clipStart: saved.clipStart,
+          clipEnd: saved.clipEnd,
+          cutRegions: saved.cutRegions ? saved.cutRegions.map((c) => ({ ...c })) : [],
+        };
+      });
+      engineRef.current?.updateTrackMixer(next);
+      return next;
+    });
+    setTrimStart(snap.trimStart);
+    setTrimEnd(snap.trimEnd);
+    setCutterScope(snap.cutterScope);
+    setEq({ ...snap.eq });
+    setFx({ ...snap.fx });
+    setSpeed(snap.speed);
+    setPitch(snap.pitch);
+  }, []);
+
+  const handleUndo = useCallback(() => {
+    const prevSnap = undoStackRef.current.pop();
+    if (!prevSnap) return;
+    const curSnap = captureStudioSnapshot();
+    redoStackRef.current.push(curSnap);
+    if (redoStackRef.current.length > 40) {
+      redoStackRef.current.shift();
+    }
+    lastUndoPushRef.current = { group: "", at: 0 };
+    applyStudioSnapshot(prevSnap);
+    setHistoryCounts({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
+    });
+  }, [applyStudioSnapshot, captureStudioSnapshot]);
+
+  const handleRedo = useCallback(() => {
+    const nextSnap = redoStackRef.current.pop();
+    if (!nextSnap) return;
+    const curSnap = captureStudioSnapshot();
+    undoStackRef.current.push(curSnap);
+    if (undoStackRef.current.length > 40) {
+      undoStackRef.current.shift();
+    }
+    lastUndoPushRef.current = { group: "", at: 0 };
+    applyStudioSnapshot(nextSnap);
+    setHistoryCounts({
+      undo: undoStackRef.current.length,
+      redo: redoStackRef.current.length,
+    });
+  }, [applyStudioSnapshot, captureStudioSnapshot]);
   const [isExporting, setIsExporting] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [exportingStemId, setExportingStemId] = useState<string | null>(null);
@@ -451,6 +620,7 @@ export default function UraiNadaPage() {
       const maxDur = demoStems.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
       engineRef.current?.setTracks(demoStems);
       setTracks(demoStems);
+      clearStudioUndoHistory();
       setDuration(maxDur);
       setCurrentTime(0);
       setTrimStart(0);
@@ -477,7 +647,7 @@ export default function UraiNadaPage() {
     } finally {
       setIsLoadingAudio(false);
     }
-  }, []);
+  }, [clearStudioUndoHistory]);
 
   const openCompletionModal = useCallback(
     (kind: "separate" | "export", fileName?: string) => {
@@ -705,60 +875,66 @@ export default function UraiNadaPage() {
   const handleSetTrimStart = useCallback(
     (next: number) => {
       if (duration <= 0) return;
+      recordUndoPoint("drag:trimStart");
       const clamped = Math.max(0, Math.min(Math.max(0, trimEnd - 0.5), next));
       setTrimStart(clamped);
     },
-    [duration, trimEnd]
+    [duration, trimEnd, recordUndoPoint]
   );
 
   const handleSetTrimEnd = useCallback(
     (next: number) => {
       if (duration <= 0) return;
+      recordUndoPoint("drag:trimEnd");
       const clamped = Math.min(duration, Math.max(Math.min(duration, trimStart + 0.5), next));
       setTrimEnd(clamped);
     },
-    [duration, trimStart]
+    [duration, trimStart, recordUndoPoint]
   );
 
   const handleNudgeTrimStart = useCallback(
     (delta: number) => {
       if (duration <= 0) return;
+      recordUndoPoint("nudge:trimStart");
       setTrimStart((prev) =>
         Math.max(0, Math.min(Math.max(0, trimEnd - 0.5), Number((prev + delta).toFixed(2))))
       );
     },
-    [duration, trimEnd]
+    [duration, trimEnd, recordUndoPoint]
   );
 
   const handleNudgeTrimEnd = useCallback(
     (delta: number) => {
       if (duration <= 0) return;
+      recordUndoPoint("nudge:trimEnd");
       setTrimEnd((prev) =>
         Math.min(duration, Math.max(Math.min(duration, trimStart + 0.5), Number((prev + delta).toFixed(2))))
       );
     },
-    [duration, trimStart]
+    [duration, trimStart, recordUndoPoint]
   );
 
   const handleMarkTrimStart = useCallback(() => {
     if (duration <= 0.5) return;
+    recordUndoPoint("mark:trimStart");
     const now = engineRef.current?.getCurrentTime() ?? currentTime;
     const clampedA = Math.max(0, Math.min(duration - 0.5, Number(now.toFixed(2))));
     setTrimStart(clampedA);
     if (trimEnd <= clampedA + 0.5) {
       setTrimEnd(duration);
     }
-  }, [duration, currentTime, trimEnd]);
+  }, [duration, currentTime, trimEnd, recordUndoPoint]);
 
   const handleMarkTrimEnd = useCallback(() => {
     if (duration <= 0.5) return;
+    recordUndoPoint("mark:trimEnd");
     const now = engineRef.current?.getCurrentTime() ?? currentTime;
     const clampedB = Math.min(duration, Math.max(0.5, Number(now.toFixed(2))));
     setTrimEnd(clampedB);
     if (trimStart >= clampedB - 0.5) {
       setTrimStart(0);
     }
-  }, [duration, currentTime, trimStart]);
+  }, [duration, currentTime, trimStart, recordUndoPoint]);
 
   const handlePreviewTrimSegment = useCallback(async () => {
     const eng = engineRef.current;
@@ -813,6 +989,7 @@ export default function UraiNadaPage() {
   const handleTrackClipStart = useCallback(
     (key: StemKey, nextStart: number) => {
       if (duration <= 0) return;
+      recordUndoPoint(`drag:clipStart:${key}`);
       updateTracks((prev) =>
         prev.map((t) => {
           if (t.key !== key) return t;
@@ -822,12 +999,13 @@ export default function UraiNadaPage() {
         })
       );
     },
-    [duration, updateTracks]
+    [duration, updateTracks, recordUndoPoint]
   );
 
   const handleTrackClipEnd = useCallback(
     (key: StemKey, nextEnd: number) => {
       if (duration <= 0) return;
+      recordUndoPoint(`drag:clipEnd:${key}`);
       updateTracks((prev) =>
         prev.map((t) => {
           if (t.key !== key) return t;
@@ -837,12 +1015,13 @@ export default function UraiNadaPage() {
         })
       );
     },
-    [duration, updateTracks]
+    [duration, updateTracks, recordUndoPoint]
   );
 
   const handleNudgeTrackClip = useCallback(
     (key: StemKey, edge: "start" | "end", delta: number) => {
       if (duration <= 0) return;
+      recordUndoPoint(`nudge:clip:${key}:${edge}`);
       updateTracks((prev) =>
         prev.map((t) => {
           if (t.key !== key) return t;
@@ -857,12 +1036,13 @@ export default function UraiNadaPage() {
         })
       );
     },
-    [duration, updateTracks]
+    [duration, updateTracks, recordUndoPoint]
   );
 
   const handleMarkTrackClipAtCurrent = useCallback(
     (key: StemKey, edge: "start" | "end") => {
       if (duration <= 0.5) return;
+      recordUndoPoint(`mark:clip:${key}:${edge}`);
       const now = Number((engineRef.current?.getCurrentTime() ?? currentTime).toFixed(2));
       updateTracks((prev) =>
         prev.map((t) => {
@@ -886,12 +1066,13 @@ export default function UraiNadaPage() {
         })
       );
     },
-    [duration, currentTime, updateTracks]
+    [duration, currentTime, updateTracks, recordUndoPoint]
   );
 
   const handleAddTrackMiddleCut = useCallback(
     (key: StemKey) => {
       if (duration <= 1) return;
+      recordUndoPoint(`addCut:${key}`);
       const now = Number((engineRef.current?.getCurrentTime() ?? currentTime).toFixed(2));
       updateTracks((prev) =>
         prev.map((t) => {
@@ -913,12 +1094,13 @@ export default function UraiNadaPage() {
         })
       );
     },
-    [duration, currentTime, updateTracks]
+    [duration, currentTime, updateTracks, recordUndoPoint]
   );
 
   const handleUpdateTrackMiddleCut = useCallback(
     (key: StemKey, cutId: string, field: "start" | "end", value: number) => {
       if (duration <= 0) return;
+      recordUndoPoint(`drag:cut:${key}:${cutId}:${field}`);
       updateTracks((prev) =>
         prev.map((t) => {
           if (t.key !== key) return t;
@@ -941,11 +1123,12 @@ export default function UraiNadaPage() {
         })
       );
     },
-    [duration, updateTracks]
+    [duration, updateTracks, recordUndoPoint]
   );
 
   const handleRemoveTrackMiddleCut = useCallback(
     (key: StemKey, cutId: string) => {
+      recordUndoPoint(`removeCut:${key}:${cutId}`);
       updateTracks((prev) =>
         prev.map((t) =>
           t.key === key
@@ -954,25 +1137,27 @@ export default function UraiNadaPage() {
         )
       );
     },
-    [updateTracks]
+    [updateTracks, recordUndoPoint]
   );
 
   const handleResetTrackEdits = useCallback(
     (key: StemKey) => {
+      recordUndoPoint(`resetTrack:${key}`);
       updateTracks((prev) =>
         prev.map((t) =>
           t.key === key ? { ...t, clipStart: 0, clipEnd: duration, cutRegions: [] } : t
         )
       );
     },
-    [duration, updateTracks]
+    [duration, updateTracks, recordUndoPoint]
   );
 
   const handleResetAllTrackEdits = useCallback(() => {
+    recordUndoPoint("resetAllTracks");
     updateTracks((prev) =>
       prev.map((t) => ({ ...t, clipStart: 0, clipEnd: duration, cutRegions: [] }))
     );
-  }, [duration, updateTracks]);
+  }, [duration, updateTracks, recordUndoPoint]);
 
   const handlePreviewProTrackSegment = useCallback(async () => {
     const eng = engineRef.current;
@@ -995,15 +1180,48 @@ export default function UraiNadaPage() {
         setCompletionModal(null);
         return;
       }
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (
-        tag === "INPUT" ||
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      const inputType = tag === "INPUT" ? (targetEl as HTMLInputElement).type : "";
+      const isTextTyping =
         tag === "TEXTAREA" ||
+        (tag === "INPUT" &&
+          inputType !== "range" &&
+          inputType !== "checkbox" &&
+          inputType !== "radio" &&
+          inputType !== "button");
+      const hasBlockingModal =
         showSettingsModal ||
         showCloudConfirmModal ||
         showMobileLocalWarning ||
         showProResetConfirmModal ||
-        completionModal !== null ||
+        completionModal !== null;
+
+      // CapCut-style Undo / Redo (Ctrl+Z / Cmd+Z, Ctrl+Y / Ctrl+Shift+Z / Cmd+Shift+Z)
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && viewMode !== "playlist") {
+        if (!hasBlockingModal && !isTextTyping) {
+          const lower = e.key.toLowerCase();
+          if (lower === "z" && !e.shiftKey) {
+            if (undoStackRef.current.length > 0) {
+              e.preventDefault();
+              handleUndo();
+            }
+            return;
+          }
+          if (lower === "y" || (lower === "z" && e.shiftKey)) {
+            if (redoStackRef.current.length > 0) {
+              e.preventDefault();
+              handleRedo();
+            }
+            return;
+          }
+        }
+        return;
+      }
+
+      if (
+        isTextTyping ||
+        hasBlockingModal ||
         e.ctrlKey ||
         e.metaKey ||
         e.altKey
@@ -1051,6 +1269,8 @@ export default function UraiNadaPage() {
     handleMarkTrimStart,
     handleMarkTrimEnd,
     handleMarkTrackClipAtCurrent,
+    handleUndo,
+    handleRedo,
     effectiveCutterScope,
     inspector,
     activeProTrack,
@@ -1066,6 +1286,7 @@ export default function UraiNadaPage() {
   ]);
 
   const applyMixPreset = (preset: "full" | "karaoke" | "acapella" | "rhythm") => {
+    recordUndoPoint(`preset:${preset}`);
     updateTracks((prev) =>
       prev.map((t) => {
         if (preset === "full") return { ...t, muted: false, solo: false };
@@ -1197,6 +1418,7 @@ export default function UraiNadaPage() {
         const pos = eng?.getCurrentTime() ?? currentTime;
         eng?.setTracks(nextTracks);
         setTracks(nextTracks);
+        clearStudioUndoHistory();
         setErrorMessage(null);
         if (eng) {
           eng.seek(pos);
@@ -1287,6 +1509,7 @@ export default function UraiNadaPage() {
 
       eng.setTracks([masterTrack]);
       setTracks([masterTrack]);
+      clearStudioUndoHistory();
       setDuration(audioBuf.duration);
       setCurrentTime(0);
       setTrimStart(0);
@@ -1465,6 +1688,7 @@ export default function UraiNadaPage() {
 
         eng.setTracks(loaded);
         setTracks(loaded);
+        clearStudioUndoHistory();
         setDuration(maxDur);
         const resumePos = preservePlayback ? Math.min(prevPos, Math.max(0, maxDur - 0.1)) : 0;
         setCurrentTime(resumePos);
@@ -1510,7 +1734,7 @@ export default function UraiNadaPage() {
         setLoadingAudioLabel("Memuat gelombang suara...");
       }
     },
-    [normalizedBaseUrl, getCloudAuthHeaders]
+    [normalizedBaseUrl, getCloudAuthHeaders, clearStudioUndoHistory]
   );
 
   const runBrowserSeparation = async (
@@ -1542,6 +1766,7 @@ export default function UraiNadaPage() {
       const maxDur = cachedTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
       eng?.setTracks(cachedTracks);
       setTracks(cachedTracks);
+      clearStudioUndoHistory();
       setDuration(maxDur);
       setCurrentTime(0);
       setTrimStart(0);
@@ -1634,6 +1859,7 @@ export default function UraiNadaPage() {
       const maxDur = activeTracks.reduce((m, t) => Math.max(m, t.buffer.duration), 0);
       eng.setTracks(activeTracks);
       setTracks(activeTracks);
+      clearStudioUndoHistory();
       setDuration(maxDur);
       setCurrentTime(0);
       setTrimStart(0);
@@ -2014,6 +2240,7 @@ export default function UraiNadaPage() {
 
       eng.setTracks(activeTracks);
       setTracks(activeTracks);
+      clearStudioUndoHistory();
       setDuration(maxDur);
       setCurrentTime(0);
       setTrimStart(0);
@@ -3160,13 +3387,14 @@ export default function UraiNadaPage() {
                             <div className="flex flex-1 items-center gap-2.5">
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  recordUndoPoint(`mute:${track.key}`);
                                   updateTracks((prev) =>
                                     prev.map((t) =>
                                       t.key === track.key ? { ...t, muted: !t.muted, solo: false } : t
                                     )
-                                  )
-                                }
+                                  );
+                                }}
                                 className="rounded-lg border p-1.5"
                                 style={{
                                   backgroundColor: "var(--bg-panel)",
@@ -3185,6 +3413,7 @@ export default function UraiNadaPage() {
                                 value={track.muted ? 0 : track.volume}
                                 onChange={(e) => {
                                   const val = parseFloat(e.target.value);
+                                  recordUndoPoint(`drag:vol:${track.key}`);
                                   updateTracks((prev) =>
                                     prev.map((t) =>
                                       t.key === track.key ? { ...t, volume: val, muted: val === 0 } : t
@@ -3582,6 +3811,10 @@ export default function UraiNadaPage() {
                   <span>Set Potong A / B</span>
                   <kbd className="font-bold">[ / ]</kbd>
                 </div>
+                <div className="mt-1 flex justify-between">
+                  <span>Urungkan / Ulangi</span>
+                  <kbd className="font-bold">Ctrl+Z / Y</kbd>
+                </div>
               </div>
 
               <div
@@ -3697,9 +3930,10 @@ export default function UraiNadaPage() {
                     {hasOriginalTrack && (
                       <button
                         type="button"
-                        onClick={() =>
-                          setFx((prev) => ({ ...prev, karaokeCenterCut: !prev.karaokeCenterCut }))
-                        }
+                        onClick={() => {
+                          recordUndoPoint("toggle:karaokeLokal");
+                          setFx((prev) => ({ ...prev, karaokeCenterCut: !prev.karaokeCenterCut }));
+                        }}
                         className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition"
                         style={{
                           backgroundColor: fx.karaokeCenterCut ? "var(--accent)" : "var(--bg-panel)",
@@ -3713,8 +3947,39 @@ export default function UraiNadaPage() {
                     )}
                   </div>
 
-                  {/* Right: Zoom + Mode + ONE Primary CTA */}
+                  {/* Right: Undo/Redo + Zoom + Mode + ONE Primary CTA */}
                   <div className="flex flex-wrap items-center gap-2">
+                    <div
+                      className="inline-flex select-none items-center gap-0.5 rounded-lg border p-0.5"
+                      style={{
+                        backgroundColor: "var(--bg-panel)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={handleUndo}
+                        disabled={historyCounts.undo === 0}
+                        title="Urungkan langkah terakhir (Ctrl+Z)"
+                        aria-label="Urungkan (Ctrl+Z)"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded transition hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
+                        style={{ color: "var(--text-main)" }}
+                      >
+                        <Undo2 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleRedo}
+                        disabled={historyCounts.redo === 0}
+                        title="Ulangi langkah (Ctrl+Y / Ctrl+Shift+Z)"
+                        aria-label="Ulangi (Ctrl+Y)"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded transition hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
+                        style={{ color: "var(--text-main)" }}
+                      >
+                        <Redo2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
                     <div
                       title="Perbesar tampilan gelombang suara (Zoom)"
                       className="inline-flex select-none items-center gap-0.5 rounded-lg border p-0.5 font-mono text-[10px]"
@@ -4154,32 +4419,36 @@ export default function UraiNadaPage() {
                                   ? (val) => handleTrackClipEnd(track.key, val)
                                   : handleSetTrimEnd
                               }
-                              onToggleMute={() =>
+                              onToggleMute={() => {
+                                recordUndoPoint(`mute:${track.key}`);
                                 updateTracks((prev) =>
                                   prev.map((t) =>
                                     t.key === track.key ? { ...t, muted: !t.muted, solo: false } : t
                                   )
-                                )
-                              }
-                              onToggleSolo={() =>
+                                );
+                              }}
+                              onToggleSolo={() => {
+                                recordUndoPoint(`solo:${track.key}`);
                                 updateTracks((prev) =>
                                   prev.map((t) =>
                                     t.key === track.key ? { ...t, solo: !t.solo, muted: false } : t
                                   )
-                                )
-                              }
-                              onVolumeChange={(val) =>
+                                );
+                              }}
+                              onVolumeChange={(val) => {
+                                recordUndoPoint(`drag:vol:${track.key}`);
                                 updateTracks((prev) =>
                                   prev.map((t) =>
                                     t.key === track.key ? { ...t, volume: val, muted: val === 0 } : t
                                   )
-                                )
-                              }
-                              onPanChange={(val) =>
+                                );
+                              }}
+                              onPanChange={(val) => {
+                                recordUndoPoint(`drag:pan:${track.key}`);
                                 updateTracks((prev) =>
                                   prev.map((t) => (t.key === track.key ? { ...t, pan: val } : t))
-                                )
-                              }
+                                );
+                              }}
                               onDownloadStem={() => handleDownloadSingleStem(track)}
                             />
                           );
@@ -4495,15 +4764,49 @@ export default function UraiNadaPage() {
                     ? "Tempo & Nada"
                     : "Potong & Loop A-B"}
                 </h2>
-                <button
-                  type="button"
-                  onClick={() => setInspector(null)}
-                  title="Tutup Inspektor"
-                  className="rounded-lg p-1 transition hover:opacity-70"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  <X className="h-4 w-4" />
-                </button>
+                <div className="flex items-center gap-1">
+                  {tracks.length > 0 && (
+                    <div
+                      className="mr-1 inline-flex items-center gap-0.5 rounded-lg border p-0.5"
+                      style={{
+                        backgroundColor: "var(--bg-subtle)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={handleUndo}
+                        disabled={historyCounts.undo === 0}
+                        title="Urungkan (Ctrl+Z)"
+                        aria-label="Urungkan (Ctrl+Z)"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded transition hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
+                        style={{ color: "var(--text-main)" }}
+                      >
+                        <Undo2 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleRedo}
+                        disabled={historyCounts.redo === 0}
+                        title="Ulangi (Ctrl+Y)"
+                        aria-label="Ulangi (Ctrl+Y)"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded transition hover:opacity-80 disabled:cursor-not-allowed disabled:opacity-30"
+                        style={{ color: "var(--text-main)" }}
+                      >
+                        <Redo2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setInspector(null)}
+                    title="Tutup Inspektor"
+                    className="rounded-lg p-1 transition hover:opacity-70"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
 
               <div className="min-h-0 flex-1 overflow-y-auto p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] md:pb-4">
@@ -4516,8 +4819,14 @@ export default function UraiNadaPage() {
                     hasVocalsTrack={hasVocalsTrack}
                     isStemKaraokeOn={isStemKaraokeOn}
                     onToggleStemKaraoke={() => applyMixPreset(isStemKaraokeOn ? "full" : "karaoke")}
-                    onChangeEq={setEq}
-                    onChangeFx={setFx}
+                    onChangeEq={(nextEq) => {
+                      recordUndoPoint("drag:eq");
+                      setEq(nextEq);
+                    }}
+                    onChangeFx={(nextFx) => {
+                      recordUndoPoint("drag:fx");
+                      setFx(nextFx);
+                    }}
                   />
                 )}
 
@@ -4543,7 +4852,10 @@ export default function UraiNadaPage() {
                           max="1.75"
                           step="0.05"
                           value={speed}
-                          onChange={(e) => setSpeed(parseFloat(e.target.value))}
+                          onChange={(e) => {
+                            recordUndoPoint("drag:speed");
+                            setSpeed(parseFloat(e.target.value));
+                          }}
                           className="h-1.5 w-full cursor-pointer"
                         />
                       </div>
@@ -4561,7 +4873,10 @@ export default function UraiNadaPage() {
                           max="6"
                           step="1"
                           value={pitch}
-                          onChange={(e) => setPitch(parseInt(e.target.value, 10))}
+                          onChange={(e) => {
+                            recordUndoPoint("drag:pitch");
+                            setPitch(parseInt(e.target.value, 10));
+                          }}
                           className="h-1.5 w-full cursor-pointer"
                         />
                       </div>
@@ -4624,6 +4939,7 @@ export default function UraiNadaPage() {
                               key={preset.label}
                               type="button"
                               onClick={() => {
+                                recordUndoPoint(`tempoPreset:${preset.label}`);
                                 setSpeed(preset.s);
                                 setPitch(preset.p);
                                 setFx((prev) => ({ ...prev, reverbWet: preset.rev }));
@@ -4651,6 +4967,7 @@ export default function UraiNadaPage() {
                     <button
                       type="button"
                       onClick={() => {
+                        recordUndoPoint("reset:tempo");
                         setSpeed(1.0);
                         setPitch(0);
                         setCustomBpm(metrics.bpm);
@@ -4969,6 +5286,7 @@ export default function UraiNadaPage() {
                                 <button
                                   type="button"
                                   onClick={() => {
+                                    recordUndoPoint("reset:globalTrim");
                                     setTrimStart(0);
                                     setTrimEnd(duration);
                                   }}
