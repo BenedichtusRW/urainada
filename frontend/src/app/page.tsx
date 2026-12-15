@@ -712,6 +712,9 @@ export default function UraiNadaPage() {
     [isMobileClient, engineSource, applyEngineSourceChange]
   );
 
+  const buildCurrentDraftSnapshotRef = useRef(buildCurrentDraftSnapshot);
+  buildCurrentDraftSnapshotRef.current = buildCurrentDraftSnapshot;
+
   const loadDemoSession = useCallback(async () => {
     setIsLoadingAudio(true);
     setErrorMessage(null);
@@ -774,7 +777,7 @@ export default function UraiNadaPage() {
   const recordPublicStat = useCallback(
     async (event: "view" | "separate" | "export", fileName?: string) => {
       if (event === "export") {
-        const snap = buildCurrentDraftSnapshot();
+        const snap = buildCurrentDraftSnapshotRef.current();
         if (snap) exportedRevisionRef.current = snap.signature;
       }
       if (event === "separate" || event === "export") {
@@ -798,8 +801,21 @@ export default function UraiNadaPage() {
       }
       setPublicStats(bumpLocalFallbackStats(event));
     },
-    [openCompletionModal, buildCurrentDraftSnapshot]
+    [openCompletionModal]
   );
+
+  // Dedicated mount-only AudioEngine lifecycle (NEVER recreated on state updates!)
+  useEffect(() => {
+    const engine = new StudioAudioEngine();
+    engineRef.current = engine;
+    return () => {
+      stopTimers();
+      engine.destroy();
+      if (engineRef.current === engine) {
+        engineRef.current = null;
+      }
+    };
+  }, [stopTimers]);
 
   useEffect(() => {
     try {
@@ -851,7 +867,6 @@ export default function UraiNadaPage() {
     });
     listLocalHistoryMeta().then(setLocalHistory);
     setStudioDrafts(listStudioDrafts());
-    engineRef.current = new StudioAudioEngine();
 
     let alreadyVisited = false;
     try {
@@ -877,12 +892,7 @@ export default function UraiNadaPage() {
           setPublicStats(readLocalFallbackStats());
         });
     }
-
-    return () => {
-      stopTimers();
-      engineRef.current?.destroy();
-    };
-  }, [stopTimers, recordPublicStat]);
+  }, [recordPublicStat]);
 
   useEffect(() => {
     if (engineSource === "browser" && isMobileClient && separationMode === "6stems") {
