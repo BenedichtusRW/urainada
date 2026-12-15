@@ -11,7 +11,6 @@ import {
   FolderOpen,
   Gauge,
   History,
-  KeyRound,
   Layers,
   Loader2,
   Lock,
@@ -24,7 +23,6 @@ import {
   Repeat,
   RotateCcw,
   Scissors,
-  Server,
   Settings,
   Sliders,
   Sun,
@@ -206,6 +204,7 @@ export default function UraiNadaPage() {
   const autoSeparateAfterImportRef = useRef(false);
   const separationModeRef = useRef<SeparationMode>("2stems");
   const timelineScrollersRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const cloudTicketRef = useRef<{ ticket: string; exp: number } | null>(null);
 
   // Universal UX Preferences
   const [theme, setTheme] = useState<ThemeMode>("light");
@@ -213,15 +212,12 @@ export default function UraiNadaPage() {
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("mixer");
   const [inspector, setInspector] = useState<InspectorPanel>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [showAdvancedServer, setShowAdvancedServer] = useState(false);
 
   // Engine & Server Config (Default: Cloud Serverless AI — 0% AI RAM on Mobile, 2/4/6 Track)
   const [engineSource, setEngineSource] = useState<EngineSource>("server");
   const [modelCached, setModelCached] = useState(false);
   const [modelSizeLabel, setModelSizeLabel] = useState("~88 MB");
   const [modelVariant, setModelVariant] = useState<"fp16" | "fp32">("fp16");
-  const [apiBaseUrl, setApiBaseUrl] = useState(DEFAULT_API_BASE);
-  const [apiKey, setApiKey] = useState("");
   const [serverHealth, setServerHealth] = useState<ServerHealth>("checking");
   const [serverInfo, setServerInfo] = useState<HealthPayload | null>(null);
 
@@ -279,13 +275,24 @@ export default function UraiNadaPage() {
   const [localHistory, setLocalHistory] = useState<LocalHistoryMeta[]>([]);
   const [restoringHistoryId, setRestoringHistoryId] = useState<string | null>(null);
 
-  const normalizedBaseUrl = useMemo(() => apiBaseUrl.trim().replace(/\/+$/, ""), [apiBaseUrl]);
+  const normalizedBaseUrl = useMemo(() => DEFAULT_API_BASE.trim().replace(/\/+$/, ""), []);
 
-  const buildAuthHeaders = useCallback((): HeadersInit => {
-    const headers: Record<string, string> = {};
-    if (apiKey.trim()) headers["X-API-Key"] = apiKey.trim();
-    return headers;
-  }, [apiKey]);
+  const getCloudAuthHeaders = useCallback(async (forceRefresh = false): Promise<HeadersInit> => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const cached = cloudTicketRef.current;
+    if (!forceRefresh && cached && cached.exp - 60 > nowSec) {
+      return { "X-UraiNada-Ticket": cached.ticket };
+    }
+
+    const res = await fetch("/api/cloud-ticket", { method: "POST" });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => ({}));
+      throw new Error(errBody.detail || `Gagal mendapatkan tiket akses cloud (HTTP ${res.status})`);
+    }
+    const data = (await res.json()) as { ticket: string; exp: number };
+    cloudTicketRef.current = { ticket: data.ticket, exp: data.exp };
+    return { "X-UraiNada-Ticket": data.ticket };
+  }, []);
 
   const stopTimers = useCallback(() => {
     if (pollTimerRef.current) {
@@ -385,8 +392,6 @@ export default function UraiNadaPage() {
       if (savedEngine === "browser" || savedEngine === "server") setEngineSource(savedEngine);
       const rawHistory = localStorage.getItem(HISTORY_KEY);
       if (rawHistory) setHistory(JSON.parse(rawHistory));
-      const savedKey = sessionStorage.getItem("urainada_api_key");
-      if (savedKey) setApiKey(savedKey);
     } catch {
       // ignore
     }
@@ -738,7 +743,12 @@ export default function UraiNadaPage() {
           const fullUrl = relOrAbsUrl.startsWith("http")
             ? relOrAbsUrl
             : `${normalizedBaseUrl}${relOrAbsUrl}`;
-          const res = await fetch(fullUrl, { headers: buildAuthHeaders() });
+          let authHeaders = await getCloudAuthHeaders();
+          let res = await fetch(fullUrl, { headers: authHeaders });
+          if (res.status === 403) {
+            authHeaders = await getCloudAuthHeaders(true);
+            res = await fetch(fullUrl, { headers: authHeaders });
+          }
           if (!res.ok) throw new Error(`Gagal memuat track ${key} (HTTP ${res.status})`);
           const buf = await res.arrayBuffer();
           const decoded = await eng.decodeArrayBuffer(buf);
@@ -796,7 +806,7 @@ export default function UraiNadaPage() {
         setIsLoadingAudio(false);
       }
     },
-    [normalizedBaseUrl, buildAuthHeaders]
+    [normalizedBaseUrl, getCloudAuthHeaders]
   );
 
   const runBrowserSeparation = async (
@@ -977,15 +987,27 @@ export default function UraiNadaPage() {
       engineRef.current?.pause();
       setIsPlaying(false);
 
-      const formData = new FormData();
-      formData.append("file", targetFile);
-      formData.append("mode", targetMode);
+      const buildUploadForm = () => {
+        const fd = new FormData();
+        fd.append("file", targetFile);
+        fd.append("mode", targetMode);
+        return fd;
+      };
 
-      const res = await fetch(`${normalizedBaseUrl}/api/separate`, {
+      let authHeaders = await getCloudAuthHeaders();
+      let res = await fetch(`${normalizedBaseUrl}/api/separate`, {
         method: "POST",
-        headers: buildAuthHeaders(),
-        body: formData,
+        headers: authHeaders,
+        body: buildUploadForm(),
       });
+      if (res.status === 403) {
+        authHeaders = await getCloudAuthHeaders(true);
+        res = await fetch(`${normalizedBaseUrl}/api/separate`, {
+          method: "POST",
+          headers: authHeaders,
+          body: buildUploadForm(),
+        });
+      }
 
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
@@ -1017,9 +1039,16 @@ export default function UraiNadaPage() {
         isPolling = true;
         pollTick += 1;
         try {
-          const statusRes = await fetch(`${normalizedBaseUrl}/api/status/${jobId}`, {
-            headers: buildAuthHeaders(),
+          let pollHeaders = await getCloudAuthHeaders();
+          let statusRes = await fetch(`${normalizedBaseUrl}/api/status/${jobId}`, {
+            headers: pollHeaders,
           });
+          if (statusRes.status === 403) {
+            pollHeaders = await getCloudAuthHeaders(true);
+            statusRes = await fetch(`${normalizedBaseUrl}/api/status/${jobId}`, {
+              headers: pollHeaders,
+            });
+          }
           if (!statusRes.ok) throw new Error(`Gagal mengecek progres (HTTP ${statusRes.status})`);
           const job: StatusResponse = await statusRes.json();
 
@@ -3668,100 +3697,6 @@ export default function UraiNadaPage() {
                   <li>- File lagu tidak pernah dikirim ke server eksternal</li>
                   <li>- Mendukung format MP3, WAV, FLAC, OGG, dan M4A hingga 50 MB</li>
                 </ul>
-              )}
-            </div>
-
-            {/* Discreet Collapsible Developer Option */}
-            <div className="border-t pt-3" style={{ borderColor: "var(--border-subtle)" }}>
-              <button
-                type="button"
-                onClick={() => setShowAdvancedServer((prev) => !prev)}
-                className="flex w-full items-center justify-between text-left text-[11px] font-semibold transition hover:opacity-80"
-                style={{ color: "var(--text-faint)" }}
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Server className="h-3.5 w-3.5" />
-                  <span>Opsi Pengembang (Alamat Server Kustom)</span>
-                </span>
-                <span>{showAdvancedServer ? "Sembunyikan" : "Buka"}</span>
-              </button>
-
-              {showAdvancedServer && (
-                <div className="mt-3 space-y-2.5">
-                  <div>
-                    <div className="mb-1 flex items-center justify-between">
-                      <label className="text-xs font-semibold">Alamat Server API</label>
-                      <span
-                        className="rounded-full px-2 py-0.5 font-mono text-[10px] font-bold"
-                        style={{
-                          backgroundColor:
-                            serverHealth === "online"
-                              ? "rgba(16,185,129,0.15)"
-                              : "var(--accent-soft)",
-                          color: serverHealth === "online" ? "#10b981" : "var(--accent)",
-                        }}
-                      >
-                        {serverHealth === "online"
-                          ? "TERHUBUNG"
-                          : serverHealth === "offline"
-                          ? "BELUM AKTIF"
-                          : "MENGECEK..."}
-                      </span>
-                    </div>
-                    <div className="flex gap-2">
-                      <input
-                        type="url"
-                        value={apiBaseUrl}
-                        onChange={(e) => setApiBaseUrl(e.target.value)}
-                        placeholder="https://api.domain-kamu.com"
-                        className="flex-1 rounded-xl border px-3 py-2 font-mono text-xs outline-none"
-                        style={{
-                          backgroundColor: "var(--bg-canvas)",
-                          borderColor: "var(--border-subtle)",
-                          color: "var(--text-main)",
-                        }}
-                      />
-                      <button
-                        type="button"
-                        onClick={checkHealth}
-                        className="rounded-xl border px-3.5 py-2 text-xs font-bold"
-                        style={{
-                          backgroundColor: "var(--bg-subtle)",
-                          borderColor: "var(--border-subtle)",
-                        }}
-                      >
-                        Cek
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
-                      <KeyRound className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                      API Key (Opsional)
-                    </label>
-                    <input
-                      type="password"
-                      value={apiKey}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        setApiKey(v);
-                        try {
-                          sessionStorage.setItem("urainada_api_key", v);
-                        } catch {
-                          // ignore
-                        }
-                      }}
-                      placeholder="Kosongkan jika tanpa kunci"
-                      className="w-full rounded-xl border px-3 py-2 font-mono text-xs outline-none"
-                      style={{
-                        backgroundColor: "var(--bg-canvas)",
-                        borderColor: "var(--border-subtle)",
-                        color: "var(--text-main)",
-                      }}
-                    />
-                  </div>
-                </div>
               )}
             </div>
           </div>

@@ -1,4 +1,6 @@
 import asyncio
+import hashlib
+import hmac
 import os
 import re
 import secrets
@@ -6,7 +8,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, List, Tuple
 
 import modal
 
@@ -15,12 +17,17 @@ app = modal.App("urainada-gpu-api")
 
 jobs_vol = modal.Volume.from_name("urainada-jobs-vol", create_if_missing=True)
 jobs_dict = modal.Dict.from_name("urainada-jobs-dict", create_if_missing=True)
+ratelimit_dict = modal.Dict.from_name("urainada-ratelimit-dict", create_if_missing=True)
+auth_secret = modal.Secret.from_name("urainada-cloud-auth")
 
 DATA_DIR = Path("/data/jobs")
 MAX_UPLOAD_MB = 50
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 MAX_DURATION_SECONDS = 720  # 12 menit
 JOB_TTL_SECONDS = 1800  # 30 menit
+RATE_LIMIT_PER_HOUR = 6
+RATE_LIMIT_PER_DAY = 20
+TICKET_MAX_SKEW_SECONDS = 900
 
 ALLOWED_EXTENSIONS = {".mp3", ".wav", ".flac", ".ogg", ".m4a"}
 ALLOWED_OUTPUT_FILES = {
@@ -142,6 +149,7 @@ WORKER_MEMORY = 8192 if USE_GPU else 8192
     gpu=WORKER_GPU,
     cpu=WORKER_CPU,
     memory=WORKER_MEMORY,
+    max_containers=2,
     timeout=300,
     scaledown_window=15,
     volumes={"/data": jobs_vol},
@@ -269,18 +277,87 @@ def separate_on_gpu(job_id: str, input_rel_path: str, mode: str) -> None:
     cpu=0.5,
     memory=1024,
     scaledown_window=60,
+    secrets=[auth_secret],
     volumes={"/data": jobs_vol},
 )
 @modal.asgi_app()
 def web():
-    from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+    from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
     from fastapi.middleware.cors import CORSMiddleware
     from fastapi.responses import Response
 
     vol_lock = asyncio.Lock()
+    rl_lock = asyncio.Lock()
+    ticket_secret = os.getenv("CLOUD_TICKET_SECRET", "").strip()
+
+    def verify_ticket(request: Request) -> None:
+        if not ticket_secret:
+            raise HTTPException(status_code=503, detail="Autentikasi server belum siap.")
+
+        origin = request.headers.get("origin")
+        if origin and origin not in ALLOWED_ORIGINS:
+            raise HTTPException(status_code=403, detail="Origin tidak diizinkan.")
+
+        raw_ticket = (
+            request.headers.get("x-urainada-ticket")
+            or request.query_params.get("ticket")
+            or ""
+        ).strip()
+        parts = raw_ticket.split(".")
+        if len(parts) != 4 or parts[0] != "v1":
+            raise HTTPException(status_code=403, detail="Tiket akses tidak valid. Muat ulang halaman UraiNada.")
+
+        _, exp_str, nonce, sig = parts
+        if not exp_str.isdigit() or not (16 <= len(nonce) <= 64) or len(sig) != 64:
+            raise HTTPException(status_code=403, detail="Format tiket akses tidak valid.")
+
+        now = int(time.time())
+        exp = int(exp_str)
+        if exp < now or exp > now + TICKET_MAX_SKEW_SECONDS:
+            raise HTTPException(status_code=403, detail="Tiket akses kedaluwarsa. Coba ulangi proses.")
+
+        payload = f"v1.{exp_str}.{nonce}"
+        expected = hmac.new(
+            ticket_secret.encode("utf-8"),
+            payload.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(expected, sig.lower()):
+            raise HTTPException(status_code=403, detail="Tanda tangan tiket tidak valid.")
+
+    async def enforce_rate_limit(request: Request) -> None:
+        forwarded = request.headers.get("x-forwarded-for", "")
+        client_ip = (
+            forwarded.split(",")[0].strip()
+            if forwarded
+            else (request.client.host if request.client else "unknown")
+        )
+        ip_key = "ip_" + hashlib.sha256(f"urainada-rl:{client_ip}".encode("utf-8")).hexdigest()[:20]
+        now = time.time()
+        hour_cutoff = now - 3600
+        day_cutoff = now - 86400
+
+        async with rl_lock:
+            existing: List[float] = await ratelimit_dict.get.aio(ip_key) or []
+            recent_day = [ts for ts in existing if ts >= day_cutoff]
+            recent_hour = [ts for ts in recent_day if ts >= hour_cutoff]
+
+            if len(recent_hour) >= RATE_LIMIT_PER_HOUR:
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Batas pemakaian sementara tercapai (maks. {RATE_LIMIT_PER_HOUR} lagu/jam). Coba lagi sebentar atau pakai mode Lokal di Browser pada laptop.",
+                )
+            if len(recent_day) >= RATE_LIMIT_PER_DAY:
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Batas pemakaian harian tercapai (maks. {RATE_LIMIT_PER_DAY} lagu/hari). Coba lagi besok atau gunakan mode Lokal di Browser pada laptop.",
+                )
+
+            recent_day.append(now)
+            await ratelimit_dict.put.aio(ip_key, recent_day)
 
     api = FastAPI(
-        title="UraiNada Modal GPU API",
+        title="UraiNada Modal Cloud API",
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -291,7 +368,7 @@ def web():
         allow_origins=ALLOWED_ORIGINS,
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type", "X-API-Key"],
+        allow_headers=["Content-Type", "X-UraiNada-Ticket"],
     )
 
     @api.middleware("http")
@@ -318,14 +395,18 @@ def web():
             "modes": ["2stems", "4stems", "6stems"],
             "max_upload_mb": MAX_UPLOAD_MB,
             "max_duration_sec": MAX_DURATION_SECONDS,
-            "auth_required": False,
+            "auth_required": True,
+            "rate_limit_per_hour": RATE_LIMIT_PER_HOUR,
         }
 
-    @api.post("/api/separate")
+    @api.post("/api/separate", dependencies=[Depends(verify_ticket)])
     async def separate_audio(
+        request: Request,
         file: UploadFile = File(...),
         mode: str = Form("2stems"),
     ):
+        await enforce_rate_limit(request)
+
         if mode not in {"2stems", "4stems", "6stems"}:
             raise HTTPException(status_code=400, detail="Mode harus 2stems, 4stems, atau 6stems.")
         if not file.filename:
@@ -410,7 +491,7 @@ def web():
         await separate_on_gpu.spawn.aio(job_id, str(input_path), mode)
         return {"job_id": job_id, "status": "queued", "mode": mode}
 
-    @api.get("/api/status/{job_id}")
+    @api.get("/api/status/{job_id}", dependencies=[Depends(verify_ticket)])
     async def get_status(job_id: str):
         if not JOB_ID_PATTERN.match(job_id):
             raise HTTPException(status_code=400, detail="Format Job ID tidak valid.")
@@ -419,7 +500,7 @@ def web():
             raise HTTPException(status_code=404, detail="Job tidak ditemukan atau sudah kedaluwarsa.")
         return job
 
-    @api.get("/api/download/{job_id}/{filename}")
+    @api.get("/api/download/{job_id}/{filename}", dependencies=[Depends(verify_ticket)])
     async def download_stem(job_id: str, filename: str):
         if not JOB_ID_PATTERN.match(job_id) or filename not in ALLOWED_OUTPUT_FILES:
             raise HTTPException(status_code=400, detail="Parameter unduhan tidak valid.")
