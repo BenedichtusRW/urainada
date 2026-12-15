@@ -36,7 +36,7 @@ export default function SupportFooter() {
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex items-center gap-1.5 font-bold underline-offset-4 transition hover:underline"
-          style={{ color: "var(--accent)" }}
+          style={{ color: "var(--accent-text)" }}
         >
           <Coffee className="h-3.5 w-3.5" />
           <span>Bantu Biaya VPS</span>

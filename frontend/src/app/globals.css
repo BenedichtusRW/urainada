@@ -6,164 +6,171 @@
 }
 
 /* ========================================================================= */
-/* PALETTE 1 (DEFAULT): PRISMA AKUSTIK (Indigo + Cyan Prism Highlight)       */
+/* PALETTE 1 (DEFAULT): STUDIO EMAS (Matches Master Obsidian-Gold Logo)      */
+/* Clean neutral white/charcoal surfaces — zero color cast, eye-friendly     */
 /* ========================================================================= */
 :root,
 [data-theme="light"],
-[data-theme="light"][data-palette="indigo"] {
+[data-theme="light"][data-palette="gold"] {
   color-scheme: light;
-  --bg-app: #f8fafc;
-  --bg-sidebar: #f1f5f9;
+  --bg-app: #f8f9fb;
+  --bg-sidebar: #f1f2f5;
   --bg-panel: #ffffff;
-  --bg-subtle: #eef2f7;
-  --bg-canvas: #f8fafc;
+  --bg-subtle: #eceef2;
+  --bg-canvas: #fafbfc;
   --bg-header: rgba(255, 255, 255, 0.92);
   --bg-dock: rgba(255, 255, 255, 0.95);
-  --bg-drop: rgba(248, 250, 252, 0.92);
-  --border-subtle: #e2e8f0;
-  --border-strong: #cbd5e1;
-  --text-main: #0f172a;
-  --text-muted: #475569;
-  --text-faint: #64748b;
-  --accent: #4f46e5;
-  --accent-hover: #4338ca;
-  --accent-soft: rgba(79, 70, 229, 0.10);
-  --logo-bg: #4338ca;
-  --logo-hi: #67e8f9;
-  --ink-bg: #0f172a;
-  --ink-fg: #f8fafc;
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.04);
+  --bg-drop: rgba(248, 249, 251, 0.92);
+  --border-subtle: #e4e6eb;
+  --border-strong: #cdd2dc;
+  --text-main: #111318;
+  --text-muted: #4b5563;
+  --text-faint: #6b7280;
+  --accent: #b45309;
+  --accent-text: #b45309;
+  --accent-hover: #92400e;
+  --accent-soft: rgba(180, 83, 9, 0.10);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.10);
+  --ink-bg: #111318;
+  --ink-fg: #f9fafb;
+  --shadow-card: 0 1px 2px rgba(17, 19, 24, 0.05), 0 8px 24px rgba(17, 19, 24, 0.04);
 }
 
 [data-theme="dark"],
-[data-theme="dark"][data-palette="indigo"] {
+[data-theme="dark"][data-palette="gold"] {
   color-scheme: dark;
-  --bg-app: #0b0f19;
-  --bg-sidebar: #0e1424;
-  --bg-panel: #111827;
-  --bg-subtle: #1e293b;
-  --bg-canvas: #0d1322;
-  --bg-header: rgba(17, 24, 39, 0.92);
-  --bg-dock: rgba(17, 24, 39, 0.95);
-  --bg-drop: rgba(11, 15, 25, 0.92);
-  --border-subtle: #1f2937;
-  --border-strong: #334155;
-  --text-main: #f8fafc;
-  --text-muted: #94a3b8;
-  --text-faint: #64748b;
-  --accent: #6366f1;
-  --accent-hover: #818cf8;
-  --accent-soft: rgba(99, 102, 241, 0.16);
-  --logo-bg: #4f46e5;
-  --logo-hi: #67e8f9;
-  --ink-bg: #f8fafc;
-  --ink-fg: #0b0f19;
+  --bg-app: #0e0f12;
+  --bg-sidebar: #121418;
+  --bg-panel: #16181d;
+  --bg-subtle: #1e2128;
+  --bg-canvas: #111317;
+  --bg-header: rgba(22, 24, 29, 0.92);
+  --bg-dock: rgba(22, 24, 29, 0.95);
+  --bg-drop: rgba(14, 15, 18, 0.92);
+  --border-subtle: #252932;
+  --border-strong: #353b47;
+  --text-main: #f4f5f7;
+  --text-muted: #9ca3af;
+  --text-faint: #6b7280;
+  --accent: #d97706;
+  --accent-text: #fbbf24;
+  --accent-hover: #f59e0b;
+  --accent-soft: rgba(245, 158, 11, 0.15);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --ink-bg: #f4f5f7;
+  --ink-fg: #0e0f12;
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.30), 0 10px 28px rgba(0, 0, 0, 0.34);
 }
 
 /* ========================================================================= */
-/* PALETTE 2: RESONANSI JERNIH (Acoustic Teal + Soft Warm Gold Highlight)    */
+/* PALETTE 2: PRISMA INDIGO (Electric Indigo Accent on Neutral Studio Base)  */
+/* ========================================================================= */
+[data-theme="light"][data-palette="indigo"] {
+  color-scheme: light;
+  --bg-app: #f8f9fb;
+  --bg-sidebar: #f1f3f7;
+  --bg-panel: #ffffff;
+  --bg-subtle: #eceff5;
+  --bg-canvas: #fafbfd;
+  --bg-header: rgba(255, 255, 255, 0.92);
+  --bg-dock: rgba(255, 255, 255, 0.95);
+  --bg-drop: rgba(248, 249, 251, 0.92);
+  --border-subtle: #e2e6ef;
+  --border-strong: #cbd2e1;
+  --text-main: #111318;
+  --text-muted: #4b5563;
+  --text-faint: #6b7280;
+  --accent: #4f46e5;
+  --accent-text: #4f46e5;
+  --accent-hover: #4338ca;
+  --accent-soft: rgba(79, 70, 229, 0.10);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.10);
+  --ink-bg: #111318;
+  --ink-fg: #f8fafc;
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.04);
+}
+
+[data-theme="dark"][data-palette="indigo"] {
+  color-scheme: dark;
+  --bg-app: #0e0f12;
+  --bg-sidebar: #121418;
+  --bg-panel: #16181d;
+  --bg-subtle: #1e2128;
+  --bg-canvas: #111317;
+  --bg-header: rgba(22, 24, 29, 0.92);
+  --bg-dock: rgba(22, 24, 29, 0.95);
+  --bg-drop: rgba(14, 15, 18, 0.92);
+  --border-subtle: #252932;
+  --border-strong: #353b47;
+  --text-main: #f4f5f7;
+  --text-muted: #9ca3af;
+  --text-faint: #6b7280;
+  --accent: #6366f1;
+  --accent-text: #818cf8;
+  --accent-hover: #818cf8;
+  --accent-soft: rgba(99, 102, 241, 0.16);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --ink-bg: #f4f5f7;
+  --ink-fg: #0e0f12;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.30), 0 10px 28px rgba(0, 0, 0, 0.34);
+}
+
+/* ========================================================================= */
+/* PALETTE 3: RESONANSI TEAL (Acoustic Teal Accent on Neutral Studio Base)   */
 /* ========================================================================= */
 [data-theme="light"][data-palette="teal"] {
   color-scheme: light;
-  --bg-app: #f4f9f9;
-  --bg-sidebar: #ebf4f3;
+  --bg-app: #f7f9f9;
+  --bg-sidebar: #eff3f3;
   --bg-panel: #ffffff;
-  --bg-subtle: #e6f1f0;
-  --bg-canvas: #f6fafa;
+  --bg-subtle: #eaf0f0;
+  --bg-canvas: #f9fbfb;
   --bg-header: rgba(255, 255, 255, 0.92);
   --bg-dock: rgba(255, 255, 255, 0.95);
-  --bg-drop: rgba(244, 249, 249, 0.92);
-  --border-subtle: #d8e8e6;
-  --border-strong: #bbd6d3;
-  --text-main: #0f1f1e;
-  --text-muted: #3f5e5b;
-  --text-faint: #5e7f7c;
+  --bg-drop: rgba(247, 249, 249, 0.92);
+  --border-subtle: #dfe7e7;
+  --border-strong: #c5d3d3;
+  --text-main: #111616;
+  --text-muted: #4b5a59;
+  --text-faint: #6b7a79;
   --accent: #0d9488;
+  --accent-text: #0f766e;
   --accent-hover: #0f766e;
   --accent-soft: rgba(13, 148, 136, 0.10);
-  --logo-bg: #0f766e;
-  --logo-hi: #fde68a;
-  --ink-bg: #0f1f1e;
-  --ink-fg: #f4f9f9;
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.10);
+  --ink-bg: #111616;
+  --ink-fg: #f7f9f9;
   --shadow-card: 0 1px 2px rgba(15, 31, 30, 0.05), 0 8px 24px rgba(15, 31, 30, 0.04);
 }
 
 [data-theme="dark"][data-palette="teal"] {
   color-scheme: dark;
-  --bg-app: #091114;
-  --bg-sidebar: #0d171b;
-  --bg-panel: #111d22;
-  --bg-subtle: #1a2b32;
-  --bg-canvas: #0c1519;
-  --bg-header: rgba(17, 29, 34, 0.92);
-  --bg-dock: rgba(17, 29, 34, 0.95);
-  --bg-drop: rgba(9, 17, 20, 0.92);
-  --border-subtle: #1c2e35;
-  --border-strong: #2b434d;
-  --text-main: #f0fdfa;
-  --text-muted: #93b5b2;
-  --text-faint: #628683;
-  --accent: #0f9d90;
+  --bg-app: #0e0f12;
+  --bg-sidebar: #121418;
+  --bg-panel: #16181d;
+  --bg-subtle: #1e2128;
+  --bg-canvas: #111317;
+  --bg-header: rgba(22, 24, 29, 0.92);
+  --bg-dock: rgba(22, 24, 29, 0.95);
+  --bg-drop: rgba(14, 15, 18, 0.92);
+  --border-subtle: #252932;
+  --border-strong: #353b47;
+  --text-main: #f4f5f7;
+  --text-muted: #9ca3af;
+  --text-faint: #6b7280;
+  --accent: #0d9488;
+  --accent-text: #2dd4bf;
   --accent-hover: #14b8a6;
-  --accent-soft: rgba(20, 184, 166, 0.16);
-  --logo-bg: #0d9488;
-  --logo-hi: #fde68a;
-  --ink-bg: #f0fdfa;
-  --ink-fg: #091114;
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.30), 0 10px 28px rgba(0, 0, 0, 0.34);
-}
-
-/* ========================================================================= */
-/* PALETTE 3: STUDIO ANALOG (Monokrom Netral + Warm Studio Gold Accent)      */
-/* ========================================================================= */
-[data-theme="light"][data-palette="gold"] {
-  color-scheme: light;
-  --bg-app: #f9fafb;
-  --bg-sidebar: #f2f3f5;
-  --bg-panel: #ffffff;
-  --bg-subtle: #efeff1;
-  --bg-canvas: #fafafa;
-  --bg-header: rgba(255, 255, 255, 0.92);
-  --bg-dock: rgba(255, 255, 255, 0.95);
-  --bg-drop: rgba(249, 250, 251, 0.92);
-  --border-subtle: #e4e4e7;
-  --border-strong: #d4d4d8;
-  --text-main: #18181b;
-  --text-muted: #52525b;
-  --text-faint: #71717a;
-  --accent: #b45309;
-  --accent-hover: #92400e;
-  --accent-soft: rgba(180, 83, 9, 0.10);
-  --logo-bg: #18181b;
-  --logo-hi: #f59e0b;
-  --ink-bg: #18181b;
-  --ink-fg: #fafafa;
-  --shadow-card: 0 1px 2px rgba(24, 24, 27, 0.05), 0 8px 24px rgba(24, 24, 27, 0.04);
-}
-
-[data-theme="dark"][data-palette="gold"] {
-  color-scheme: dark;
-  --bg-app: #0c0c0e;
-  --bg-sidebar: #111114;
-  --bg-panel: #16161a;
-  --bg-subtle: #222228;
-  --bg-canvas: #101013;
-  --bg-header: rgba(22, 22, 26, 0.92);
-  --bg-dock: rgba(22, 22, 26, 0.95);
-  --bg-drop: rgba(12, 12, 14, 0.92);
-  --border-subtle: #25252b;
-  --border-strong: #3a3a44;
-  --text-main: #fafafa;
-  --text-muted: #a1a1aa;
-  --text-faint: #71717a;
-  --accent: #d97706;
-  --accent-hover: #f59e0b;
-  --accent-soft: rgba(245, 158, 11, 0.15);
-  --logo-bg: #27272a;
-  --logo-hi: #f59e0b;
-  --ink-bg: #fafafa;
-  --ink-fg: #0c0c0e;
+  --accent-soft: rgba(45, 212, 191, 0.14);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --ink-bg: #f4f5f7;
+  --ink-fg: #0e0f12;
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.30), 0 10px 28px rgba(0, 0, 0, 0.34);
 }
 
@@ -171,6 +178,27 @@ body {
   background-color: var(--bg-app);
   color: var(--text-main);
   transition: background-color 180ms ease, color 180ms ease;
+}
+
+/* Semantic destructive buttons: neutral at rest, crisp red on hover */
+.btn-danger-icon {
+  color: var(--text-muted);
+  transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+}
+.btn-danger-icon:hover:not(:disabled) {
+  color: var(--danger) !important;
+  background-color: var(--danger-soft) !important;
+  border-color: var(--danger) !important;
+  opacity: 1 !important;
+}
+
+.btn-danger-soft {
+  color: var(--danger);
+  transition: background-color 150ms ease, border-color 150ms ease, opacity 150ms ease;
+}
+.btn-danger-soft:hover:not(:disabled) {
+  background-color: var(--danger-soft);
+  border-color: var(--danger);
 }
 
 /* Tactile studio range slider */

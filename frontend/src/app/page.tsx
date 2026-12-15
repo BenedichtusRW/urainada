@@ -133,11 +133,19 @@ const PALETTE_OPTIONS: Array<{
   desc: string;
 }> = [
   {
+    id: "gold",
+    label: "Studio Emas",
+    shortLabel: "Emas",
+    swatch: "#d97706",
+    hi: "#fbbf24",
+    desc: "Senada logo utama · Monokrom konsol analog",
+  },
+  {
     id: "indigo",
     label: "Prisma Indigo",
     shortLabel: "Indigo",
     swatch: "#4f46e5",
-    hi: "#67e8f9",
+    hi: "#818cf8",
     desc: "Modern & nyaman untuk AI audio + Slowed Reverb",
   },
   {
@@ -145,16 +153,8 @@ const PALETTE_OPTIONS: Array<{
     label: "Resonansi Teal",
     shortLabel: "Teal",
     swatch: "#0d9488",
-    hi: "#fde68a",
-    desc: "Paling adem di mata untuk pemakaian lama",
-  },
-  {
-    id: "gold",
-    label: "Studio Emas",
-    shortLabel: "Emas",
-    swatch: "#d97706",
-    hi: "#f59e0b",
-    desc: "Monokrom bersih dengan aksen konsol analog",
+    hi: "#2dd4bf",
+    desc: "Adem di mata untuk pemakaian berjam-jam",
   },
 ];
 const ENGINE_KEY = "urainada_engine_v3";
@@ -275,7 +275,7 @@ export default function UraiNadaPage() {
 
   // Universal UX Preferences
   const [theme, setTheme] = useState<ThemeMode>("light");
-  const [palette, setPalette] = useState<PaletteMode>("indigo");
+  const [palette, setPalette] = useState<PaletteMode>("gold");
   const [viewMode, setViewMode] = useState<ViewMode>("pro");
   const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("mixer");
   const [inspector, setInspector] = useState<InspectorPanel>(null);
@@ -2672,7 +2672,7 @@ export default function UraiNadaPage() {
                         color: "var(--text-main)",
                       }}
                     >
-                      <Play className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                      <Play className="h-3.5 w-3.5 fill-current" style={{ color: "var(--accent-text)" }} />
                       Coba Lagu Contoh (4 Track)
                     </button>
                   </div>
@@ -2706,9 +2706,14 @@ export default function UraiNadaPage() {
                               </p>
                             </div>
                             {restoringHistoryId === item.id ? (
-                              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
+                              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--accent-text)" }} />
                             ) : (
-                              <Play className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+                              <span
+                                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
+                                style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-text)" }}
+                              >
+                                <Play className="ml-0.5 h-3 w-3 fill-current" />
+                              </span>
                             )}
                           </button>
                         ))}
@@ -2731,9 +2736,14 @@ export default function UraiNadaPage() {
                               </p>
                             </div>
                             {restoringHistoryId === item.id ? (
-                              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
+                              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--accent-text)" }} />
                             ) : (
-                              <Play className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+                              <span
+                                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
+                                style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-text)" }}
+                              >
+                                <Play className="ml-0.5 h-3 w-3 fill-current" />
+                              </span>
                             )}
                           </button>
                         ))}
@@ -3238,7 +3248,7 @@ export default function UraiNadaPage() {
                       key={tool.id}
                       type="button"
                       onClick={() => toggleInspector(tool.id)}
-                      className="flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[11px] font-semibold transition md:justify-between md:border-transparent md:px-2.5 md:text-xs"
+                      className="flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[11px] font-semibold transition md:justify-between md:border-0 md:px-2.5 md:text-xs"
                       style={{
                         backgroundColor: isOpen ? "var(--bg-panel)" : "transparent",
                         borderColor: isOpen ? "var(--accent)" : "var(--border-subtle)",
@@ -3249,7 +3259,7 @@ export default function UraiNadaPage() {
                       <span className="flex min-w-0 items-center gap-1.5 md:gap-2.5">
                         <Icon
                           className="h-3.5 w-3.5 shrink-0 md:h-4 md:w-4"
-                          style={{ color: isOpen ? "var(--accent)" : "var(--text-faint)" }}
+                          style={{ color: isOpen ? "var(--accent-text)" : "var(--text-faint)" }}
                         />
                         <span className="truncate md:hidden">{tool.mobileLabel}</span>
                         <span className="hidden md:inline">{tool.label}</span>
@@ -3348,7 +3358,7 @@ export default function UraiNadaPage() {
                   className="flex items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 font-bold transition hover:opacity-90"
                   style={{
                     backgroundColor: "var(--accent-soft)",
-                    color: "var(--accent)",
+                    color: "var(--accent-text)",
                   }}
                 >
                   <Coffee className="h-3.5 w-3.5 shrink-0" />
@@ -3785,9 +3795,14 @@ export default function UraiNadaPage() {
                                     </p>
                                   </div>
                                   {restoringHistoryId === item.id ? (
-                                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
+                                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" style={{ color: "var(--accent-text)" }} />
                                   ) : (
-                                    <Play className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                                    <span
+                                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+                                      style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-text)" }}
+                                    >
+                                      <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+                                    </span>
                                   )}
                                 </button>
                               ))}
@@ -3810,9 +3825,14 @@ export default function UraiNadaPage() {
                                     </p>
                                   </div>
                                   {restoringHistoryId === item.id ? (
-                                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
+                                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" style={{ color: "var(--accent-text)" }} />
                                   ) : (
-                                    <Play className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                                    <span
+                                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full"
+                                      style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent-text)" }}
+                                    >
+                                      <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+                                    </span>
                                   )}
                                 </button>
                               ))}
@@ -4044,8 +4064,7 @@ export default function UraiNadaPage() {
                         <button
                           type="button"
                           onClick={handleClearAllHistory}
-                          className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold"
-                          style={{ color: "var(--accent)" }}
+                          className="btn-danger-soft inline-flex shrink-0 items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-xs font-semibold"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           Hapus Semua
@@ -4122,11 +4141,10 @@ export default function UraiNadaPage() {
                                 type="button"
                                 onClick={() => handleDeleteLocalHistoryItem(item.id)}
                                 title="Hapus dari riwayat"
-                                className="flex h-7 w-7 items-center justify-center rounded-lg border transition hover:opacity-75"
+                                className="btn-danger-icon flex h-7 w-7 items-center justify-center rounded-lg border"
                                 style={{
                                   backgroundColor: "var(--bg-panel)",
                                   borderColor: "var(--border-subtle)",
-                                  color: "var(--text-muted)",
                                 }}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -4177,11 +4195,10 @@ export default function UraiNadaPage() {
                                 type="button"
                                 onClick={() => handleDeleteServerHistoryItem(item.id)}
                                 title="Hapus dari riwayat"
-                                className="flex h-7 w-7 items-center justify-center rounded-lg border transition hover:opacity-75"
+                                className="btn-danger-icon flex h-7 w-7 items-center justify-center rounded-lg border"
                                 style={{
                                   backgroundColor: "var(--bg-panel)",
                                   borderColor: "var(--border-subtle)",
-                                  color: "var(--text-muted)",
                                 }}
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -5059,11 +5076,10 @@ export default function UraiNadaPage() {
                       setModelCached(false);
                       setModel6sCached(false);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition hover:opacity-85"
+                    className="btn-danger-soft inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold"
                     style={{
-                      backgroundColor: "var(--bg-panel)",
-                      borderColor: "var(--border-subtle)",
-                      color: "var(--accent)",
+                      backgroundColor: "var(--danger-soft)",
+                      borderColor: "var(--danger)",
                     }}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -5137,7 +5153,7 @@ export default function UraiNadaPage() {
                 className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-bold transition hover:opacity-90"
                 style={{
                   backgroundColor: "var(--accent-soft)",
-                  color: "var(--accent)",
+                  color: "var(--accent-text)",
                 }}
               >
                 <Coffee className="h-3.5 w-3.5" />

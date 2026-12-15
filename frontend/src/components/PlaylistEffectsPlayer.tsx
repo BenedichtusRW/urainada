@@ -1500,11 +1500,10 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                     type="button"
                     onClick={handleClearQueue}
                     title="Kosongkan antrean"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-xl border transition hover:opacity-80"
+                    className="btn-danger-icon inline-flex h-8 w-8 items-center justify-center rounded-xl border"
                     style={{
                       backgroundColor: "var(--bg-subtle)",
                       borderColor: "var(--border-subtle)",
-                      color: "var(--text-muted)",
                     }}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -1622,8 +1621,7 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                             handleRemoveTrack(idx);
                           }}
                           title="Hapus dari antrean"
-                          className="flex h-7 w-7 items-center justify-center rounded-lg opacity-65 transition hover:opacity-100 disabled:opacity-30"
-                          style={{ color: "var(--text-muted)" }}
+                          className="btn-danger-icon flex h-7 w-7 items-center justify-center rounded-lg border border-transparent opacity-70 disabled:opacity-30"
                         >
                           <X className="h-3.5 w-3.5" />
                         </button>
