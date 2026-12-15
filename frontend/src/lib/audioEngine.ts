@@ -385,15 +385,74 @@ function float32ToInt16Chunk(src: Float32Array, start: number, end: number): Int
   return out;
 }
 
-export async function audioBufferToMp3Blob(buffer: AudioBuffer, kbps = 192): Promise<Blob> {
-  const { Mp3Encoder } = await import("@breezystack/lamejs");
-  const numChannels = Math.min(2, buffer.numberOfChannels);
-  const sampleRate = buffer.sampleRate;
-  const encoder = new Mp3Encoder(numChannels, sampleRate, kbps);
+/**
+ * Offloads MP3 encoding (@breezystack/lamejs) to a dedicated Web Worker with zero-copy Transferable
+ * buffers so mobile/desktop UI & live audio playback NEVER freeze or stutter.
+ * Falls back safely to a gently yielded main-thread loop if Web Workers are unavailable.
+ */
+export async function pcmChannelsToMp3Blob(
+  left: Float32Array,
+  right: Float32Array | null,
+  sampleRate: number,
+  kbps = 192,
+  onProgress?: (percent: number) => void
+): Promise<Blob> {
+  if (typeof Worker !== "undefined") {
+    try {
+      const mp3Buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+        const worker = new Worker(new URL("./mp3Encode.worker.ts", import.meta.url), {
+          type: "module",
+        });
+        const cleanup = () => {
+          worker.onmessage = null;
+          worker.onerror = null;
+          try {
+            worker.terminate();
+          } catch {
+            // ignore
+          }
+        };
 
-  const left = buffer.getChannelData(0);
-  const right = numChannels > 1 ? buffer.getChannelData(1) : null;
-  const totalSamples = buffer.length;
+        worker.onmessage = (ev: MessageEvent) => {
+          const data = ev.data as
+            | { type: "progress"; percent: number }
+            | { type: "done"; buffer: ArrayBuffer }
+            | { type: "error"; message: string };
+          if (!data) return;
+          if (data.type === "progress") {
+            onProgress?.(data.percent);
+          } else if (data.type === "done") {
+            onProgress?.(100);
+            cleanup();
+            resolve(data.buffer);
+          } else if (data.type === "error") {
+            cleanup();
+            reject(new Error(data.message || "Worker MP3 gagal meng-encode audio."));
+          }
+        };
+
+        worker.onerror = (err) => {
+          cleanup();
+          reject(new Error(err.message || "Worker MP3 mengalami error."));
+        };
+
+        const transfer: Transferable[] = [left.buffer];
+        if (right && right.buffer !== left.buffer) {
+          transfer.push(right.buffer);
+        }
+        worker.postMessage({ left, right, sampleRate, kbps }, transfer);
+      });
+      return new Blob([mp3Buffer], { type: "audio/mpeg" });
+    } catch {
+      // Fall through cleanly if worker instantiation fails in restricted environments
+    }
+  }
+
+  // Fallback main-thread encoder (yields every 25 chunks instead of 250 so mobile UI stays fluid)
+  const { Mp3Encoder } = await import("@breezystack/lamejs");
+  const numChannels = right ? 2 : 1;
+  const encoder = new Mp3Encoder(numChannels, sampleRate, kbps);
+  const totalSamples = left.length;
   const blockSize = 1152;
   const mp3Parts: BlobPart[] = [];
 
@@ -409,7 +468,8 @@ export async function audioBufferToMp3Blob(buffer: AudioBuffer, kbps = 192): Pro
       mp3Parts.push(new Uint8Array(encoded));
     }
     chunkIdx++;
-    if (chunkIdx % 250 === 0) {
+    if (chunkIdx % 25 === 0) {
+      onProgress?.(Math.min(99, Math.floor((end / Math.max(1, totalSamples)) * 100)));
       await new Promise((r) => setTimeout(r, 0));
     }
   }
@@ -418,8 +478,20 @@ export async function audioBufferToMp3Blob(buffer: AudioBuffer, kbps = 192): Pro
   if (tail.length > 0) {
     mp3Parts.push(new Uint8Array(tail));
   }
-
+  onProgress?.(100);
   return new Blob(mp3Parts, { type: "audio/mpeg" });
+}
+
+export async function audioBufferToMp3Blob(
+  buffer: AudioBuffer,
+  kbps = 192,
+  onProgress?: (percent: number) => void
+): Promise<Blob> {
+  // Clone channel views so the caller's AudioBuffer remains usable for playback after worker transfer
+  const leftCopy = new Float32Array(buffer.getChannelData(0));
+  const rightCopy =
+    buffer.numberOfChannels > 1 ? new Float32Array(buffer.getChannelData(1)) : null;
+  return pcmChannelsToMp3Blob(leftCopy, rightCopy, buffer.sampleRate, kbps, onProgress);
 }
 
 export async function renderMixdownToAudio(

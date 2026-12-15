@@ -146,10 +146,16 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
     const [fx, setFx] = useState<PlaylistFxState>({ ...DEFAULT_PLAYLIST_FX });
     const [exportFormat, setExportFormat] = useState<ExportFormat>("mp3");
     const [exportingItemId, setExportingItemId] = useState<string | null>(null);
+    const [singleExportProgress, setSingleExportProgress] = useState<{
+      title: string;
+      percent: number;
+      label: string;
+    } | null>(null);
     const [bulkProgress, setBulkProgress] = useState<{
       current: number;
       total: number;
       title: string;
+      detail?: string;
     } | null>(null);
     const bulkCancelRef = useRef(false);
     const [isDragging, setIsDragging] = useState(false);
@@ -550,8 +556,34 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
         if (exportingItemId !== null || bulkProgress !== null) return;
         setErrorMessage(null);
         setExportingItemId(item.id);
+        setSingleExportProgress({
+          title: item.title,
+          percent: 5,
+          label: "Menyiapkan ekspor...",
+        });
+
+        // On mobile, pause live playback while rendering to avoid Android audio stutter / call interference
+        const isMobile =
+          typeof navigator !== "undefined" &&
+          /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+        if (isMobile && engineRef.current?.getIsPlaying()) {
+          engineRef.current.pause();
+        }
+
         try {
-          const blob = await renderPlaylistFileWithFx(item.file, fx, exportFormat);
+          const blob = await renderPlaylistFileWithFx(
+            item.file,
+            fx,
+            exportFormat,
+            192,
+            (p) => {
+              setSingleExportProgress({
+                title: item.title,
+                percent: p.percent,
+                label: p.label,
+              });
+            }
+          );
           const base = sanitizeExportFilename(item.title);
           triggerFileDownload(blob, `${base}_${fxFileSlug}.${exportFormat}`);
           onExportComplete?.();
@@ -563,6 +595,7 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
           );
         } finally {
           setExportingItemId(null);
+          setSingleExportProgress(null);
         }
       },
       [exportingItemId, bulkProgress, fx, exportFormat, fxFileSlug, onExportComplete]
@@ -579,6 +612,14 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
 
       setErrorMessage(null);
       bulkCancelRef.current = false;
+
+      const isMobile =
+        typeof navigator !== "undefined" &&
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+      if (isMobile && engineRef.current?.getIsPlaying()) {
+        engineRef.current.pause();
+      }
+
       const snapshotFx: PlaylistFxState = { ...fx };
       const chosenFormat = exportFormat;
       const entries: ZipEntryInput[] = [];
@@ -588,13 +629,33 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
         for (let i = 0; i < list.length; i++) {
           if (bulkCancelRef.current) break;
           const item = list[i];
-          setBulkProgress({ current: i + 1, total: list.length, title: item.title });
+          setBulkProgress({
+            current: i + 1,
+            total: list.length,
+            title: item.title,
+            detail: "Membaca file...",
+          });
           // Yield a frame so UI progress bar and Cancel button stay responsive
-          await new Promise((r) => setTimeout(r, 15));
+          await new Promise((r) => setTimeout(r, 20));
           if (bulkCancelRef.current) break;
 
           try {
-            const blob = await renderPlaylistFileWithFx(item.file, snapshotFx, chosenFormat);
+            const blob = await renderPlaylistFileWithFx(
+              item.file,
+              snapshotFx,
+              chosenFormat,
+              192,
+              (p) => {
+                if (!bulkCancelRef.current) {
+                  setBulkProgress({
+                    current: i + 1,
+                    total: list.length,
+                    title: item.title,
+                    detail: p.label,
+                  });
+                }
+              }
+            );
             const buf = await blob.arrayBuffer();
             const safeName = `${sanitizeExportFilename(item.title)}_${fxFileSlug}.${chosenFormat}`;
             entries.push({ name: safeName, data: new Uint8Array(buf) });
@@ -958,35 +1019,72 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
 
               {activeTrack && (
                 <div
-                  className="flex flex-wrap items-center justify-between gap-2 border-t pt-3"
+                  className="space-y-2.5 border-t pt-3"
                   style={{ borderColor: "var(--border-subtle)" }}
                 >
-                  <span className="text-[11px]" style={{ color: "var(--text-faint)" }}>
-                    Simpan lagu yang sedang diputar beserta efek aktifnya (0 kredit).
-                  </span>
-                  <button
-                    type="button"
-                    disabled={isExporting}
-                    onClick={() => void handleDownloadSingle(activeTrack)}
-                    title={`Unduh lagu aktif dengan efek (${exportFormat.toUpperCase()})`}
-                    className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition hover:opacity-85 disabled:opacity-40"
-                    style={{
-                      backgroundColor: "var(--bg-canvas)",
-                      borderColor: "var(--border-strong)",
-                      color: "var(--text-main)",
-                    }}
-                  >
-                    {exportingItemId === activeTrack.id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--accent)" }} />
-                    ) : (
-                      <Download className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                    )}
-                    <span>
-                      {exportingItemId === activeTrack.id
-                        ? "Merender..."
-                        : `Unduh Lagu Ini (${exportFormat.toUpperCase()})`}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px]" style={{ color: "var(--text-faint)" }}>
+                      Simpan lagu yang sedang diputar beserta efek aktifnya (0 kredit).
                     </span>
-                  </button>
+                    <button
+                      type="button"
+                      disabled={isExporting}
+                      onClick={() => void handleDownloadSingle(activeTrack)}
+                      title={`Unduh lagu aktif dengan efek (${exportFormat.toUpperCase()})`}
+                      className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition hover:opacity-85 disabled:opacity-40"
+                      style={{
+                        backgroundColor: "var(--bg-canvas)",
+                        borderColor: "var(--border-strong)",
+                        color: "var(--text-main)",
+                      }}
+                    >
+                      {exportingItemId === activeTrack.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: "var(--accent)" }} />
+                      ) : (
+                        <Download className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
+                      )}
+                      <span>
+                        {exportingItemId === activeTrack.id && singleExportProgress
+                          ? `${singleExportProgress.percent}%`
+                          : `Unduh Lagu Ini (${exportFormat.toUpperCase()})`}
+                      </span>
+                    </button>
+                  </div>
+
+                  {singleExportProgress && (
+                    <div
+                      className="space-y-1.5 rounded-2xl border px-3.5 py-2.5"
+                      style={{
+                        backgroundColor: "var(--accent-soft)",
+                        borderColor: "var(--accent)",
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <Loader2
+                            className="h-3.5 w-3.5 shrink-0 animate-spin"
+                            style={{ color: "var(--accent)" }}
+                          />
+                          <span className="truncate">
+                            {singleExportProgress.label} · {singleExportProgress.title}
+                          </span>
+                        </span>
+                        <span className="shrink-0 font-mono">{singleExportProgress.percent}%</span>
+                      </div>
+                      <div
+                        className="h-1.5 w-full overflow-hidden rounded-full"
+                        style={{ backgroundColor: "var(--bg-panel)" }}
+                      >
+                        <div
+                          className="h-full rounded-full transition-[width] duration-150"
+                          style={{
+                            width: `${Math.max(4, singleExportProgress.percent)}%`,
+                            backgroundColor: "var(--accent)",
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </section>
@@ -1628,6 +1726,7 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                         <span className="truncate">
                           Merender {bulkProgress.current}/{bulkProgress.total} ({exportFormat.toUpperCase()}):{" "}
                           {bulkProgress.title}
+                          {bulkProgress.detail ? ` — ${bulkProgress.detail}` : ""}
                         </span>
                       </span>
                       <button

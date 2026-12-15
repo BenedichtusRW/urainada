@@ -1,6 +1,6 @@
 import {
-  audioBufferToMp3Blob,
   audioBufferToWavBlob,
+  pcmChannelsToMp3Blob,
   type ExportFormat,
 } from "@/lib/audioEngine";
 
@@ -485,33 +485,61 @@ export function sanitizeExportFilename(raw: string): string {
   return cleaned || "urainada_track";
 }
 
+export interface PlaylistRenderProgress {
+  stage: "decode" | "render" | "encode" | "done";
+  percent: number;
+  label: string;
+}
+
+async function decodeFileWithoutAudioHardware(file: File): Promise<AudioBuffer> {
+  const rawBuf = await file.arrayBuffer();
+  // Prefer OfflineAudioContext so mobile audio focus / active phone calls are NEVER interrupted
+  if (typeof OfflineAudioContext !== "undefined") {
+    try {
+      const silentDecoder = new OfflineAudioContext(1, 1, 44100);
+      return await silentDecoder.decodeAudioData(rawBuf);
+    } catch {
+      // Fallback below if browser requires live AudioContext
+    }
+  }
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const decodeCtx = new AudioCtx();
+  try {
+    const retryBuf = await file.arrayBuffer();
+    return await decodeCtx.decodeAudioData(retryBuf);
+  } finally {
+    await decodeCtx.close().catch(() => {});
+  }
+}
+
 /**
  * Renders a local audio File through the exact Playlist DSP chain offline (Speed/Pitch, 3-Band EQ,
- * Hall Reverb, Dynamics Limiter) and encodes to MP3 (192 kbps) or WAV (16-bit lossless) 100% locally ($0).
+ * Hall Reverb, Dynamics Limiter) and encodes to MP3 (192 kbps in a Web Worker) or WAV 100% locally ($0).
  */
 export async function renderPlaylistFileWithFx(
   file: File,
   fx: PlaylistFxState,
   format: ExportFormat,
-  kbps = 192
+  kbps = 192,
+  onProgress?: (p: PlaylistRenderProgress) => void
 ): Promise<Blob> {
-  const AudioCtx =
-    window.AudioContext ||
-    (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-  const decodeCtx = new AudioCtx();
-  let decoded: AudioBuffer;
-  try {
-    const rawBuf = await file.arrayBuffer();
-    decoded = await decodeCtx.decodeAudioData(rawBuf.slice(0));
-  } finally {
-    await decodeCtx.close().catch(() => {});
-  }
+  const isMobile =
+    typeof navigator !== "undefined" &&
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
+
+  onProgress?.({ stage: "decode", percent: 8, label: "Membaca file audio..." });
+  let decoded: AudioBuffer | null = await decodeFileWithoutAudioHardware(file);
 
   const rate = computeEffectiveRate(fx);
   const sampleRate = 44100;
-  const tailSec = fx.reverbWet > 0.01 ? 2.4 : 0.12;
+  const tailSec = fx.reverbWet > 0.01 ? (isMobile ? 1.85 : 2.35) : 0.12;
   const outDuration = decoded.duration / rate + tailSec;
   const totalFrames = Math.max(1, Math.ceil(outDuration * sampleRate));
+
+  onProgress?.({ stage: "render", percent: 24, label: "Memasang efek audio..." });
+  await new Promise((r) => setTimeout(r, 15));
 
   const offline = new OfflineAudioContext(2, totalFrames, sampleRate);
   const source = offline.createBufferSource();
@@ -546,7 +574,7 @@ export async function renderPlaylistFileWithFx(
   reverbHighpass.frequency.value = 190;
 
   const convolver = offline.createConvolver();
-  convolver.buffer = createHallImpulse(offline);
+  convolver.buffer = createHallImpulse(offline, isMobile ? 1.8 : 2.25, 2.5);
 
   const limiter = offline.createDynamicsCompressor();
   if (fx.limiterEnabled) {
@@ -578,11 +606,37 @@ export async function renderPlaylistFileWithFx(
   limiter.connect(offline.destination);
   source.start(0);
 
-  const rendered = await offline.startRendering();
+  let rendered: AudioBuffer | null = await offline.startRendering();
+  // Release decoded input immediately to slash peak mobile RAM before encoding
+  decoded = null;
+
   if (format === "wav") {
-    return audioBufferToWavBlob(rendered);
+    onProgress?.({ stage: "encode", percent: 85, label: "Menyusun file WAV..." });
+    const wavBlob = audioBufferToWavBlob(rendered);
+    rendered = null;
+    onProgress?.({ stage: "done", percent: 100, label: "Selesai!" });
+    return wavBlob;
   }
-  return audioBufferToMp3Blob(rendered, kbps);
+
+  onProgress?.({ stage: "encode", percent: 45, label: "Mengonversi MP3 (0%)..." });
+  // Extract owned Float32Arrays, free AudioBuffer immediately, then zero-copy transfer to Worker
+  const leftPcm = new Float32Array(rendered.getChannelData(0));
+  const rightPcm =
+    rendered.numberOfChannels > 1 ? new Float32Array(rendered.getChannelData(1)) : null;
+  const renderedSr = rendered.sampleRate;
+  rendered = null;
+
+  const mp3Blob = await pcmChannelsToMp3Blob(leftPcm, rightPcm, renderedSr, kbps, (encPct) => {
+    const uiPct = Math.min(99, Math.round(45 + encPct * 0.54));
+    onProgress?.({
+      stage: "encode",
+      percent: uiPct,
+      label: `Mengonversi MP3 (${encPct}%)...`,
+    });
+  });
+
+  onProgress?.({ stage: "done", percent: 100, label: "Selesai!" });
+  return mp3Blob;
 }
 
 const CRC32_TABLE = (() => {
