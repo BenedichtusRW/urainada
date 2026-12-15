@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  CheckCircle2,
   ChevronDown,
   Clock,
   Cpu,
@@ -710,7 +709,8 @@ export default function UraiNadaPage() {
   const loadRemoteStems = useCallback(
     async (
       stemMap: Record<string, string>,
-      title: string
+      title: string,
+      autoPlay = false
     ): Promise<{ loaded: StemTrack[]; detected: AudioMetrics; maxDur: number } | null> => {
       const eng = engineRef.current;
       if (!eng) return null;
@@ -748,6 +748,11 @@ export default function UraiNadaPage() {
           if (res.status === 403) {
             authHeaders = await getCloudAuthHeaders(true);
             res = await fetch(fullUrl, { headers: authHeaders });
+          }
+          if (res.status === 404) {
+            throw new Error(
+              "File sementara di cloud sudah kedaluwarsa (>30 menit). Silakan unggah ulang lagu untuk memisahkan lagi."
+            );
           }
           if (!res.ok) throw new Error(`Gagal memuat track ${key} (HTTP ${res.status})`);
           const buf = await res.arrayBuffer();
@@ -793,11 +798,22 @@ export default function UraiNadaPage() {
         setCurrentTime(0);
         setTrimStart(0);
         setTrimEnd(maxDur);
-        setIsPlaying(false);
         setProjectTitle(title);
         setProjectSource("TERPISAH");
         setWorkspaceView("mixer");
         setFx((prev) => ({ ...prev, karaokeCenterCut: false }));
+
+        if (autoPlay) {
+          try {
+            await eng.play(0);
+            setIsPlaying(true);
+          } catch {
+            setIsPlaying(false);
+          }
+        } else {
+          setIsPlaying(false);
+        }
+
         return { loaded, detected, maxDur };
       } catch (err) {
         setErrorMessage(err instanceof Error ? err.message : "Gagal memuat hasil dari server.");
@@ -1158,12 +1174,17 @@ export default function UraiNadaPage() {
   const handleOpenLocalHistory = async (id: string) => {
     const eng = engineRef.current;
     if (!eng) return;
+    // Unlock mobile AudioContext synchronously inside user tap gesture
+    eng.unlock();
     setRestoringHistoryId(id);
     setIsLoadingAudio(true);
     setErrorMessage(null);
     try {
-      const restored = await restoreLocalHistorySession(id, eng.ensureContext(), (raw) =>
-        eng.decodeArrayBuffer(raw)
+      const restored = await restoreLocalHistorySession(
+        id,
+        eng.ensureContext(),
+        (raw) => eng.decodeArrayBuffer(raw),
+        isLikelyMobileDevice()
       );
       if (!restored) {
         setErrorMessage("Data riwayat tidak ditemukan atau sudah terhapus.");
@@ -1191,7 +1212,6 @@ export default function UraiNadaPage() {
       setCurrentTime(0);
       setTrimStart(0);
       setTrimEnd(maxDur);
-      setIsPlaying(false);
       setUploadedFile(null);
       sourceBufferRef.current = null;
       setProjectTitle(restored.meta.fileName);
@@ -1209,12 +1229,51 @@ export default function UraiNadaPage() {
       setJobStatus("done");
       setProgressPercent(100);
       setStatusMessage("Dimuat instan dari Riwayat browser.");
+      try {
+        await eng.play(0);
+        setIsPlaying(true);
+      } catch {
+        setIsPlaying(false);
+      }
     } catch {
       setErrorMessage("Gagal membuka riwayat dari browser.");
     } finally {
       setIsLoadingAudio(false);
       setRestoringHistoryId(null);
     }
+  };
+
+  const handleOpenServerHistory = async (item: HistoryItem) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    // Unlock mobile AudioContext synchronously inside user tap gesture
+    eng.unlock();
+    setRestoringHistoryId(item.id);
+    setErrorMessage(null);
+    try {
+      const loaded = await loadRemoteStems(item.stems, item.fileName, true);
+      if (loaded) {
+        setSeparationMode(item.mode);
+        separationModeRef.current = item.mode;
+        setJobStatus("done");
+        setProgressPercent(100);
+        setStatusMessage("Dimuat dari Riwayat cloud.");
+      }
+    } finally {
+      setRestoringHistoryId(null);
+    }
+  };
+
+  const handleDeleteServerHistoryItem = (id: string) => {
+    setHistory((prev) => {
+      const next = prev.filter((h) => h.id !== id);
+      try {
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
   };
 
   const handleDeleteLocalHistoryItem = async (id: string) => {
@@ -1572,7 +1631,7 @@ export default function UraiNadaPage() {
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
-              {localHistory.length > 0 && (
+              {localHistory.length + history.length > 0 && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1587,7 +1646,7 @@ export default function UraiNadaPage() {
                   }}
                 >
                   <History className="h-3.5 w-3.5" style={{ color: "var(--accent)" }} />
-                  <span>Riwayat ({localHistory.length})</span>
+                  <span>Riwayat ({localHistory.length + history.length})</span>
                 </button>
               )}
               <button
@@ -1867,14 +1926,14 @@ export default function UraiNadaPage() {
                     </button>
                   </div>
 
-                  {localHistory.length > 0 && (
+                  {localHistory.length + history.length > 0 && (
                     <div className="space-y-2">
                       <p className="font-mono text-[10px] font-bold uppercase tracking-wider" style={{ color: "var(--text-faint)" }}>
-                        Lanjutkan dari Riwayat Browser
+                        Lanjutkan dari Riwayat
                       </p>
                       <div
                         className={`grid gap-2 ${
-                          localHistory.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"
+                          localHistory.length + history.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"
                         }`}
                       >
                         {localHistory.slice(0, 4).map((item) => (
@@ -1882,7 +1941,7 @@ export default function UraiNadaPage() {
                             key={item.id}
                             type="button"
                             onClick={() => handleOpenLocalHistory(item.id)}
-                            disabled={restoringHistoryId === item.id}
+                            disabled={restoringHistoryId !== null}
                             className="flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left transition hover:opacity-85 disabled:opacity-50"
                             style={{
                               backgroundColor: "var(--bg-canvas)",
@@ -1893,6 +1952,31 @@ export default function UraiNadaPage() {
                               <p className="truncate text-xs font-bold">{item.fileName}</p>
                               <p className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
                                 {item.preferredMode === "2stems" ? "2 Track" : "4 Track"} · {formatClock(item.duration)} · {item.createdAt}
+                              </p>
+                            </div>
+                            {restoringHistoryId === item.id ? (
+                              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
+                            ) : (
+                              <Play className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--accent)" }} />
+                            )}
+                          </button>
+                        ))}
+                        {history.slice(0, Math.max(1, 4 - localHistory.length)).map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleOpenServerHistory(item)}
+                            disabled={restoringHistoryId !== null}
+                            className="flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-left transition hover:opacity-85 disabled:opacity-50"
+                            style={{
+                              backgroundColor: "var(--bg-canvas)",
+                              borderColor: "var(--border-subtle)",
+                            }}
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-bold">{item.fileName}</p>
+                              <p className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
+                                CLOUD · {item.mode === "2stems" ? "2 Track" : item.mode === "6stems" ? "6 Track" : "4 Track"} · {item.createdAt}
                               </p>
                             </div>
                             {restoringHistoryId === item.id ? (
@@ -2718,7 +2802,7 @@ export default function UraiNadaPage() {
                           </button>
                         </div>
 
-                        {localHistory.length > 0 && (
+                        {localHistory.length + history.length > 0 && (
                           <div className="mt-8 w-full max-w-xl space-y-2.5 border-t pt-6 text-left" style={{ borderColor: "var(--border-subtle)" }}>
                             <div className="flex items-center justify-between">
                               <span
@@ -2733,12 +2817,12 @@ export default function UraiNadaPage() {
                                 className="text-xs font-bold underline underline-offset-4"
                                 style={{ color: "var(--accent)" }}
                               >
-                                Lihat Semua ({localHistory.length})
+                                Lihat Semua ({localHistory.length + history.length})
                               </button>
                             </div>
                             <div
                               className={`grid gap-2 ${
-                                localHistory.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"
+                                localHistory.length + history.length === 1 ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"
                               }`}
                             >
                               {localHistory.slice(0, 4).map((item) => (
@@ -2746,7 +2830,7 @@ export default function UraiNadaPage() {
                                   key={item.id}
                                   type="button"
                                   onClick={() => handleOpenLocalHistory(item.id)}
-                                  disabled={restoringHistoryId === item.id}
+                                  disabled={restoringHistoryId !== null}
                                   className="flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition hover:opacity-85 disabled:opacity-50"
                                   style={{
                                     backgroundColor: "var(--bg-canvas)",
@@ -2757,6 +2841,31 @@ export default function UraiNadaPage() {
                                     <p className="truncate text-xs font-bold">{item.fileName}</p>
                                     <p className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
                                       {item.preferredMode === "2stems" ? "2 Track" : "4 Track"} · {item.bpm} BPM · {formatClock(item.duration)}
+                                    </p>
+                                  </div>
+                                  {restoringHistoryId === item.id ? (
+                                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" style={{ color: "var(--accent)" }} />
+                                  ) : (
+                                    <Play className="h-4 w-4 shrink-0" style={{ color: "var(--accent)" }} />
+                                  )}
+                                </button>
+                              ))}
+                              {history.slice(0, Math.max(1, 4 - localHistory.length)).map((item) => (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  onClick={() => handleOpenServerHistory(item)}
+                                  disabled={restoringHistoryId !== null}
+                                  className="flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition hover:opacity-85 disabled:opacity-50"
+                                  style={{
+                                    backgroundColor: "var(--bg-canvas)",
+                                    borderColor: "var(--border-subtle)",
+                                  }}
+                                >
+                                  <div className="min-w-0">
+                                    <p className="truncate text-xs font-bold">{item.fileName}</p>
+                                    <p className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
+                                      CLOUD · {item.mode === "2stems" ? "2 Track" : item.mode === "6stems" ? "6 Track" : "4 Track"} · {item.createdAt}
                                     </p>
                                   </div>
                                   {restoringHistoryId === item.id ? (
@@ -2962,6 +3071,18 @@ export default function UraiNadaPage() {
                     </div>
                   </div>
 
+                  {errorMessage && (
+                    <div
+                      className="rounded-xl border px-4 py-3 text-xs font-medium"
+                      style={{
+                        backgroundColor: "var(--accent-soft)",
+                        borderColor: "var(--accent)",
+                      }}
+                    >
+                      {errorMessage}
+                    </div>
+                  )}
+
                   {/* Saved Separation History List */}
                   <div
                     className="space-y-4 rounded-2xl border p-5"
@@ -3066,24 +3187,58 @@ export default function UraiNadaPage() {
                         ))}
 
                         {history.map((item) => (
-                          <button
+                          <div
                             key={item.id}
-                            type="button"
-                            onClick={() => loadRemoteStems(item.stems, item.fileName)}
-                            className="flex items-center justify-between rounded-xl border px-4 py-3 text-left transition hover:opacity-85"
+                            className="flex items-center justify-between gap-2 rounded-xl border px-3.5 py-3 transition"
                             style={{
                               backgroundColor: "var(--bg-canvas)",
                               borderColor: "var(--border-subtle)",
                             }}
                           >
-                            <div className="min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenServerHistory(item)}
+                              disabled={restoringHistoryId !== null}
+                              className="min-w-0 flex-1 text-left transition hover:opacity-80 disabled:opacity-50"
+                            >
                               <p className="truncate text-sm font-bold">{item.fileName}</p>
-                              <p className="font-mono text-[11px]" style={{ color: "var(--text-faint)" }}>
-                                SERVER · {item.mode.toUpperCase()} · {item.createdAt}
+                              <p className="mt-0.5 font-mono text-[11px]" style={{ color: "var(--text-faint)" }}>
+                                CLOUD · {item.mode === "2stems" ? "2 Track" : item.mode === "6stems" ? "6 Track" : "4 Track"} · {item.createdAt}
                               </p>
+                              <p className="font-mono text-[10px]" style={{ color: "var(--text-faint)" }}>
+                                Tersimpan sementara 30 menit di cloud
+                              </p>
+                            </button>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenServerHistory(item)}
+                                disabled={restoringHistoryId !== null}
+                                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:opacity-90 disabled:opacity-50"
+                                style={{ backgroundColor: "var(--accent)" }}
+                              >
+                                {restoringHistoryId === item.id ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Play className="h-3 w-3 fill-current" />
+                                )}
+                                <span>{restoringHistoryId === item.id ? "Memuat..." : "Putar"}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteServerHistoryItem(item.id)}
+                                title="Hapus dari riwayat"
+                                className="flex h-7 w-7 items-center justify-center rounded-lg border transition hover:opacity-75"
+                                style={{
+                                  backgroundColor: "var(--bg-panel)",
+                                  borderColor: "var(--border-subtle)",
+                                  color: "var(--text-muted)",
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
                             </div>
-                            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
-                          </button>
+                          </div>
                         ))}
                       </div>
                     )}

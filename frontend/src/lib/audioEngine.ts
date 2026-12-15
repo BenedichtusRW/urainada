@@ -1010,10 +1010,17 @@ export class StudioAudioEngine {
     osc.stop(now + 0.05);
   }
 
+  public unlock() {
+    const ctx = this.ensureContext();
+    if (ctx.state !== "running") {
+      ctx.resume().catch(() => {});
+    }
+  }
+
   public async play(offsetSeconds?: number) {
     if (this.tracks.length === 0) return;
     const ctx = this.ensureContext();
-    if (ctx.state === "suspended") {
+    if (ctx.state !== "running") {
       await ctx.resume();
     }
 

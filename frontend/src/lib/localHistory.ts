@@ -231,7 +231,8 @@ function sumInstrumentalBuffer(
 export async function restoreLocalHistorySession(
   id: string,
   audioCtx: AudioContext,
-  decodeBuffer: (raw: ArrayBuffer) => Promise<AudioBuffer>
+  decodeBuffer: (raw: ArrayBuffer) => Promise<AudioBuffer>,
+  lowMemory = false
 ): Promise<RestoredLocalSession | null> {
   if (typeof indexedDB === "undefined") return null;
   try {
@@ -245,23 +246,36 @@ export async function restoreLocalHistorySession(
 
     if (!record) return null;
 
-    const [vocalsArr, drumsArr, bassArr, otherArr] = await Promise.all([
-      record.stems.vocals.arrayBuffer(),
-      record.stems.drums.arrayBuffer(),
-      record.stems.bass.arrayBuffer(),
-      record.stems.other.arrayBuffer(),
-    ]);
+    // Decode sequentially so mobile Chrome does not spike RAM by decoding 4 large WAVs at once
+    const vocalsBuf = await decodeBuffer(await record.stems.vocals.arrayBuffer());
+    const drumsBuf = await decodeBuffer(await record.stems.drums.arrayBuffer());
+    const bassBuf = await decodeBuffer(await record.stems.bass.arrayBuffer());
+    const otherBuf = await decodeBuffer(await record.stems.other.arrayBuffer());
 
-    const [vocalsBuf, drumsBuf, bassBuf, otherBuf] = await Promise.all([
-      decodeBuffer(vocalsArr),
-      decodeBuffer(drumsArr),
-      decodeBuffer(bassArr),
-      decodeBuffer(otherArr),
-    ]);
+    const vocalsTrack = buildStemTrack("vocals", vocalsBuf);
+
+    if (lowMemory && record.preferredMode === "2stems") {
+      // Sum instrumental in-place into drumsBuf to avoid allocating a 5th AudioBuffer on mobile
+      const chCount = Math.min(2, drumsBuf.numberOfChannels);
+      const len = drumsBuf.length;
+      for (let ch = 0; ch < chCount; ch++) {
+        const d = drumsBuf.getChannelData(ch);
+        const b = bassBuf.getChannelData(Math.min(ch, bassBuf.numberOfChannels - 1));
+        const o = otherBuf.getChannelData(Math.min(ch, otherBuf.numberOfChannels - 1));
+        for (let i = 0; i < len; i++) {
+          d[i] = Math.max(-1, Math.min(1, d[i] + (b[i] ?? 0) + (o[i] ?? 0)));
+        }
+      }
+      const instrumentalTrack = buildStemTrack("instrumental", drumsBuf);
+      return {
+        meta: stripBlobs(record),
+        tracks2: [{ ...vocalsTrack }, instrumentalTrack],
+        tracks4: [{ ...vocalsTrack }, instrumentalTrack],
+      };
+    }
 
     const instBuf = sumInstrumentalBuffer(audioCtx, drumsBuf, bassBuf, otherBuf);
 
-    const vocalsTrack = buildStemTrack("vocals", vocalsBuf);
     const drumsTrack = buildStemTrack("drums", drumsBuf);
     const bassTrack = buildStemTrack("bass", bassBuf);
     const otherTrack = buildStemTrack("other", otherBuf);
