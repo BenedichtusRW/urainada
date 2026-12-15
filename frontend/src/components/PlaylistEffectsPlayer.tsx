@@ -51,6 +51,16 @@ import {
 
 import SupportFooter from "@/components/SupportFooter";
 import { commitSavedBlob, pickSaveTargetFirst } from "@/lib/fileSaver";
+import {
+  clearPlaylistCache,
+  getPlaylistCacheLimits,
+  isMobilePlaylistDevice,
+  loadPlaylistPrefs,
+  loadValidCachedPlaylistTracks,
+  savePlaylistPrefs,
+  syncPlaylistQueueToCache,
+  type PlaylistCacheSummary,
+} from "@/lib/playlistStorage";
 
 export interface PlaylistEffectsPlayerHandle {
   pause: () => void;
@@ -162,6 +172,11 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
     const bulkCancelRef = useRef(false);
     const [isDragging, setIsDragging] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
+    const [cacheSummary, setCacheSummary] = useState<PlaylistCacheSummary | null>(null);
+    const hydratedCacheRef = useRef(false);
+    const hydratedPrefsRef = useRef(false);
+    const skipNextSyncRef = useRef(false);
+    const syncAbortRef = useRef<AbortController | null>(null);
 
     const queueRef = useRef<PlaylistItem[]>([]);
     const activeIndexRef = useRef<number>(-1);
@@ -384,6 +399,7 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
     );
 
     const handleClearQueue = useCallback(() => {
+      syncAbortRef.current?.abort();
       for (const item of queueRef.current) {
         URL.revokeObjectURL(item.url);
       }
@@ -395,7 +411,9 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
       setDuration(0);
       setIsPlaying(false);
       setErrorMessage(null);
+      setCacheSummary(null);
       engineRef.current?.stopAndClear();
+      void clearPlaylistCache();
     }, []);
 
     // Initialize streaming DSP engine once and clean up ObjectURLs on unmount
@@ -414,6 +432,7 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
       });
 
       return () => {
+        syncAbortRef.current?.abort();
         for (const item of queueRef.current) {
           URL.revokeObjectURL(item.url);
         }
@@ -421,6 +440,113 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
         engineRef.current = null;
       };
     }, []);
+
+    // Restore saved Playlist effects + 24-hour temporary queue cache once on mount
+    useEffect(() => {
+      let cancelled = false;
+      const savedPrefs = loadPlaylistPrefs();
+      if (savedPrefs) {
+        setFx(savedPrefs.fx);
+        setVolume(savedPrefs.volume);
+        setShuffle(savedPrefs.shuffle);
+        setRepeatMode(savedPrefs.repeatMode);
+      }
+      hydratedPrefsRef.current = true;
+
+      const isMobile = isMobilePlaylistDevice();
+      const { maxMb } = getPlaylistCacheLimits(isMobile);
+
+      void loadValidCachedPlaylistTracks().then(({ tracks, expiresAt }) => {
+        if (cancelled) return;
+        hydratedCacheRef.current = true;
+        if (queueRef.current.length > 0 || tracks.length === 0) return;
+
+        const restoredItems: PlaylistItem[] = tracks.map((t, idx) => ({
+          id: `cached-${idx}-${t.savedAt}-${Math.random().toString(36).slice(2, 7)}`,
+          file: t.file,
+          title: t.title,
+          sizeLabel: formatBytes(t.file.size),
+          url: URL.createObjectURL(t.file),
+          signature: t.signature,
+        }));
+
+        skipNextSyncRef.current = true;
+        queueRef.current = restoredItems;
+        setQueue(restoredItems);
+
+        const preferredIdx = savedPrefs?.activeSignature
+          ? restoredItems.findIndex((item) => item.signature === savedPrefs.activeSignature)
+          : -1;
+        const startIdx = preferredIdx >= 0 ? preferredIdx : 0;
+        setActiveIndex(startIdx);
+        activeIndexRef.current = startIdx;
+        void engineRef.current?.loadSource(restoredItems[startIdx].url, false);
+
+        setCacheSummary({
+          cachedCount: restoredItems.length,
+          totalCount: restoredItems.length,
+          expiresAt,
+          hitLimit: false,
+          maxMb,
+        });
+      });
+
+      return () => {
+        cancelled = true;
+      };
+    }, []);
+
+    // Auto-save Playlist effects & playback preferences (<1 KB in localStorage)
+    useEffect(() => {
+      if (!hydratedPrefsRef.current) return;
+      const timer = window.setTimeout(() => {
+        savePlaylistPrefs({
+          fx,
+          volume,
+          shuffle,
+          repeatMode,
+          activeSignature: activeTrack?.signature ?? null,
+        });
+      }, 250);
+      return () => window.clearTimeout(timer);
+    }, [fx, volume, shuffle, repeatMode, activeTrack?.signature]);
+
+    // Zero-lag background sequential 24-hour queue caching (1 file / 150ms, capped safely by device)
+    useEffect(() => {
+      if (!hydratedCacheRef.current) return;
+      if (skipNextSyncRef.current) {
+        skipNextSyncRef.current = false;
+        return;
+      }
+      syncAbortRef.current?.abort();
+      if (queue.length === 0) {
+        setCacheSummary(null);
+        void clearPlaylistCache();
+        return;
+      }
+
+      const controller = new AbortController();
+      syncAbortRef.current = controller;
+      const isMobile = isMobilePlaylistDevice();
+
+      void syncPlaylistQueueToCache(
+        queue.map((item) => ({
+          signature: item.signature,
+          title: item.title,
+          file: item.file,
+        })),
+        isMobile,
+        controller.signal
+      ).then((summary) => {
+        if (!controller.signal.aborted) {
+          setCacheSummary(summary);
+        }
+      });
+
+      return () => {
+        controller.abort();
+      };
+    }, [queue]);
 
     // Sync DSP parameters live
     useEffect(() => {
@@ -1848,9 +1974,25 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                 color: "var(--text-faint)",
               }}
             >
-              Privasi penuh: file audio dibaca langsung dari memori streaming perangkat tanpa
-              diunggah ke server, tanpa memakan penyimpanan browser, dan tanpa memotong kuota
-              Cloud AI.
+              {queue.length > 0 && cacheSummary && cacheSummary.cachedCount > 0 && cacheSummary.expiresAt ? (
+                <>
+                  Tersimpan sementara di perangkat (
+                  <strong style={{ color: "var(--text-muted)" }}>
+                    {cacheSummary.cachedCount}
+                    {cacheSummary.hitLimit ? ` dari ${queue.length}` : ""} lagu
+                  </strong>
+                  {cacheSummary.hitLimit ? `, batas aman ${cacheSummary.maxMb} MB` : ""}) · hangus
+                  otomatis dalam ~
+                  {Math.max(1, Math.ceil((cacheSummary.expiresAt - Date.now()) / (60 * 60 * 1000)))}{" "}
+                  jam.
+                </>
+              ) : (
+                <>
+                  Privasi penuh: lagu diputar lokal tanpa diunggah ke server. Antrean sementara
+                  disimpan aman di perangkat (maks. 60 MB HP / 150 MB Laptop) dan hangus otomatis
+                  dalam 24 jam.
+                </>
+              )}
             </p>
           </section>
         </div>
