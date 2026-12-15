@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  CheckCircle2,
   ChevronDown,
   Clock,
   Coffee,
@@ -77,6 +78,7 @@ import SupportFooter, {
   GITHUB_PROFILE_URL,
   SOCIABUZZ_SUPPORT_URL,
 } from "@/components/SupportFooter";
+import { commitSavedBlob, pickSaveTargetFirst } from "@/lib/fileSaver";
 
 type ViewMode = "simple" | "pro" | "playlist";
 type ThemeMode = "light" | "dark";
@@ -181,17 +183,6 @@ function formatTimecode(sec: number): string {
   return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}.${tenths}`;
 }
 
-function triggerBlobDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 function reconstructMixBuffer(ctx: AudioContext, stems: StemTrack[]): AudioBuffer | null {
   if (stems.length === 0) return null;
   const sampleRate = stems[0].buffer.sampleRate;
@@ -256,12 +247,12 @@ export default function UraiNadaPage() {
   const [showMobileLocalWarning, setShowMobileLocalWarning] = useState(false);
   const [playlistPlaying, setPlaylistPlaying] = useState(false);
   const [playlistQueueCount, setPlaylistQueueCount] = useState(0);
-  const [supportToast, setSupportToast] = useState<{
+  const [completionModal, setCompletionModal] = useState<{
+    kind: "separate" | "export";
     title: string;
     subtitle: string;
+    fileName?: string;
   } | null>(null);
-  const supportToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastSupportToastAtRef = useRef<number>(0);
 
   // Engine & Server Config (Auto: Laptop = Browser AI $0 | Mobile = Cloud AI 0% RAM crash)
   const [engineSource, setEngineSource] = useState<EngineSource>("browser");
@@ -438,35 +429,32 @@ export default function UraiNadaPage() {
     }
   }, []);
 
-  const triggerSupportToast = useCallback((kind: "separate" | "export") => {
-    const now = Date.now();
-    // Respectful 90-second cooldown so rapid stem downloads never spam the user
-    if (now - lastSupportToastAtRef.current < 90_000) return;
-    lastSupportToastAtRef.current = now;
-    if (supportToastTimerRef.current) {
-      clearTimeout(supportToastTimerRef.current);
-    }
-    setSupportToast(
-      kind === "separate"
-        ? {
-            title: "Lagu selesai dipisahkan!",
-            subtitle: "Bantu patungan biaya server AI / VPS agar UraiNada tetap gratis.",
-          }
-        : {
-            title: "Unduhan audio siap!",
-            subtitle: "Merasa terbantu? Dukung biaya server AI / VPS lewat SociaBuzz.",
-          }
-    );
-    supportToastTimerRef.current = setTimeout(() => {
-      setSupportToast(null);
-      supportToastTimerRef.current = null;
-    }, 12_000);
-  }, []);
+  const openCompletionModal = useCallback(
+    (kind: "separate" | "export", fileName?: string) => {
+      setCompletionModal(
+        kind === "separate"
+          ? {
+              kind,
+              title: "Pemisahan Vokal Selesai!",
+              subtitle:
+                "Track vokal dan instrumen sudah siap diatur. UraiNada gratis tanpa login — yuk bantu patungan biaya server AI / VPS lewat SociaBuzz.",
+            }
+          : {
+              kind,
+              title: "Unduhan Selesai!",
+              fileName,
+              subtitle:
+                "File audio berhasil disimpan ke perangkatmu. Merasa terbantu? Dukung biaya server AI / VPS agar UraiNada tetap gratis tanpa iklan.",
+            }
+      );
+    },
+    []
+  );
 
   const recordPublicStat = useCallback(
-    async (event: "view" | "separate" | "export") => {
+    async (event: "view" | "separate" | "export", fileName?: string) => {
       if (event === "separate" || event === "export") {
-        triggerSupportToast(event);
+        openCompletionModal(event, fileName);
       }
       try {
         const res = await fetch("/api/stats", {
@@ -486,7 +474,7 @@ export default function UraiNadaPage() {
       }
       setPublicStats(bumpLocalFallbackStats(event));
     },
-    [triggerSupportToast]
+    [openCompletionModal]
   );
 
   useEffect(() => {
@@ -734,6 +722,10 @@ export default function UraiNadaPage() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && completionModal) {
+        setCompletionModal(null);
+        return;
+      }
       const tag = (e.target as HTMLElement)?.tagName;
       if (
         tag === "INPUT" ||
@@ -741,6 +733,7 @@ export default function UraiNadaPage() {
         showSettingsModal ||
         showCloudConfirmModal ||
         showMobileLocalWarning ||
+        completionModal !== null ||
         e.ctrlKey ||
         e.metaKey ||
         e.altKey
@@ -786,6 +779,7 @@ export default function UraiNadaPage() {
     showSettingsModal,
     showCloudConfirmModal,
     showMobileLocalWarning,
+    completionModal,
   ]);
 
   const updateTracks = useCallback((updater: (prev: StemTrack[]) => StemTrack[]) => {
@@ -1861,15 +1855,20 @@ export default function UraiNadaPage() {
   const handleExportCustomMix = async (format: ExportFormat = "mp3") => {
     if (tracks.length === 0) return;
     setShowExportMenu(false);
-    setIsExporting(true);
     setErrorMessage(null);
+
+    const safeName = projectTitle.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]+/g, "_");
+    const suggestedName = `${safeName}_urainada.${format}`;
+    const saveTarget = await pickSaveTargetFirst(suggestedName, format);
+    if (saveTarget.cancelled) return;
+
+    setIsExporting(true);
     try {
       const start = Math.max(0, trimStart);
       const end = trimEnd > start + 0.2 ? trimEnd : duration;
       const audioBlob = await renderMixdownToAudio(tracks, eq, fx, speed, pitch, start, end, format);
-      const safeName = projectTitle.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]+/g, "_");
-      triggerBlobDownload(audioBlob, `${safeName}_urainada.${format}`);
-      void recordPublicStat("export");
+      const finalName = await commitSavedBlob(saveTarget, audioBlob);
+      void recordPublicStat("export", finalName);
     } catch (err) {
       setErrorMessage(
         err instanceof Error ? err.message : `Gagal menyimpan file ${format.toUpperCase()}.`
@@ -1880,6 +1879,11 @@ export default function UraiNadaPage() {
   };
 
   const handleDownloadSingleStem = async (track: StemTrack, format: ExportFormat = "wav") => {
+    const baseName = track.downloadName.replace(/\.[^.]+$/, "");
+    const suggestedName = `${baseName}.${format}`;
+    const saveTarget = await pickSaveTargetFirst(suggestedName, format);
+    if (saveTarget.cancelled) return;
+
     const stemToken = `${track.key}:${format}`;
     setExportingStemId(stemToken);
     try {
@@ -1887,9 +1891,8 @@ export default function UraiNadaPage() {
         format === "mp3"
           ? await audioBufferToMp3Blob(track.buffer, 192)
           : audioBufferToWavBlob(track.buffer);
-      const baseName = track.downloadName.replace(/\.[^.]+$/, "");
-      triggerBlobDownload(blob, `${baseName}.${format}`);
-      void recordPublicStat("export");
+      const finalName = await commitSavedBlob(saveTarget, blob);
+      void recordPublicStat("export", finalName);
     } catch {
       setErrorMessage(`Gagal mengunduh track ${track.label} (${format.toUpperCase()}).`);
     } finally {
@@ -4714,7 +4717,7 @@ export default function UraiNadaPage() {
           onBeforePlay={handlePlaylistBeforePlay}
           onQueueCountChange={setPlaylistQueueCount}
           onPlayingChange={setPlaylistPlaying}
-          onExportComplete={() => void recordPublicStat("export")}
+          onExportComplete={(fileName) => void recordPublicStat("export", fileName)}
         />
       </div>
 
@@ -5090,54 +5093,100 @@ export default function UraiNadaPage() {
         </div>
       )}
 
-      {/* SUBTLE POST-SUCCESS SUPPORT TOAST (Dismissible, 90s cooldown, non-blocking) */}
-      {supportToast && (
+      {/* CENTERED COMPLETION & SUPPORT MODAL (Clear post-download / post-separation feedback) */}
+      {completionModal && (
         <div
-          className={`fixed right-4 z-40 w-[calc(100vw-2rem)] max-w-sm rounded-2xl border p-3.5 shadow-xl transition ${
-            viewMode === "pro" ? "bottom-20" : "bottom-5"
-          }`}
-          style={{
-            backgroundColor: "var(--bg-panel)",
-            borderColor: "var(--border-strong)",
-            boxShadow: "var(--shadow-card)",
-          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+          onClick={() => setCompletionModal(null)}
         >
-          <div className="flex items-start justify-between gap-2.5">
-            <div className="min-w-0">
-              <p className="text-xs font-extrabold">{supportToast.title}</p>
-              <p className="mt-0.5 text-[11px] leading-snug" style={{ color: "var(--text-muted)" }}>
-                {supportToast.subtitle}
+          <div
+            className="w-full max-w-md rounded-2xl border p-6 shadow-2xl"
+            style={{
+              backgroundColor: "var(--bg-panel)",
+              borderColor: "var(--border-strong)",
+              boxShadow: "var(--shadow-card)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl"
+                  style={{ backgroundColor: "rgba(16, 185, 129, 0.14)", color: "#10b981" }}
+                >
+                  <CheckCircle2 className="h-6 w-6" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold tracking-tight">
+                    {completionModal.title}
+                  </h3>
+                  <p className="text-xs font-medium" style={{ color: "var(--text-faint)" }}>
+                    {completionModal.kind === "export"
+                      ? "Tersimpan langsung di perangkatmu"
+                      : "Siap diputar & diatur di Mixer"}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompletionModal(null)}
+                aria-label="Tutup dialog"
+                className="rounded-lg p-1.5 opacity-65 transition hover:opacity-100"
+                style={{ color: "var(--text-muted)" }}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {completionModal.fileName && (
+              <div
+                className="mt-4 rounded-xl border px-3.5 py-2.5 font-mono text-xs font-semibold break-all"
+                style={{
+                  backgroundColor: "var(--bg-canvas)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-main)",
+                }}
+              >
+                {completionModal.fileName}
+              </div>
+            )}
+
+            <div
+              className="mt-4 rounded-xl border p-3.5"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+              }}
+            >
+              <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                {completionModal.subtitle}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setSupportToast(null)}
-              aria-label="Tutup notifikasi"
-              className="shrink-0 rounded-lg p-1 opacity-65 hover:opacity-100"
-              style={{ color: "var(--text-muted)" }}
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <div className="mt-2.5 flex items-center justify-between gap-2">
-            <a
-              href={SOCIABUZZ_SUPPORT_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-[11px] font-bold text-white transition hover:opacity-90"
-              style={{ backgroundColor: "var(--accent)" }}
-            >
-              <Coffee className="h-3.5 w-3.5" />
-              <span>Dukung Server AI / VPS</span>
-            </a>
-            <button
-              type="button"
-              onClick={() => setSupportToast(null)}
-              className="text-[11px] font-semibold opacity-70 hover:opacity-100"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Nanti saja
-            </button>
+
+            <div className="mt-5 flex flex-col gap-2">
+              <a
+                href={SOCIABUZZ_SUPPORT_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-white transition hover:opacity-90"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                <Coffee className="h-4 w-4" />
+                <span>Dukung Server AI / VPS di SociaBuzz</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setCompletionModal(null)}
+                className="flex min-h-[40px] w-full items-center justify-center rounded-xl border px-4 py-2 text-xs font-bold transition hover:opacity-80"
+                style={{
+                  backgroundColor: "var(--bg-subtle)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-main)",
+                }}
+              >
+                {completionModal.kind === "export" ? "Selesai & Tutup" : "Mulai Atur Track"}
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -50,6 +50,7 @@ import {
 } from "@/lib/playlistEngine";
 
 import SupportFooter from "@/components/SupportFooter";
+import { commitSavedBlob, pickSaveTargetFirst } from "@/lib/fileSaver";
 
 export interface PlaylistEffectsPlayerHandle {
   pause: () => void;
@@ -62,7 +63,7 @@ interface PlaylistEffectsPlayerProps {
   onBeforePlay?: () => void;
   onQueueCountChange?: (count: number) => void;
   onPlayingChange?: (playing: boolean) => void;
-  onExportComplete?: () => void;
+  onExportComplete?: (fileName?: string) => void;
 }
 
 interface PlaylistItem {
@@ -111,17 +112,6 @@ function fxMatchesPreset(a: PlaylistFxState, b: PlaylistFxState): boolean {
     a.treble === b.treble &&
     Math.abs(a.reverbWet - b.reverbWet) < 0.01
   );
-}
-
-function triggerFileDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEffectsPlayerProps>(
@@ -555,6 +545,12 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
       async (item: PlaylistItem) => {
         if (exportingItemId !== null || bulkProgress !== null) return;
         setErrorMessage(null);
+
+        const base = sanitizeExportFilename(item.title);
+        const suggestedName = `${base}_${fxFileSlug}.${exportFormat}`;
+        const saveTarget = await pickSaveTargetFirst(suggestedName, exportFormat);
+        if (saveTarget.cancelled) return;
+
         setExportingItemId(item.id);
         setSingleExportProgress({
           title: item.title,
@@ -584,9 +580,8 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
               });
             }
           );
-          const base = sanitizeExportFilename(item.title);
-          triggerFileDownload(blob, `${base}_${fxFileSlug}.${exportFormat}`);
-          onExportComplete?.();
+          const finalName = await commitSavedBlob(saveTarget, blob);
+          onExportComplete?.(finalName);
         } catch (err) {
           setErrorMessage(
             err instanceof Error
@@ -611,6 +606,12 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
       }
 
       setErrorMessage(null);
+      const snapshotFx: PlaylistFxState = { ...fx };
+      const chosenFormat = exportFormat;
+      const suggestedZipName = `UraiNada_${fxFileSlug}_${chosenFormat.toUpperCase()}_${list.length}lagu.zip`;
+      const saveTarget = await pickSaveTargetFirst(suggestedZipName, "zip");
+      if (saveTarget.cancelled) return;
+
       bulkCancelRef.current = false;
 
       const isMobile =
@@ -620,8 +621,6 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
         engineRef.current.pause();
       }
 
-      const snapshotFx: PlaylistFxState = { ...fx };
-      const chosenFormat = exportFormat;
       const entries: ZipEntryInput[] = [];
       let failedCount = 0;
 
@@ -674,9 +673,8 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
         }
 
         const zipBlob = buildZipBlob(entries);
-        const zipName = `UraiNada_${fxFileSlug}_${chosenFormat.toUpperCase()}_${entries.length}lagu.zip`;
-        triggerFileDownload(zipBlob, zipName);
-        onExportComplete?.();
+        const finalName = await commitSavedBlob(saveTarget, zipBlob);
+        onExportComplete?.(finalName);
 
         if (failedCount > 0) {
           setErrorMessage(
