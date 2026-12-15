@@ -252,6 +252,7 @@ export default function UraiNadaPage() {
   const [inspector, setInspector] = useState<InspectorPanel>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showCloudConfirmModal, setShowCloudConfirmModal] = useState(false);
+  const [showMobileLocalWarning, setShowMobileLocalWarning] = useState(false);
   const [playlistPlaying, setPlaylistPlaying] = useState(false);
   const [playlistQueueCount, setPlaylistQueueCount] = useState(0);
   const [supportToast, setSupportToast] = useState<{
@@ -376,7 +377,7 @@ export default function UraiNadaPage() {
     }
   }, []);
 
-  const handleEngineSourceChange = useCallback((next: EngineSource) => {
+  const applyEngineSourceChange = useCallback((next: EngineSource) => {
     setEngineSource(next);
     try {
       localStorage.setItem(ENGINE_KEY, next);
@@ -388,6 +389,17 @@ export default function UraiNadaPage() {
       separationModeRef.current = "4stems";
     }
   }, []);
+
+  const handleEngineSourceChange = useCallback(
+    (next: EngineSource) => {
+      if (next === "browser" && isMobileClient && engineSource !== "browser") {
+        setShowMobileLocalWarning(true);
+        return;
+      }
+      applyEngineSourceChange(next);
+    },
+    [isMobileClient, engineSource, applyEngineSourceChange]
+  );
 
   const loadDemoSession = useCallback(async () => {
     setIsLoadingAudio(true);
@@ -655,6 +667,7 @@ export default function UraiNadaPage() {
         tag === "TEXTAREA" ||
         showSettingsModal ||
         showCloudConfirmModal ||
+        showMobileLocalWarning ||
         e.ctrlKey ||
         e.metaKey ||
         e.altKey
@@ -681,7 +694,7 @@ export default function UraiNadaPage() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [viewMode, togglePlay, handleSeek, loopEnabled, trimStart, showSettingsModal, showCloudConfirmModal]);
+  }, [viewMode, togglePlay, handleSeek, loopEnabled, trimStart, showSettingsModal, showCloudConfirmModal, showMobileLocalWarning]);
 
   const updateTracks = useCallback((updater: (prev: StemTrack[]) => StemTrack[]) => {
     setTracks((prev) => {
@@ -2831,6 +2844,62 @@ export default function UraiNadaPage() {
             </div>
           )}
 
+          {/* SEO-Friendly Collapsible FAQ & Feature Overview (Zero Studio Clutter) */}
+          <section
+            aria-label="Panduan dan Pertanyaan Umum UraiNada"
+            className="space-y-3 rounded-3xl border p-5 sm:p-6"
+            style={{
+              backgroundColor: "var(--bg-panel)",
+              borderColor: "var(--border-subtle)",
+            }}
+          >
+            <div className="space-y-1">
+              <h2 className="text-sm font-extrabold sm:text-base">
+                Tentang UraiNada — Pemisah Vokal &amp; Musik AI Gratis
+              </h2>
+              <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                UraiNada (Urai Nada) membantu musisi, penyanyi karaoke, dan kreator konten
+                memisahkan suara penyanyi, drum, bass, gitar, dan piano dari lagu MP3, WAV, FLAC,
+                OGG, atau M4A langsung di browser tanpa login, sekaligus memutar playlist dengan
+                efek Slowed + Reverb, Nightcore, dan Bass Boost.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {[
+                {
+                  q: "Apa beda 2 Track, 4 Track, dan 6 Track?",
+                  a: "2 Track memisahkan Suara Penyanyi dan Musik Karaoke. 4 Track memisahkan Vokal, Drum, Bass, dan Instrumen Lainnya. 6 Track memisahkan hingga Gitar dan Piano secara terpisah dengan AI HTDemucs.",
+                },
+                {
+                  q: "Apakah file lagu saya diunggah atau disimpan?",
+                  a: "Di laptop/PC pemisahan AI berjalan 100% lokal di browser tanpa unggah. Di HP pemisahan dibantu Cloud AI ringan agar RAM tidak penuh dan file asli langsung dihapus otomatis setelah selesai.",
+                },
+                {
+                  q: "Bagaimana cara pakai Slowed + Reverb banyak lagu sekaligus?",
+                  a: "Buka tab Playlist di bagian atas, pilih 10 sampai 100 lagu dari perangkat, lalu aktifkan Slowed + Reverb, Nightcore, Bass Boost, Lo-Fi, atau Konser. Hasilnya bisa diunduh satuan atau sekaligus sebagai arsip ZIP (MP3/WAV).",
+                },
+                {
+                  q: "Bisa potong lagu, ubah tempo, atau atur EQ tanpa pisah AI?",
+                  a: "Bisa. Cukup buka file audio di Mode Studio lalu langsung atur Equalizer 3-Band, Reverb, Tempo & Nada, atau Potong & Loop A-B gratis tanpa menyentuh kuota pemisahan AI.",
+                },
+              ].map((item) => (
+                <details
+                  key={item.q}
+                  className="rounded-2xl border px-3.5 py-2.5 text-xs"
+                  style={{
+                    backgroundColor: "var(--bg-canvas)",
+                    borderColor: "var(--border-subtle)",
+                  }}
+                >
+                  <summary className="cursor-pointer font-bold">{item.q}</summary>
+                  <p className="mt-1.5 leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                    {item.a}
+                  </p>
+                </details>
+              ))}
+            </div>
+          </section>
+
           <SupportFooter />
         </main>
       )}
@@ -4676,6 +4745,82 @@ export default function UraiNadaPage() {
                 <Coffee className="h-3.5 w-3.5" />
                 <span>SociaBuzz</span>
               </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MOBILE LOCAL AI CONFIRMATION MODAL (Warns phone users before downloading 88-172 MB model) */}
+      {showMobileLocalWarning && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm"
+          style={{ backgroundColor: "rgba(0,0,0,0.52)" }}
+          onClick={() => setShowMobileLocalWarning(false)}
+        >
+          <div
+            className="w-full max-w-md space-y-4 rounded-3xl border p-6"
+            style={{
+              backgroundColor: "var(--bg-panel)",
+              borderColor: "var(--border-subtle)",
+              boxShadow: "var(--shadow-card)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-extrabold">Gunakan AI Lokal di HP?</h3>
+                <p className="mt-1 text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                  Mode <strong style={{ color: "var(--text-main)" }}>Lokal di Browser</strong> pada HP
+                  membutuhkan unduhan model AI ({modelSizeLabel}) ke memori browser serta memakai RAM
+                  &amp; baterai cukup besar.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMobileLocalWarning(false)}
+                className="rounded-lg p-1 opacity-70 hover:opacity-100"
+                aria-label="Tutup"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div
+              className="space-y-1 rounded-2xl border px-3.5 py-2.5 text-[11px] leading-relaxed"
+              style={{
+                backgroundColor: "var(--bg-canvas)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-muted)",
+              }}
+            >
+              <p>- Proses lebih lambat di HP dan berisiko menutup tab otomatis untuk lagu panjang (&gt;2 menit).</p>
+              <p>- Khusus di HP hanya mendukung 2 &amp; 4 Track (untuk 6 Track &amp; anti-crash, tetap disarankan pakai Cloud AI).</p>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowMobileLocalWarning(false)}
+                className="rounded-xl px-4 py-2 text-xs font-bold text-white transition hover:opacity-90"
+                style={{ backgroundColor: "var(--accent)" }}
+              >
+                Tetap Cloud AI (Disarankan)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMobileLocalWarning(false);
+                  applyEngineSourceChange("browser");
+                }}
+                className="rounded-xl border px-3.5 py-2 text-xs font-bold transition hover:opacity-85"
+                style={{
+                  backgroundColor: "var(--bg-subtle)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--text-main)",
+                }}
+              >
+                Lanjut AI Lokal
+              </button>
             </div>
           </div>
         </div>
