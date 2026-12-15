@@ -61,6 +61,7 @@ export interface PlaylistEffectsPlayerHandle {
 interface PlaylistEffectsPlayerProps {
   theme: "light" | "dark";
   palette?: "indigo" | "teal" | "gold";
+  compactLandscape?: boolean;
   onBeforePlay?: () => void;
   onQueueCountChange?: (count: number) => void;
   onPlayingChange?: (playing: boolean) => void;
@@ -117,7 +118,15 @@ function fxMatchesPreset(a: PlaylistFxState, b: PlaylistFxState): boolean {
 
 const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEffectsPlayerProps>(
   function PlaylistEffectsPlayer(
-    { theme, palette = "indigo", onBeforePlay, onQueueCountChange, onPlayingChange, onExportComplete },
+    {
+      theme,
+      palette = "indigo",
+      compactLandscape = false,
+      onBeforePlay,
+      onQueueCountChange,
+      onPlayingChange,
+      onExportComplete,
+    },
     ref
   ) {
     const engineRef = useRef<PlaylistEffectsEngine | null>(null);
@@ -721,7 +730,11 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
 
     return (
       <main
-        className="mx-auto w-full max-w-7xl flex-1 space-y-5 px-4 py-5 sm:px-6 sm:py-7 lg:px-8"
+        className={`mx-auto w-full max-w-7xl flex-1 ${
+          compactLandscape
+            ? "space-y-3 py-3 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]"
+            : "space-y-5 px-4 py-5 sm:px-6 sm:py-7 lg:px-8"
+        }`}
         onDragOver={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -768,25 +781,36 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
         />
 
         {/* Hero Heading */}
-        <section className="flex flex-col justify-between gap-3 sm:flex-row sm:items-end">
+        <section className={`flex flex-col justify-between sm:flex-row sm:items-end ${compactLandscape ? "gap-1.5" : "gap-3"}`}>
           <div>
-            <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">
+            <h1
+              className={
+                compactLandscape
+                  ? "text-base font-extrabold tracking-tight"
+                  : "text-2xl font-extrabold tracking-tight sm:text-3xl"
+              }
+            >
               Pemutar Efek Playlist
             </h1>
-            <p className="mt-1 text-sm sm:text-base" style={{ color: "var(--text-muted)" }}>
+            <p
+              className={compactLandscape ? "mt-0.5 text-[11px]" : "mt-1 text-sm sm:text-base"}
+              style={{ color: "var(--text-muted)" }}
+            >
               Pilih banyak lagu dari perangkat lalu putar terus-menerus dengan Slowed + Reverb,
               Nightcore, Bass Boost, Lo-Fi, Konser, atau EQ — tanpa unggah dan tanpa simpan.
             </p>
           </div>
           <div
-            className="inline-flex shrink-0 items-center gap-2 self-start rounded-full border px-3 py-1.5 text-[11px] font-semibold sm:self-auto"
+            className={`inline-flex shrink-0 items-center gap-1.5 self-start rounded-full border font-semibold sm:self-auto ${
+              compactLandscape ? "px-2.5 py-1 text-[10px]" : "gap-2 px-3 py-1.5 text-[11px]"
+            }`}
             style={{
               backgroundColor: "var(--bg-panel)",
               borderColor: "var(--border-subtle)",
               color: "var(--text-muted)",
             }}
           >
-            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
             <span>Streaming Lokal · 0 Kredit · Hemat RAM</span>
           </div>
         </section>
@@ -812,13 +836,21 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
           </div>
         )}
 
-        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+        <div
+          className={`grid items-start ${
+            compactLandscape
+              ? "grid-cols-12 gap-3"
+              : "grid-cols-1 gap-6 lg:grid-cols-12"
+          }`}
+        >
           {/* LEFT COLUMN (7 cols): Now Playing Deck + Global Effects Rack */}
-          <div className="space-y-5 lg:col-span-7">
-            {/* NOW PLAYING CARD (Hidden on mobile when queue is empty so upload card appears first!) */}
+          <div className={compactLandscape ? "col-span-7 space-y-3" : "space-y-5 lg:col-span-7"}>
+            {/* NOW PLAYING CARD (Hidden on portrait mobile when queue is empty so upload card appears first!) */}
             <section
-              className={`space-y-4 rounded-3xl border p-5 sm:p-6 ${
-                queue.length === 0 ? "hidden lg:block" : "block"
+              className={`border ${
+                compactLandscape
+                  ? "block space-y-2.5 rounded-2xl p-3.5"
+                  : `space-y-4 rounded-3xl p-5 sm:p-6 ${queue.length === 0 ? "hidden lg:block" : "block"}`
               }`}
               style={{
                 backgroundColor: "var(--bg-panel)",
@@ -827,15 +859,17 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
               }}
             >
               <div className="flex items-start justify-between gap-3">
-                <div className="flex min-w-0 items-center gap-3.5">
+                <div className={`flex min-w-0 items-center ${compactLandscape ? "gap-2.5" : "gap-3.5"}`}>
                   <div
-                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl"
+                    className={`flex shrink-0 items-center justify-center ${
+                      compactLandscape ? "h-9 w-9 rounded-xl" : "h-12 w-12 rounded-2xl"
+                    }`}
                     style={{
                       backgroundColor: activeTrack ? "var(--accent-soft)" : "var(--bg-subtle)",
                       color: activeTrack ? "var(--accent)" : "var(--text-faint)",
                     }}
                   >
-                    <Music2 className="h-6 w-6" />
+                    <Music2 className={compactLandscape ? "h-4 w-4" : "h-6 w-6"} />
                   </div>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
@@ -857,15 +891,19 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                         </span>
                       )}
                     </div>
-                    <h2 className="mt-1 truncate text-base font-extrabold sm:text-lg">
+                    <h2
+                      className={`mt-0.5 truncate font-extrabold ${
+                        compactLandscape ? "text-sm" : "mt-1 text-base sm:text-lg"
+                      }`}
+                    >
                       {activeTrack ? activeTrack.title : "Belum ada lagu dipilih"}
                     </h2>
                   </div>
                 </div>
 
                 {/* Mini Live Spectrum */}
-                <div className="hidden w-32 shrink-0 sm:block">
-                  <canvas ref={spectrumCanvasRef} className="h-10 w-full" />
+                <div className={compactLandscape ? "w-24 shrink-0" : "hidden w-32 shrink-0 sm:block"}>
+                  <canvas ref={spectrumCanvasRef} className={compactLandscape ? "h-8 w-full" : "h-10 w-full"} />
                 </div>
               </div>
 
@@ -935,16 +973,18 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                     onClick={() => void handleTogglePlay()}
                     disabled={queue.length === 0}
                     title={isPlaying ? "Jeda (Space)" : "Putar (Space)"}
-                    className="flex h-11 w-11 items-center justify-center rounded-full shadow-md transition hover:scale-105 disabled:opacity-35"
+                    className={`flex items-center justify-center rounded-full shadow-md transition hover:scale-105 disabled:opacity-35 ${
+                      compactLandscape ? "h-9 w-9" : "h-11 w-11"
+                    }`}
                     style={{
                       backgroundColor: "var(--ink-bg)",
                       color: "var(--ink-fg)",
                     }}
                   >
                     {isPlaying ? (
-                      <Pause className="h-5 w-5 fill-current" />
+                      <Pause className={compactLandscape ? "h-4 w-4 fill-current" : "h-5 w-5 fill-current"} />
                     ) : (
-                      <Play className="ml-0.5 h-5 w-5 fill-current" />
+                      <Play className={compactLandscape ? "ml-0.5 h-4 w-4 fill-current" : "ml-0.5 h-5 w-5 fill-current"} />
                     )}
                   </button>
 
@@ -1094,7 +1134,11 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
 
             {/* GLOBAL EFFECTS RACK CARD */}
             <section
-              className="space-y-5 rounded-3xl border p-5 sm:p-6"
+              className={`border ${
+                compactLandscape
+                  ? "space-y-3 rounded-2xl p-3.5"
+                  : "space-y-5 rounded-3xl p-5 sm:p-6"
+              }`}
               style={{
                 backgroundColor: "var(--bg-panel)",
                 borderColor: "var(--border-subtle)",
@@ -1103,8 +1147,8 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Sliders className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                  <h3 className="text-sm font-extrabold sm:text-base">
+                  <Sliders className={compactLandscape ? "h-3.5 w-3.5" : "h-4 w-4"} style={{ color: "var(--accent)" }} />
+                  <h3 className={compactLandscape ? "text-xs font-extrabold" : "text-sm font-extrabold sm:text-base"}>
                     Efek Global (Otomatis ke Semua Lagu)
                   </h3>
                 </div>
@@ -1456,10 +1500,14 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
             </section>
           </div>
 
-          {/* RIGHT COLUMN (5 cols): Playlist Queue (Appears FIRST on mobile when empty!) */}
+          {/* RIGHT COLUMN (5 cols): Playlist Queue (Appears FIRST on portrait mobile when empty!) */}
           <section
-            className={`flex flex-col space-y-4 rounded-3xl border p-5 sm:p-6 lg:col-span-5 ${
-              queue.length === 0 ? "order-first lg:order-none" : ""
+            className={`flex flex-col border ${
+              compactLandscape
+                ? "col-span-5 space-y-2.5 rounded-2xl p-3.5"
+                : `space-y-4 rounded-3xl p-5 sm:p-6 lg:col-span-5 ${
+                    queue.length === 0 ? "order-first lg:order-none" : ""
+                  }`
             }`}
             style={{
               backgroundColor: "var(--bg-panel)",
@@ -1469,8 +1517,8 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <ListMusic className="h-4 w-4" style={{ color: "var(--accent)" }} />
-                <h3 className="text-sm font-extrabold sm:text-base">
+                <ListMusic className={compactLandscape ? "h-3.5 w-3.5" : "h-4 w-4"} style={{ color: "var(--accent)" }} />
+                <h3 className={compactLandscape ? "text-xs font-extrabold" : "text-sm font-extrabold sm:text-base"}>
                   Antrean Playlist ({queue.length})
                 </h3>
               </div>
@@ -1518,45 +1566,63 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
 
             {queue.length === 0 ? (
               <div
-                className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-5 py-12 text-center"
+                className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed text-center ${
+                  compactLandscape ? "px-3 py-5" : "px-5 py-12"
+                }`}
                 style={{
                   borderColor: isDragging ? "var(--accent)" : "var(--border-strong)",
                   backgroundColor: "var(--bg-canvas)",
                 }}
               >
-                <ListMusic className="mb-3 h-10 w-10" style={{ color: "var(--accent)" }} />
-                <p className="text-sm font-extrabold">Pilih banyak lagu sekaligus</p>
-                <p className="mt-1 max-w-xs text-xs" style={{ color: "var(--text-muted)" }}>
+                <ListMusic
+                  className={compactLandscape ? "mb-2 h-7 w-7" : "mb-3 h-10 w-10"}
+                  style={{ color: "var(--accent)" }}
+                />
+                <p className={compactLandscape ? "text-xs font-extrabold" : "text-sm font-extrabold"}>
+                  Pilih banyak lagu sekaligus
+                </p>
+                <p
+                  className={`mt-1 max-w-xs ${compactLandscape ? "text-[11px]" : "text-xs"}`}
+                  style={{ color: "var(--text-muted)" }}
+                >
                   Tandai 10 sampai 100 lagu dari File Manager HP atau laptop. Lagu diputar
                   langsung secara lokal tanpa diunggah atau disimpan.
                 </p>
-                <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+                <div className={`flex flex-wrap items-center justify-center gap-2 ${compactLandscape ? "mt-3" : "mt-5"}`}>
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:opacity-90"
+                    className={`inline-flex items-center gap-1.5 rounded-xl font-bold text-white shadow-sm transition hover:opacity-90 ${
+                      compactLandscape ? "px-3 py-2 text-[11px]" : "gap-2 px-4 py-2.5 text-xs"
+                    }`}
                     style={{ backgroundColor: "var(--accent)" }}
                   >
-                    <Plus className="h-4 w-4" />
+                    <Plus className={compactLandscape ? "h-3.5 w-3.5" : "h-4 w-4"} />
                     <span>Pilih Banyak Lagu</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => folderInputRef.current?.click()}
-                    className="hidden items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-bold transition hover:opacity-85 sm:inline-flex"
+                    className={`hidden items-center gap-1.5 rounded-xl border font-bold transition hover:opacity-85 sm:inline-flex ${
+                      compactLandscape ? "px-3 py-2 text-[11px]" : "gap-2 px-4 py-2.5 text-xs"
+                    }`}
                     style={{
                       backgroundColor: "var(--bg-panel)",
                       borderColor: "var(--border-strong)",
                       color: "var(--text-main)",
                     }}
                   >
-                    <FolderPlus className="h-4 w-4" />
+                    <FolderPlus className={compactLandscape ? "h-3.5 w-3.5" : "h-4 w-4"} />
                     <span>Buka Folder</span>
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="max-h-[480px] space-y-1.5 overflow-y-auto pr-1">
+              <div
+                className={`space-y-1.5 overflow-y-auto pr-1 ${
+                  compactLandscape ? "max-h-[250px]" : "max-h-[480px]"
+                }`}
+              >
                 {queue.map((item, idx) => {
                   const isCurrent = idx === activeIndex;
                   return (

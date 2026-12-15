@@ -351,7 +351,9 @@ export default function UraiNadaPage() {
   const [isMobileClient, setIsMobileClient] = useState(false);
   const [canFullscreen, setCanFullscreen] = useState(false);
   const [landscapeActive, setLandscapeActive] = useState(false);
+  const [isShortLandscapeViewport, setIsShortLandscapeViewport] = useState(false);
   const [landscapeNote, setLandscapeNote] = useState<string | null>(null);
+  const isCompactLandscape = landscapeActive || isShortLandscapeViewport;
   const [modelCached, setModelCached] = useState(false);
   const [model6sCached, setModel6sCached] = useState(false);
   const [modelSizeLabel, setModelSizeLabel] = useState("~88 MB");
@@ -899,6 +901,25 @@ export default function UraiNadaPage() {
       setSeparationMode("4stems");
     }
   }, [engineSource, isMobileClient, separationMode]);
+
+  // Detect phone landscape viewport (works both with in-app Fullscreen Landscape & native rotation)
+  useEffect(() => {
+    const checkViewport = () => {
+      if (typeof window === "undefined") return;
+      setIsShortLandscapeViewport(
+        window.innerWidth > window.innerHeight &&
+          window.innerHeight <= 540 &&
+          window.innerWidth <= 1024
+      );
+    };
+    checkViewport();
+    window.addEventListener("resize", checkViewport);
+    window.addEventListener("orientationchange", checkViewport);
+    return () => {
+      window.removeEventListener("resize", checkViewport);
+      window.removeEventListener("orientationchange", checkViewport);
+    };
+  }, []);
 
   // Keep Mobile Landscape Fullscreen state in sync if user exits via Android Back / swipe gesture
   useEffect(() => {
@@ -3143,17 +3164,32 @@ export default function UraiNadaPage() {
       {/* VIEW 1: MODE MUDAH (Wide 2-Column Apple Bento — Zero Empty Margins)   */}
       {/* ===================================================================== */}
       {viewMode === "simple" && (
-        <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+        <main
+          className={`mx-auto w-full max-w-7xl flex-1 ${
+            isCompactLandscape
+              ? "space-y-3 py-3 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]"
+              : "space-y-6 px-4 py-6 sm:px-6 sm:py-8 lg:px-8"
+          }`}
+        >
           <section className="flex flex-col justify-between gap-2 sm:flex-row sm:items-end">
             <div>
-              <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">
+              <h1
+                className={
+                  isCompactLandscape
+                    ? "text-base font-extrabold tracking-tight"
+                    : "text-2xl font-extrabold tracking-tight sm:text-3xl"
+                }
+              >
                 Pisahkan suara penyanyi dan musik latar dengan mudah.
               </h1>
-              <p className="mt-1 text-sm sm:text-base" style={{ color: "var(--text-muted)" }}>
+              <p
+                className={isCompactLandscape ? "mt-0.5 text-[11px]" : "mt-1 text-sm sm:text-base"}
+                style={{ color: "var(--text-muted)" }}
+              >
                 Unggah lagu di sebelah kiri, lalu langsung putar, atur suara, dan unduh hasilnya di sebelah kanan.
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
+            <div className={`flex flex-wrap items-center self-start sm:self-auto ${isCompactLandscape ? "gap-2" : "gap-3"}`}>
               {localHistory.length + history.length > 0 && (
                 <button
                   type="button"
@@ -3161,7 +3197,9 @@ export default function UraiNadaPage() {
                     handleViewModeChange("pro");
                     setWorkspaceView("library");
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition"
+                  className={`inline-flex items-center gap-1.5 rounded-lg border font-bold transition ${
+                    isCompactLandscape ? "px-2 py-1 text-[11px]" : "px-2.5 py-1 text-xs"
+                  }`}
                   style={{
                     backgroundColor: "var(--bg-panel)",
                     borderColor: "var(--border-subtle)",
@@ -3175,7 +3213,9 @@ export default function UraiNadaPage() {
               <button
                 type="button"
                 onClick={() => handleViewModeChange("playlist")}
-                className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold transition"
+                className={`inline-flex items-center gap-1.5 rounded-lg border font-bold transition ${
+                  isCompactLandscape ? "px-2 py-1 text-[11px]" : "px-2.5 py-1 text-xs"
+                }`}
                 style={{
                   backgroundColor: "var(--bg-panel)",
                   borderColor: "var(--border-subtle)",
@@ -3188,7 +3228,9 @@ export default function UraiNadaPage() {
               <button
                 type="button"
                 onClick={() => handleViewModeChange("pro")}
-                className="text-xs font-bold underline underline-offset-4 sm:text-sm"
+                className={`font-bold underline underline-offset-4 ${
+                  isCompactLandscape ? "text-[11px]" : "text-xs sm:text-sm"
+                }`}
                 style={{ color: "var(--accent)" }}
               >
                 Buka Mode Studio (EQ, Reverb, Potong)
@@ -3196,10 +3238,20 @@ export default function UraiNadaPage() {
             </div>
           </section>
 
-          <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+          <div
+            className={`grid items-start ${
+              isCompactLandscape
+                ? "grid-cols-12 gap-3"
+                : "grid-cols-1 gap-6 lg:grid-cols-12"
+            }`}
+          >
             {/* LEFT COLUMN (5 cols): Langkah 1 — Pilih Lagu & Tujuan */}
             <section
-              className="space-y-4 rounded-3xl border p-5 sm:p-6 lg:col-span-5"
+              className={`border ${
+                isCompactLandscape
+                  ? "col-span-5 space-y-2.5 rounded-2xl p-3.5"
+                  : "space-y-4 rounded-3xl p-5 sm:p-6 lg:col-span-5"
+              }`}
               style={{
                 backgroundColor: "var(--bg-panel)",
                 borderColor: "var(--border-subtle)",
@@ -3226,30 +3278,34 @@ export default function UraiNadaPage() {
                     openLocalFilePicker();
                   }
                 }}
-                className="flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-5 py-7 text-center transition"
+                className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed text-center transition ${
+                  isCompactLandscape ? "px-3 py-3.5" : "px-5 py-7"
+                }`}
                 style={{
                   backgroundColor: "var(--bg-canvas)",
                   borderColor: uploadedFile ? "var(--accent)" : "var(--border-strong)",
                 }}
               >
                 <div
-                  className="mb-2.5 flex h-11 w-11 items-center justify-center rounded-2xl"
+                  className={`flex items-center justify-center ${
+                    isCompactLandscape ? "mb-1.5 h-8 w-8 rounded-xl" : "mb-2.5 h-11 w-11 rounded-2xl"
+                  }`}
                   style={{ backgroundColor: "var(--accent-soft)", color: "var(--accent)" }}
                 >
-                  <Upload className="h-5 w-5" />
+                  <Upload className={isCompactLandscape ? "h-4 w-4" : "h-5 w-5"} />
                 </div>
 
                 {uploadedFile ? (
                   <>
-                    <p className="max-w-full truncate text-sm font-bold">{uploadedFile.name}</p>
-                    <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+                    <p className={`max-w-full truncate font-bold ${isCompactLandscape ? "text-xs" : "text-sm"}`}>{uploadedFile.name}</p>
+                    <p className={`mt-0.5 ${isCompactLandscape ? "text-[11px]" : "mt-1 text-xs"}`} style={{ color: "var(--text-muted)" }}>
                       {(uploadedFile.size / (1024 * 1024)).toFixed(2)} MB · Klik untuk ganti lagu
                     </p>
                   </>
                 ) : (
                   <>
-                    <p className="text-sm font-bold sm:text-base">Pilih file lagu atau seret ke sini</p>
-                    <p className="mt-1 text-xs" style={{ color: "var(--text-muted)" }}>
+                    <p className={`font-bold ${isCompactLandscape ? "text-xs" : "text-sm sm:text-base"}`}>Pilih file lagu atau seret ke sini</p>
+                    <p className={isCompactLandscape ? "mt-0.5 text-[11px]" : "mt-1 text-xs"} style={{ color: "var(--text-muted)" }}>
                       MP3, WAV, FLAC, OGG, M4A (maks. 50 MB)
                     </p>
                   </>
@@ -3343,7 +3399,9 @@ export default function UraiNadaPage() {
                   type="button"
                   onClick={startSeparation}
                   disabled={isBusy}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl px-5 py-3.5 text-sm font-bold transition disabled:opacity-50"
+                  className={`inline-flex w-full items-center justify-center gap-2 font-bold transition disabled:opacity-50 ${
+                    isCompactLandscape ? "rounded-xl px-4 py-2.5 text-xs" : "rounded-2xl px-5 py-3.5 text-sm"
+                  }`}
                   style={
                     uploadedFile && projectSource === "LOKAL"
                       ? { backgroundColor: "var(--accent)", color: "#ffffff" }
@@ -3454,7 +3512,11 @@ export default function UraiNadaPage() {
 
             {/* RIGHT COLUMN (7 cols): Langkah 2 — Pemutar, Slider Track & Unduh */}
             <section
-              className="space-y-5 rounded-3xl border p-5 sm:p-6 lg:col-span-7"
+              className={`border ${
+                isCompactLandscape
+                  ? "col-span-7 space-y-3 rounded-2xl p-3.5"
+                  : "space-y-5 rounded-3xl p-5 sm:p-6 lg:col-span-7"
+              }`}
               style={{
                 backgroundColor: "var(--bg-panel)",
                 borderColor: "var(--border-subtle)",
@@ -6329,6 +6391,7 @@ export default function UraiNadaPage() {
           ref={playlistPlayerRef}
           theme={theme}
           palette={palette}
+          compactLandscape={isCompactLandscape}
           onBeforePlay={handlePlaylistBeforePlay}
           onQueueCountChange={setPlaylistQueueCount}
           onPlayingChange={setPlaylistPlaying}
