@@ -95,6 +95,14 @@ const STRUCTURED_DATA = {
   "@context": "https://schema.org",
   "@graph": [
     {
+      "@type": "WebSite",
+      "@id": `${SITE_URL}/#website`,
+      name: "UraiNada",
+      alternateName: ["Urai Nada", "Nada Urai"],
+      url: `${SITE_URL}/`,
+      inLanguage: "id",
+    },
+    {
       "@type": "WebApplication",
       name: "UraiNada",
       alternateName: ["Urai Nada", "Nada Urai", "UraiNada Vocal Remover"],

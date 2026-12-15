@@ -3,6 +3,9 @@
 > UraiNada (Urai Nada) is a free, no-login web application for AI vocal and music stem separation (2, 4, and 6 tracks powered by HTDemucs) and a real-time local playlist audio effects player (Slowed + Reverb, Nightcore, Bass Boost, Lo-Fi, Concert, 3-Band EQ, Pitch, and Tempo). Built by ben_dev (Benedichtus Riwanta Widoro).
 
 - Website: https://urainada.bened.web.id
+- AI Vocal Separator Guide: https://urainada.bened.web.id/pemisah-vokal
+- Slowed + Reverb Playlist Guide: https://urainada.bened.web.id/slowed-reverb
+- About & Philosophy: https://urainada.bened.web.id/tentang
 - Source Repository: https://github.com/BenedichtusRW/urainada
 - Developer: https://github.com/BenedichtusRW
 - Support Developer (Server AI / VPS): https://sociabuzz.com/benedichtus

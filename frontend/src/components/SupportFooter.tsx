@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { Coffee } from "lucide-react";
 
 export const GITHUB_PROFILE_URL = "https://github.com/BenedichtusRW";
@@ -14,6 +15,27 @@ export default function SupportFooter() {
         color: "var(--text-faint)",
       }}
     >
+      <nav
+        aria-label="Tautan Fitur UraiNada"
+        className="mb-2 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 text-[11px] font-semibold"
+        style={{ color: "var(--text-muted)" }}
+      >
+        <Link href="/pemisah-vokal" className="underline-offset-4 transition hover:underline">
+          Pemisah Vokal AI
+        </Link>
+        <span aria-hidden="true" style={{ color: "var(--border-strong)" }}>
+          ·
+        </span>
+        <Link href="/slowed-reverb" className="underline-offset-4 transition hover:underline">
+          Slowed + Reverb Playlist
+        </Link>
+        <span aria-hidden="true" style={{ color: "var(--border-strong)" }}>
+          ·
+        </span>
+        <Link href="/tentang" className="underline-offset-4 transition hover:underline">
+          Tentang UraiNada
+        </Link>
+      </nav>
       <p className="leading-relaxed">
         UraiNada · Gratis &amp; Tanpa Login · Pemisah Vokal AI &amp; Pemutar Efek Audio
       </p>

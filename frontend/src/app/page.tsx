@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import {
   Activity,
   CheckCircle2,
@@ -790,8 +791,18 @@ export default function UraiNadaPage() {
       if (savedPalette === "indigo" || savedPalette === "teal" || savedPalette === "gold") {
         setPalette(savedPalette);
       }
+      const modeParam =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("mode")?.toLowerCase()
+          : null;
       const savedView = localStorage.getItem(VIEW_KEY) as ViewMode | null;
-      if (savedView === "simple" || savedView === "pro" || savedView === "playlist") {
+      if (modeParam === "playlist") {
+        setViewMode("playlist");
+      } else if (modeParam === "studio" || modeParam === "pro") {
+        setViewMode("pro");
+      } else if (modeParam === "mudah" || modeParam === "simple") {
+        setViewMode("simple");
+      } else if (savedView === "simple" || savedView === "pro" || savedView === "playlist") {
         setViewMode(savedView);
       } else if (typeof window !== "undefined" && window.innerWidth < 768) {
         setViewMode("simple");
@@ -4629,6 +4640,24 @@ export default function UraiNadaPage() {
                             </div>
                           </div>
                         )}
+
+                        <nav
+                          aria-label="Panduan Fitur UraiNada"
+                          className="mt-6 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] font-semibold"
+                          style={{ color: "var(--text-faint)" }}
+                        >
+                          <Link href="/pemisah-vokal" className="underline-offset-4 transition hover:underline">
+                            Pemisah Vokal AI
+                          </Link>
+                          <span aria-hidden="true">·</span>
+                          <Link href="/slowed-reverb" className="underline-offset-4 transition hover:underline">
+                            Slowed + Reverb Playlist
+                          </Link>
+                          <span aria-hidden="true">·</span>
+                          <Link href="/tentang" className="underline-offset-4 transition hover:underline">
+                            Tentang UraiNada
+                          </Link>
+                        </nav>
 
                         {publicStats && (
                           <div
