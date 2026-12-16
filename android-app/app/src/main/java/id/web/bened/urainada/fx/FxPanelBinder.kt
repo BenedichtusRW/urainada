@@ -19,6 +19,10 @@ class FxPanelBinder(
     private val context: Context,
     private val root: View
 ) {
+    private val fxGridContainer: LinearLayout = root.findViewById(R.id.fxGridContainer)
+    private val fxColLeft: LinearLayout = root.findViewById(R.id.fxColLeft)
+    private val fxColRight: LinearLayout = root.findViewById(R.id.fxColRight)
+
     private val tvRateBadge: TextView = root.findViewById(R.id.tvRateBadge)
     private val btnCompare: TextView = root.findViewById(R.id.btnCompareOriginal)
     private val btnReset: TextView = root.findViewById(R.id.btnResetFx)
@@ -66,6 +70,48 @@ class FxPanelBinder(
     }
 
     private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
+
+    /**
+     * Switches cleanly between 1-column Portrait and side-by-side 2-column Landscape Studio console
+     * (used identically by both MainActivity and the Floating Overlay Panel).
+     */
+    fun setLandscapeLayout(isLandscape: Boolean) {
+        if (isLandscape) {
+            fxGridContainer.orientation = LinearLayout.HORIZONTAL
+            fxColLeft.layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                marginEnd = dp(9)
+                topMargin = 0
+            }
+            fxColRight.layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1.08f
+            ).apply {
+                marginEnd = 0
+                topMargin = 0
+            }
+        } else {
+            fxGridContainer.orientation = LinearLayout.VERTICAL
+            fxColLeft.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = 0
+                topMargin = 0
+            }
+            fxColRight.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = 0
+                topMargin = dp(9)
+            }
+        }
+    }
 
     private fun makePillBg(fillColor: Int, strokeColor: Int, radiusDp: Int = 10): GradientDrawable {
         return GradientDrawable().apply {

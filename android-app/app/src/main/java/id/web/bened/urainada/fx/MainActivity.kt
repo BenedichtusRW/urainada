@@ -6,6 +6,7 @@ import android.app.DownloadManager
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -50,8 +51,11 @@ class MainActivity : AppCompatActivity() {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 
+    private lateinit var topHeaderBar: View
     private lateinit var panelFxTab: View
     private lateinit var panelBrowserTab: View
+    private lateinit var browserChromeContainer: View
+    private lateinit var btnToggleBrowserBars: TextView
     private lateinit var tabFx: TextView
     private lateinit var tabBrowser: TextView
     private lateinit var btnLandscape: TextView
@@ -73,6 +77,7 @@ class MainActivity : AppCompatActivity() {
 
     private var activeTab = 0 // 0 = Kontrol FX, 1 = Browser Musik
     private var browserLoadedOnce = false
+    private var browserBarsHidden = false
     private var pendingBubbleAfterPermission = false
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
 
@@ -139,6 +144,7 @@ class MainActivity : AppCompatActivity() {
 
         val initial = FxRepository.getState()
         applyOrientation(initial.landscapeMode)
+        applyResponsiveLayout(isCurrentScreenLandscape())
         renderState(initial)
         selectTab(0)
 
@@ -151,13 +157,19 @@ class MainActivity : AppCompatActivity() {
         FloatingFxService.addServiceStateListener(serviceStateListener)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyResponsiveLayout(newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE)
+    }
+
     override fun onResume() {
         super.onResume()
         if (pendingBubbleAfterPermission && Settings.canDrawOverlays(this)) {
             pendingBubbleAfterPermission = false
             FloatingFxService.startWithBubble(this)
-            Toast.makeText(this, "Bola Mengambang UraiNada FX aktif!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Panel Mengambang UraiNada FX aktif!", Toast.LENGTH_SHORT).show()
         }
+        applyResponsiveLayout(isCurrentScreenLandscape())
         renderServiceStatus(FxRepository.getState())
     }
 
@@ -191,9 +203,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isCurrentScreenLandscape(): Boolean {
+        val dm = resources.displayMetrics
+        return resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+            dm.widthPixels > dm.heightPixels
+    }
+
+    private fun applyResponsiveLayout(isLandscape: Boolean) {
+        // Slimmer top bar in landscape so Browser & Controls get maximum vertical breathing room
+        val lp = topHeaderBar.layoutParams
+        lp.height = dp(if (isLandscape) 38 else 48)
+        topHeaderBar.layoutParams = lp
+
+        tabFx.text = if (isLandscape) "Kontrol FX" else "Kontrol"
+        fxBinder.setLandscapeLayout(isLandscape)
+
+        // Update Browser bar collapse button visibility & state
+        renderBrowserChromeToggle(FxRepository.getState().palette)
+    }
+
     private fun bindViews() {
+        topHeaderBar = findViewById(R.id.topHeaderBar)
         panelFxTab = findViewById(R.id.panelFxTab)
         panelBrowserTab = findViewById(R.id.panelBrowserTab)
+        browserChromeContainer = findViewById(R.id.browserChromeContainer)
+        btnToggleBrowserBars = findViewById(R.id.btnToggleBrowserBars)
         tabFx = findViewById(R.id.tabFx)
         tabBrowser = findViewById(R.id.tabBrowser)
         btnLandscape = findViewById(R.id.btnLandscape)
@@ -228,10 +262,16 @@ class MainActivity : AppCompatActivity() {
             FxRepository.update(this) { it.copy(palette = PaletteTheme.TEAL) }
         }
 
+        btnToggleBrowserBars.setOnClickListener {
+            browserBarsHidden = !browserBarsHidden
+            renderBrowserChromeToggle(FxRepository.getState().palette)
+        }
+
         btnLandscape.setOnClickListener {
             val next = !FxRepository.getState().landscapeMode
             FxRepository.update(this) { it.copy(landscapeMode = next) }
             applyOrientation(next)
+            applyResponsiveLayout(next)
         }
 
         btnMainPower.setOnClickListener {
@@ -334,7 +374,7 @@ class MainActivity : AppCompatActivity() {
             pendingBubbleAfterPermission = true
             Toast.makeText(
                 this,
-                "Izinkan 'Tampilkan di atas aplikasi lain' untuk memunculkan Bola UraiNada FX.",
+                "Izinkan 'Tampilkan di atas aplikasi lain' untuk memunculkan Panel Mengambang UraiNada FX.",
                 Toast.LENGTH_LONG
             ).show()
             val intent = Intent(
@@ -364,6 +404,22 @@ class MainActivity : AppCompatActivity() {
             loadUrlInBrowser(URL_YT_MUSIC)
         }
         renderTabButtons(FxRepository.getState().palette)
+        renderBrowserChromeToggle(FxRepository.getState().palette)
+    }
+
+    private fun renderBrowserChromeToggle(pal: PaletteTheme) {
+        val onBrowser = activeTab == 1
+        btnToggleBrowserBars.visibility = if (onBrowser) View.VISIBLE else View.GONE
+        browserChromeContainer.visibility = if (onBrowser && !browserBarsHidden) View.VISIBLE else View.GONE
+        if (browserBarsHidden) {
+            btnToggleBrowserBars.text = "Bar"
+            btnToggleBrowserBars.background = makePillBg(pal.accentColor, pal.accentColor, 8)
+            btnToggleBrowserBars.setTextColor(Color.WHITE)
+        } else {
+            btnToggleBrowserBars.text = "Penuh"
+            btnToggleBrowserBars.background = makePillBg(Color.parseColor("#1E2128"), Color.parseColor("#252932"), 8)
+            btnToggleBrowserBars.setTextColor(Color.parseColor("#9CA3AF"))
+        }
     }
 
     private fun renderTabButtons(pal: PaletteTheme) {
@@ -593,6 +649,7 @@ class MainActivity : AppCompatActivity() {
         val textMuted = Color.parseColor("#9CA3AF")
 
         renderTabButtons(pal)
+        renderBrowserChromeToggle(pal)
         fxBinder.render(state)
 
         // Palette swatch circles
@@ -658,18 +715,18 @@ class MainActivity : AppCompatActivity() {
         val bubbleOn = FloatingFxService.isBubbleVisible
         val target = AudioDspManager.getActiveTargetLabel()
         tvMainStatus.text = when {
-            bubbleOn && state.enabled -> "Bola Aktif · $target"
-            bubbleOn -> "Bola Aktif · Pilih preset untuk mulai efek"
+            bubbleOn && state.enabled -> "Panel Mengambang Aktif · $target"
+            bubbleOn -> "Panel Mengambang Aktif · Pilih preset untuk mulai efek"
             state.enabled -> "DSP Aktif · $target"
-            else -> "Siap dipakai di atas Spotify, YouTube, YT Music & TikTok"
+            else -> "Tombol pintas di atas Spotify, YouTube, YT Music & TikTok"
         }
 
         if (bubbleOn) {
-            btnToggleBubble.text = "Sembunyikan Bola Mengambang"
+            btnToggleBubble.text = "Sembunyikan Panel Mengambang"
             btnToggleBubble.background = makePillBg(pal.accentSoftColor, pal.accentColor, 11)
             btnToggleBubble.setTextColor(pal.accentTextColor)
         } else {
-            btnToggleBubble.text = "Aktifkan Bola Mengambang"
+            btnToggleBubble.text = "Tampilkan Panel Mengambang"
             btnToggleBubble.background = makePillBg(pal.accentColor, pal.accentColor, 11)
             btnToggleBubble.setTextColor(Color.WHITE)
         }

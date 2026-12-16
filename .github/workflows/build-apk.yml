@@ -57,24 +57,27 @@ jobs:
           if [ ! -f "$APK_SRC" ]; then
             APK_SRC=$(find android-app/app/build/outputs/apk/release -name "*.apk" | head -n 1)
           fi
-          cp "$APK_SRC" "UraiNada-FX-v1.0.0.apk"
-          ls -lh "UraiNada-FX-v1.0.0.apk"
+          cp "$APK_SRC" "UraiNada-FX-v1.0.1.apk"
+          ls -lh "UraiNada-FX-v1.0.1.apk"
 
       - name: Upload APK build artifact
         uses: actions/upload-artifact@v4
         with:
           name: UraiNada-FX-Android-APK
-          path: UraiNada-FX-v1.0.0.apk
+          path: UraiNada-FX-v1.0.1.apk
           retention-days: 30
 
       - name: Publish APK to GitHub Release (android-latest)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          NOTES="Aplikasi Android Native Kotlin resmi UraiNada FX v1.0.1 (100% Lokal, Rp 0): Panel Mengambang adaptif Portrait & 2-Kolom Landscape di atas Spotify/YouTube/TikTok (EQ 3-Band, 5 Preset EQ, Bass Boost, Konser/Reverb, Limiter) + Mini-Browser Musik (YouTube Music, YouTube, SoundCloud, URL bebas) dengan Slowed + Reverb, Nightcore, Mode Desktop, Kunci Landscape Native, tombol Penuh/Bar, dan Putar di Latar Belakang saat layar mati."
           if gh release view android-latest >/dev/null 2>&1; then
-            gh release upload android-latest "UraiNada-FX-v1.0.0.apk" --clobber
+            gh release delete-asset android-latest "UraiNada-FX-v1.0.0.apk" --yes >/dev/null 2>&1 || true
+            gh release edit android-latest --title "UraiNada FX Android v1.0.1" --notes "$NOTES"
+            gh release upload android-latest "UraiNada-FX-v1.0.1.apk" --clobber
           else
-            gh release create android-latest "UraiNada-FX-v1.0.0.apk" \
-              --title "UraiNada FX Android v1.0.0" \
-              --notes "Aplikasi Android Native Kotlin resmi UraiNada FX (100% Lokal, Rp 0): Bola Mengambang di atas Spotify/YouTube/TikTok (EQ 3-Band, 5 Preset EQ, Bass Boost, Konser/Reverb, Limiter) + Mini-Browser Musik (YouTube Music, YouTube, SoundCloud, URL bebas) dengan Slowed + Reverb, Nightcore, Mode Desktop, Kunci Landscape Native, dan Putar di Latar Belakang saat layar mati."
+            gh release create android-latest "UraiNada-FX-v1.0.1.apk" \
+              --title "UraiNada FX Android v1.0.1" \
+              --notes "$NOTES"
           fi

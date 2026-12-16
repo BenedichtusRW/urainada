@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
@@ -16,22 +17,24 @@ import android.media.audiofx.AudioEffect
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.util.DisplayMetrics
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlin.math.abs
 
 /**
- * Foreground mediaPlayback service that powers:
+ * Foreground mediaPlayback service powering:
  * 1) Native Android global/session Audio DSP (EQ, Bass Boost, Reverb, Limiter)
- * 2) Draggable D1 floating bubble overlay over Spotify / YouTube / TikTok / any app
- * 3) Expandable Obsidian FX mini-panel with collapse (-) and stop (X) controls
+ * 2) Draggable D1 floating button overlay over Spotify / YouTube / TikTok / any app
+ * 3) Responsive Portrait (1-col) & Landscape (2-col) floating panel with collapse (-) & stop (X)
  * 4) Background playback keep-alive when screen locks
  */
 class FloatingFxService : Service() {
@@ -95,6 +98,7 @@ class FloatingFxService : Service() {
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var panelView: View? = null
     private var panelParams: WindowManager.LayoutParams? = null
+    private var panelScrollView: ScrollView? = null
     private var panelBinder: FxPanelBinder? = null
     private var panelPowerBtn: TextView? = null
     private var panelStatusTv: TextView? = null
@@ -118,7 +122,6 @@ class FloatingFxService : Service() {
         createNotificationChannel()
         startAsForeground(FxRepository.getState())
 
-        // Register runtime AudioEffect session receiver so Spotify / YouTube Music sessions attach reliably
         if (!receiverRegistered) {
             val filter = IntentFilter().apply {
                 addAction(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
@@ -139,6 +142,11 @@ class FloatingFxService : Service() {
         notifyServiceState()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        reclampOverlaysForCurrentScreen()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP_ALL -> {
@@ -157,7 +165,7 @@ class FloatingFxService : Service() {
                 }
             }
             ACTION_START_AUDIO_ONLY, null -> {
-                // Keep foreground audio DSP + background playback alive without forcing bubble
+                // Keep foreground audio DSP + background playback alive without forcing overlay
             }
         }
         AudioDspManager.applyState(FxRepository.getState())
@@ -178,6 +186,13 @@ class FloatingFxService : Service() {
         isBubbleVisible = false
         notifyServiceState()
         super.onDestroy()
+    }
+
+    private fun screenMetrics(): DisplayMetrics = resources.displayMetrics
+
+    private fun isLandscapeScreen(): Boolean {
+        val dm = screenMetrics()
+        return dm.widthPixels > dm.heightPixels
     }
 
     private fun createNotificationChannel() {
@@ -260,6 +275,7 @@ class FloatingFxService : Service() {
         if (bubbleView != null) {
             bubbleView?.visibility = View.VISIBLE
             isBubbleVisible = true
+            reclampOverlaysForCurrentScreen()
             notifyServiceState()
             return
         }
@@ -268,18 +284,19 @@ class FloatingFxService : Service() {
         val view = inflater.inflate(R.layout.overlay_bubble, null)
         bubbleStatusDot = view.findViewById(R.id.bubbleStatusDot)
 
-        val dm = resources.displayMetrics
+        val dm = screenMetrics()
+        val bubbleSize = dp(52)
         val params = WindowManager.LayoutParams(
-            dp(54),
-            dp(54),
+            bubbleSize,
+            bubbleSize,
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dm.widthPixels - dp(66)
-            y = (dm.heightPixels * 0.36f).toInt()
+            x = dm.widthPixels - bubbleSize - dp(12)
+            y = (dm.heightPixels * 0.34f).toInt().coerceIn(dp(24), (dm.heightPixels - bubbleSize - dp(32)).coerceAtLeast(dp(24)))
         }
 
         var startX = 0
@@ -289,6 +306,9 @@ class FloatingFxService : Service() {
         var moved = false
 
         view.setOnTouchListener { _, event ->
+            val curDm = screenMetrics()
+            val maxX = (curDm.widthPixels - bubbleSize).coerceAtLeast(0)
+            val maxY = (curDm.heightPixels - bubbleSize - dp(24)).coerceAtLeast(dp(20))
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = params.x
@@ -302,8 +322,8 @@ class FloatingFxService : Service() {
                     val dx = (event.rawX - touchX).toInt()
                     val dy = (event.rawY - touchY).toInt()
                     if (abs(dx) > dp(6) || abs(dy) > dp(6)) moved = true
-                    params.x = (startX + dx).coerceIn(0, dm.widthPixels - dp(54))
-                    params.y = (startY + dy).coerceIn(dp(24), dm.heightPixels - dp(96))
+                    params.x = (startX + dx).coerceIn(0, maxX)
+                    params.y = (startY + dy).coerceIn(dp(16), maxY)
                     runCatching { wm.updateViewLayout(view, params) }
                     true
                 }
@@ -311,9 +331,8 @@ class FloatingFxService : Service() {
                     if (!moved) {
                         toggleExpandedPanel()
                     } else {
-                        // Snap cleanly to nearest left or right screen edge
-                        val mid = dm.widthPixels / 2
-                        params.x = if (params.x + dp(27) < mid) dp(10) else dm.widthPixels - dp(64)
+                        val mid = curDm.widthPixels / 2
+                        params.x = if (params.x + bubbleSize / 2 < mid) dp(10) else (maxX - dp(10)).coerceAtLeast(0)
                         runCatching { wm.updateViewLayout(view, params) }
                     }
                     true
@@ -340,6 +359,56 @@ class FloatingFxService : Service() {
         }
     }
 
+    private fun applyPanelDimensions(params: WindowManager.LayoutParams) {
+        val dm = screenMetrics()
+        val isLand = dm.widthPixels > dm.heightPixels
+        val targetWidth = if (isLand) {
+            minOf(dp(580), dm.widthPixels - dp(28))
+        } else {
+            minOf(dp(336), dm.widthPixels - dp(20))
+        }
+        val scrollHeight = if (isLand) {
+            (dm.heightPixels - dp(116)).coerceIn(dp(140), dp(260))
+        } else {
+            (dm.heightPixels * 0.60f).toInt().coerceIn(dp(220), dp(410))
+        }
+
+        params.width = targetWidth
+        params.y = if (isLand) dp(10) else dp(44)
+        params.x = 0
+
+        panelScrollView?.let { sv ->
+            val lp = sv.layoutParams
+            lp.height = scrollHeight
+            sv.layoutParams = lp
+        }
+        panelBinder?.setLandscapeLayout(isLand)
+    }
+
+    private fun reclampOverlaysForCurrentScreen() {
+        val wm = windowManager ?: return
+        val dm = screenMetrics()
+        val bubbleSize = dp(52)
+
+        val bView = bubbleView
+        val bParams = bubbleParams
+        if (bView != null && bParams != null) {
+            val maxX = (dm.widthPixels - bubbleSize).coerceAtLeast(0)
+            val maxY = (dm.heightPixels - bubbleSize - dp(24)).coerceAtLeast(dp(16))
+            val onLeft = bParams.x + bubbleSize / 2 < dm.widthPixels / 2
+            bParams.x = if (onLeft) dp(10) else (maxX - dp(10)).coerceAtLeast(0)
+            bParams.y = bParams.y.coerceIn(dp(16), maxY)
+            runCatching { wm.updateViewLayout(bView, bParams) }
+        }
+
+        val pView = panelView
+        val pParams = panelParams
+        if (pView != null && pParams != null) {
+            applyPanelDimensions(pParams)
+            runCatching { wm.updateViewLayout(pView, pParams) }
+        }
+    }
+
     private fun showExpandedPanel() {
         val wm = windowManager ?: return
         if (panelView != null) return
@@ -349,6 +418,7 @@ class FloatingFxService : Service() {
         val view = inflater.inflate(R.layout.overlay_panel, null)
         val binder = FxPanelBinder(themedCtx, view)
         panelBinder = binder
+        panelScrollView = view.findViewById(R.id.overlayScrollView)
         panelPowerBtn = view.findViewById(R.id.btnOverlayPower)
         panelStatusTv = view.findViewById(R.id.tvOverlayStatus)
 
@@ -370,10 +440,8 @@ class FloatingFxService : Service() {
             )
         }
 
-        val dm = resources.displayMetrics
-        val panelWidth = minOf(dp(326), dm.widthPixels - dp(24))
         val params = WindowManager.LayoutParams(
-            panelWidth,
+            dp(336),
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -381,16 +449,20 @@ class FloatingFxService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(56)
         }
 
-        // Allow dragging the floating panel by its top header bar
+        applyPanelDimensions(params)
+
+        // Allow dragging the floating panel cleanly inside current screen bounds
         val dragHandle = view.findViewById<View>(R.id.overlayDragHandle)
         var startX = 0
         var startY = 0
         var touchX = 0f
         var touchY = 0f
         dragHandle.setOnTouchListener { _, event ->
+            val curDm = screenMetrics()
+            val maxY = (curDm.heightPixels - dp(120)).coerceAtLeast(dp(10))
+            val halfSpanX = ((curDm.widthPixels - params.width) / 2).coerceAtLeast(0)
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = params.x
@@ -400,8 +472,8 @@ class FloatingFxService : Service() {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = startX + (event.rawX - touchX).toInt()
-                    params.y = (startY + (event.rawY - touchY).toInt()).coerceIn(dp(20), dm.heightPixels - dp(160))
+                    params.x = (startX + (event.rawX - touchX).toInt()).coerceIn(-halfSpanX, halfSpanX)
+                    params.y = (startY + (event.rawY - touchY).toInt()).coerceIn(dp(6), maxY)
                     runCatching { wm.updateViewLayout(view, params) }
                     true
                 }
@@ -423,10 +495,12 @@ class FloatingFxService : Service() {
         panelView?.let { runCatching { wm.removeView(it) } }
         panelView = null
         panelParams = null
+        panelScrollView = null
         panelBinder = null
         panelPowerBtn = null
         panelStatusTv = null
         bubbleView?.visibility = View.VISIBLE
+        reclampOverlaysForCurrentScreen()
     }
 
     private fun removeOverlayViews() {
@@ -435,6 +509,7 @@ class FloatingFxService : Service() {
         bubbleView?.let { runCatching { wm?.removeView(it) } }
         panelView = null
         panelParams = null
+        panelScrollView = null
         panelBinder = null
         panelPowerBtn = null
         panelStatusTv = null

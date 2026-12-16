@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/overlayPanelRoot"
-    android:layout_width="326dp"
+    android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:background="@drawable/bg_floating_panel"
     android:elevation="14dp"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:padding="11dp">
 
     <!-- Floating Panel Header -->
     <LinearLayout
@@ -15,11 +15,11 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingBottom="10dp">
+        android:paddingBottom="8dp">
 
         <ImageView
-            android:layout_width="26dp"
-            android:layout_height="26dp"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
             android:contentDescription="Logo UraiNada"
             android:src="@drawable/ic_urainada_logo" />
 
@@ -33,9 +33,10 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="UraiNada FX"
+                android:singleLine="true"
+                android:text="Panel Mengambang · UraiNada FX"
                 android:textColor="@color/text_main"
-                android:textSize="13sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -43,22 +44,23 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
-                android:maxLines="1"
+                android:singleLine="true"
                 android:text="Audio Global HP"
                 android:textColor="@color/status_emerald"
-                android:textSize="10sp" />
+                android:textSize="9.5sp" />
         </LinearLayout>
 
         <TextView
             android:id="@+id/btnOverlayPower"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/bg_pill"
             android:clickable="true"
             android:focusable="true"
             android:paddingHorizontal="9dp"
-            android:paddingVertical="5dp"
+            android:paddingVertical="4dp"
+            android:singleLine="true"
             android:text="Aktif"
             android:textColor="@color/text_main"
             android:textSize="10sp"
@@ -66,9 +68,9 @@
 
         <TextView
             android:id="@+id/btnOverlayCollapse"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginEnd="5dp"
+            android:layout_width="26dp"
+            android:layout_height="26dp"
+            android:layout_marginEnd="4dp"
             android:background="@drawable/bg_pill"
             android:clickable="true"
             android:focusable="true"
@@ -80,22 +82,23 @@
 
         <TextView
             android:id="@+id/btnOverlayClose"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
+            android:layout_width="26dp"
+            android:layout_height="26dp"
             android:background="@drawable/bg_pill"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
             android:text="X"
             android:textColor="@color/danger_red"
-            android:textSize="11sp"
+            android:textSize="10.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Scrollable Controls (fits comfortably on portrait & landscape phones) -->
+    <!-- Scrollable Controls: height dynamically bounded in FloatingFxService for Portrait & Landscape -->
     <ScrollView
+        android:id="@+id/overlayScrollView"
         android:layout_width="match_parent"
-        android:layout_height="380dp"
+        android:layout_height="280dp"
         android:fadeScrollbars="false">
 
         <include layout="@layout/view_fx_controls" />
@@ -105,7 +108,7 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="7dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
@@ -113,6 +116,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:singleLine="true"
             android:text="100% Lokal · Rp 0"
             android:textColor="@color/text_faint"
             android:textSize="10sp" />
@@ -123,10 +127,11 @@
             android:layout_height="wrap_content"
             android:clickable="true"
             android:focusable="true"
-            android:paddingVertical="4dp"
+            android:paddingVertical="3dp"
+            android:singleLine="true"
             android:text="Buka Browser Musik"
             android:textColor="@color/accent_gold_text"
-            android:textSize="11sp"
+            android:textSize="10.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>
