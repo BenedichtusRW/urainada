@@ -21,6 +21,7 @@ import {
   Pause,
   Play,
   Plus,
+  Puzzle,
   Repeat,
   Repeat1,
   RotateCcw,
@@ -159,6 +160,7 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
     const [shuffle, setShuffle] = useState(false);
     const [repeatMode, setRepeatMode] = useState<RepeatMode>("all");
     const [fx, setFx] = useState<PlaylistFxState>({ ...DEFAULT_PLAYLIST_FX });
+    const [bypassFx, setBypassFx] = useState(false);
     const [exportFormat, setExportFormat] = useState<ExportFormat>("mp3");
     const [exportingItemId, setExportingItemId] = useState<string | null>(null);
     const [singleExportProgress, setSingleExportProgress] = useState<{
@@ -551,10 +553,28 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
       };
     }, [queue]);
 
-    // Sync DSP parameters live
+    // Sync DSP parameters live (editing any effect automatically exits temporary Original compare)
     useEffect(() => {
+      setBypassFx(false);
+      engineRef.current?.setBypass(false);
       engineRef.current?.setFx(fx);
     }, [fx]);
+
+    useEffect(() => {
+      engineRef.current?.setBypass(bypassFx);
+    }, [bypassFx]);
+
+    const hasActiveFx = useMemo(
+      () =>
+        Math.abs(fx.speed - 1) > 0.005 ||
+        Math.abs(fx.pitch) > 0.05 ||
+        !fx.preservesPitch ||
+        fx.bass !== 0 ||
+        fx.mid !== 0 ||
+        fx.treble !== 0 ||
+        fx.reverbWet > 0.005,
+      [fx]
+    );
 
     useEffect(() => {
       engineRef.current?.setVolume(muted ? 0 : volume);
@@ -1297,9 +1317,27 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
                     {effectiveRate.toFixed(2)}x ·{" "}
                     {effectivePitch > 0 ? `+${effectivePitch}` : effectivePitch} st
                   </span>
+                  {(hasActiveFx || bypassFx) && (
+                    <button
+                      type="button"
+                      onClick={() => setBypassFx((prev) => !prev)}
+                      title="Bandingkan suara asli tanpa menghapus setelan efekmu"
+                      className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition hover:opacity-85"
+                      style={{
+                        backgroundColor: bypassFx ? "var(--accent)" : "var(--bg-subtle)",
+                        borderColor: bypassFx ? "var(--accent)" : "var(--border-subtle)",
+                        color: bypassFx ? "#ffffff" : "var(--text-main)",
+                      }}
+                    >
+                      <span>{bypassFx ? "Sedang Asli" : "Bandingkan Asli"}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => setFx({ ...DEFAULT_PLAYLIST_FX })}
+                    onClick={() => {
+                      setBypassFx(false);
+                      setFx({ ...DEFAULT_PLAYLIST_FX });
+                    }}
                     className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-bold transition hover:opacity-85"
                     style={{
                       backgroundColor: "var(--bg-subtle)",
@@ -1999,6 +2037,59 @@ const PlaylistEffectsPlayer = forwardRef<PlaylistEffectsPlayerHandle, PlaylistEf
             </p>
           </section>
         </div>
+
+        {/* Compact Desktop Companion Extension Banner (hidden on mobile screens) */}
+        <section
+          className="hidden items-center justify-between gap-4 rounded-2xl border px-4 py-3 sm:flex"
+          style={{
+            backgroundColor: "var(--bg-panel)",
+            borderColor: "var(--border-subtle)",
+          }}
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <div
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl"
+              style={{
+                backgroundColor: "var(--accent-soft)",
+                color: "var(--accent-text)",
+              }}
+            >
+              <Puzzle className="h-4 w-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-extrabold">
+                UraiNada FX untuk YouTube, YouTube Music &amp; Spotify Web
+              </p>
+              <p className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                Pasang ekstensi Chrome / Brave / Edge gratis (100% lokal) untuk pakai Slowed + Reverb, Bass Boost, Konser &amp; EQ langsung di tab musikmu.
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <a
+              href="/downloads/UraiNada-FX-v1.1.1.zip"
+              download="UraiNada-FX-v1.1.1.zip"
+              className="inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold text-white transition hover:opacity-90"
+              style={{ backgroundColor: "var(--accent)" }}
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Unduh Ekstensi (.zip)</span>
+            </a>
+            <a
+              href="https://github.com/BenedichtusRW/urainada/tree/main/extension"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center rounded-xl border px-3 py-1.5 text-xs font-bold transition hover:opacity-85"
+              style={{
+                backgroundColor: "var(--bg-subtle)",
+                borderColor: "var(--border-subtle)",
+                color: "var(--text-main)",
+              }}
+            >
+              Cara Pasang
+            </a>
+          </div>
+        </section>
 
         <SupportFooter />
       </main>

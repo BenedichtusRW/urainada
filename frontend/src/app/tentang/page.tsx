@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { ArrowRight, Coffee, Cpu, Lock, Palette } from "lucide-react";
+import { ArrowRight, Coffee, Cpu, Download, Lock, Palette, Puzzle } from "lucide-react";
 import SeoSubpageShell from "@/components/SeoSubpageShell";
 import UraiNadaLogo from "@/components/UraiNadaLogo";
 import { GITHUB_PROFILE_URL, SOCIABUZZ_SUPPORT_URL } from "@/components/SupportFooter";
@@ -146,6 +146,48 @@ export default function TentangPage() {
             audio tidak pernah meninggalkan perangkat. Di mode Cloud AI HP, file lagu asli langsung
             dihapus setelah selesai dan hasil sementara hangus otomatis dalam 30 menit.
           </p>
+        </div>
+      </section>
+
+      <section
+        className="flex flex-col items-start justify-between gap-4 rounded-3xl border p-6 sm:flex-row sm:items-center"
+        style={{ backgroundColor: "var(--bg-panel)", borderColor: "var(--border-subtle)" }}
+      >
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-2">
+            <Puzzle className="h-4 w-4" style={{ color: "var(--accent-text)" }} />
+            <h2 className="text-base font-extrabold">Ekstensi Browser UraiNada FX (Desktop)</h2>
+          </div>
+          <p className="text-xs leading-relaxed" style={{ color: "var(--text-muted)" }}>
+            Terapkan Slowed + Reverb, Nightcore, Bass Boost, Konser, dan Equalizer 3-Band langsung
+            di YouTube, YouTube Music, SoundCloud, serta Spotify Web (Chrome, Brave, Edge) — 100%
+            lokal tanpa server.
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-wrap gap-2">
+          <a
+            href="/downloads/UraiNada-FX-v1.1.1.zip"
+            download="UraiNada-FX-v1.1.1.zip"
+            className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white transition hover:opacity-90"
+            style={{ backgroundColor: "var(--accent)" }}
+          >
+            <Download className="h-3.5 w-3.5" />
+            <span>Unduh Ekstensi (.zip)</span>
+          </a>
+          <a
+            href="https://github.com/BenedichtusRW/urainada/tree/main/extension"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-xl border px-4 py-2 text-xs font-bold transition hover:opacity-85"
+            style={{
+              backgroundColor: "var(--bg-canvas)",
+              borderColor: "var(--border-strong)",
+              color: "var(--text-main)",
+            }}
+          >
+            <span>Panduan Pasang</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </a>
         </div>
       </section>
 

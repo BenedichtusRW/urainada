@@ -198,6 +198,7 @@ export class PlaylistEffectsEngine {
   private freqBins: Uint8Array<ArrayBuffer> | null = null;
 
   private fx: PlaylistFxState = { ...DEFAULT_PLAYLIST_FX };
+  private bypassed = false;
   private volume = 0.9;
   private currentUrl: string | null = null;
   private onEndedCb: (() => void) | null = null;
@@ -324,6 +325,13 @@ export class PlaylistEffectsEngine {
   private applyPlaybackRate() {
     const a = this.audio;
     if (!a) return;
+    if (this.bypassed) {
+      a.preservesPitch = true;
+      if ("mozPreservesPitch" in a) a.mozPreservesPitch = true;
+      if ("webkitPreservesPitch" in a) a.webkitPreservesPitch = true;
+      a.playbackRate = 1.0;
+      return;
+    }
     const preserve = this.fx.preservesPitch;
     a.preservesPitch = preserve;
     if ("mozPreservesPitch" in a) a.mozPreservesPitch = preserve;
@@ -336,6 +344,21 @@ export class PlaylistEffectsEngine {
     const ctx = this.ctx;
     if (!ctx) return;
     const now = ctx.currentTime;
+
+    if (this.bypassed) {
+      this.eqBass?.gain.setTargetAtTime(0, now, 0.02);
+      this.eqMid?.gain.setTargetAtTime(0, now, 0.02);
+      this.eqTreble?.gain.setTargetAtTime(0, now, 0.02);
+      this.dryGain?.gain.setTargetAtTime(1.0, now, 0.02);
+      this.wetGain?.gain.setTargetAtTime(0, now, 0.02);
+      if (this.limiter) {
+        this.limiter.threshold.setTargetAtTime(0, now, 0.02);
+        this.limiter.knee.setTargetAtTime(0, now, 0.02);
+        this.limiter.ratio.setTargetAtTime(1, now, 0.02);
+      }
+      this.masterGain?.gain.setTargetAtTime(this.volume, now, 0.02);
+      return;
+    }
 
     this.eqBass?.gain.setTargetAtTime(this.fx.bass, now, 0.02);
     this.eqMid?.gain.setTargetAtTime(this.fx.mid, now, 0.02);
@@ -379,6 +402,11 @@ export class PlaylistEffectsEngine {
 
   setFx(next: PlaylistFxState) {
     this.fx = { ...next };
+    this.applyAllNodes();
+  }
+
+  setBypass(bypass: boolean) {
+    this.bypassed = bypass;
     this.applyAllNodes();
   }
 

@@ -1050,6 +1050,7 @@ export class StudioAudioEngine {
     limiterEnabled: true,
     karaokeCenterCut: false,
   };
+  private fxBypass = false;
 
   public ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -1123,9 +1124,10 @@ export class StudioAudioEngine {
   private applyLimiterParams() {
     if (!this.ctx || !this.compressor) return;
     const now = this.ctx.currentTime;
-    this.compressor.threshold.setTargetAtTime(this.fx.limiterEnabled ? -14 : 0, now, 0.02);
-    this.compressor.knee.setTargetAtTime(this.fx.limiterEnabled ? 12 : 0, now, 0.02);
-    this.compressor.ratio.setTargetAtTime(this.fx.limiterEnabled ? 6 : 1, now, 0.02);
+    const active = !this.fxBypass && this.fx.limiterEnabled;
+    this.compressor.threshold.setTargetAtTime(active ? -14 : 0, now, 0.02);
+    this.compressor.knee.setTargetAtTime(active ? 12 : 0, now, 0.02);
+    this.compressor.ratio.setTargetAtTime(active ? 6 : 1, now, 0.02);
     this.compressor.attack.setTargetAtTime(0.005, now, 0.02);
     this.compressor.release.setTargetAtTime(0.12, now, 0.02);
   }
@@ -1178,9 +1180,9 @@ export class StudioAudioEngine {
     this.eq = eq;
     if (!this.ctx || !this.bassFilter || !this.midFilter || !this.trebleFilter) return;
     const now = this.ctx.currentTime;
-    this.bassFilter.gain.setTargetAtTime(eq.bass, now, 0.02);
-    this.midFilter.gain.setTargetAtTime(eq.mid, now, 0.02);
-    this.trebleFilter.gain.setTargetAtTime(eq.treble, now, 0.02);
+    this.bassFilter.gain.setTargetAtTime(this.fxBypass ? 0 : eq.bass, now, 0.02);
+    this.midFilter.gain.setTargetAtTime(this.fxBypass ? 0 : eq.mid, now, 0.02);
+    this.trebleFilter.gain.setTargetAtTime(this.fxBypass ? 0 : eq.treble, now, 0.02);
   }
 
   public setFx(fx: StudioFxSettings) {
@@ -1188,12 +1190,39 @@ export class StudioAudioEngine {
     this.fx = fx;
     if (this.ctx && this.dryGain && this.wetGain) {
       const now = this.ctx.currentTime;
-      this.dryGain.gain.setTargetAtTime(1 - fx.reverbWet * 0.4, now, 0.02);
-      this.wetGain.gain.setTargetAtTime(fx.reverbWet, now, 0.02);
+      const wet = this.fxBypass ? 0 : fx.reverbWet;
+      this.dryGain.gain.setTargetAtTime(1 - wet * 0.4, now, 0.02);
+      this.wetGain.gain.setTargetAtTime(wet, now, 0.02);
       this.applyLimiterParams();
     }
-    if (centerCutChanged && this.isPlaying) {
+    if (centerCutChanged && !this.fxBypass && this.isPlaying) {
       this.play(this.getCurrentTime());
+    }
+  }
+
+  public setFxBypass(bypass: boolean) {
+    if (this.fxBypass === bypass) return;
+    const currentPos = this.getCurrentTime();
+    this.fxBypass = bypass;
+    if (this.ctx && this.bassFilter && this.midFilter && this.trebleFilter) {
+      const now = this.ctx.currentTime;
+      this.bassFilter.gain.setTargetAtTime(bypass ? 0 : this.eq.bass, now, 0.02);
+      this.midFilter.gain.setTargetAtTime(bypass ? 0 : this.eq.mid, now, 0.02);
+      this.trebleFilter.gain.setTargetAtTime(bypass ? 0 : this.eq.treble, now, 0.02);
+    }
+    if (this.ctx && this.dryGain && this.wetGain) {
+      const now = this.ctx.currentTime;
+      const wet = bypass ? 0 : this.fx.reverbWet;
+      this.dryGain.gain.setTargetAtTime(1 - wet * 0.4, now, 0.02);
+      this.wetGain.gain.setTargetAtTime(wet, now, 0.02);
+      this.applyLimiterParams();
+    }
+    const needsRateOrCutRestart =
+      Math.abs(this.speed - 1) > 0.005 ||
+      Math.abs(this.pitchSemitones) > 0.05 ||
+      this.fx.karaokeCenterCut;
+    if (this.isPlaying && needsRateOrCutRestart) {
+      this.play(currentPos);
     }
   }
 
@@ -1218,6 +1247,7 @@ export class StudioAudioEngine {
   }
 
   public getEffectiveRate(): number {
+    if (this.fxBypass) return 1;
     return Math.max(0.25, this.speed * Math.pow(2, this.pitchSemitones / 12));
   }
 
@@ -1266,7 +1296,7 @@ export class StudioAudioEngine {
     for (const track of this.tracks) {
       const source = ctx.createBufferSource();
       let buf = track.buffer;
-      if (this.fx.karaokeCenterCut && track.key === "original") {
+      if (!this.fxBypass && this.fx.karaokeCenterCut && track.key === "original") {
         let cached = this.centerCancelledCache.get(track.buffer);
         if (!cached) {
           cached = buildCenterCancelledBuffer(ctx, track.buffer);

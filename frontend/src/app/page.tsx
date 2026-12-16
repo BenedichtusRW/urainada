@@ -371,6 +371,7 @@ export default function UraiNadaPage() {
   const [showCloudConfirmModal, setShowCloudConfirmModal] = useState(false);
   const [showMobileLocalWarning, setShowMobileLocalWarning] = useState(false);
   const [showProResetConfirmModal, setShowProResetConfirmModal] = useState(false);
+  const [studioFxBypass, setStudioFxBypass] = useState(false);
   const [playlistPlaying, setPlaylistPlaying] = useState(false);
   const [playlistEverOpened, setPlaylistEverOpened] = useState(false);
   const [completionModal, setCompletionModal] = useState<{
@@ -1253,16 +1254,38 @@ export default function UraiNadaPage() {
   }, []);
 
   useEffect(() => {
+    setStudioFxBypass(false);
+    engineRef.current?.setFxBypass(false);
     engineRef.current?.setEq(eq);
   }, [eq]);
 
   useEffect(() => {
+    setStudioFxBypass(false);
+    engineRef.current?.setFxBypass(false);
     engineRef.current?.setFx(fx);
   }, [fx]);
 
   useEffect(() => {
+    setStudioFxBypass(false);
+    engineRef.current?.setFxBypass(false);
     engineRef.current?.setSpeedAndPitch(speed, pitch);
   }, [speed, pitch]);
+
+  useEffect(() => {
+    engineRef.current?.setFxBypass(studioFxBypass);
+  }, [studioFxBypass]);
+
+  const hasStudioMasterFx = useMemo(
+    () =>
+      eq.bass !== 0 ||
+      eq.mid !== 0 ||
+      eq.treble !== 0 ||
+      fx.reverbWet > 0.005 ||
+      fx.karaokeCenterCut ||
+      Math.abs(speed - 1) > 0.005 ||
+      Math.abs(pitch) > 0.05,
+    [eq, fx, speed, pitch]
+  );
 
   useEffect(() => {
     engineRef.current?.setLoop(loopEnabled, trimStart, trimEnd);
@@ -4641,8 +4664,24 @@ export default function UraiNadaPage() {
                     )}
                   </div>
 
-                  {/* Right: Undo/Redo + Zoom + Mode + ONE Primary CTA */}
+                  {/* Right: A/B Compare + Undo/Redo + Zoom + Mode + ONE Primary CTA */}
                   <div className="flex flex-wrap items-center gap-2">
+                    {(hasStudioMasterFx || studioFxBypass) && (
+                      <button
+                        type="button"
+                        onClick={() => setStudioFxBypass((prev) => !prev)}
+                        title="Bandingkan suara asli tanpa menghapus setelan EQ, Reverb, atau Tempo"
+                        className="inline-flex h-7 items-center rounded-lg border px-2 text-[11px] font-bold transition hover:opacity-85"
+                        style={{
+                          backgroundColor: studioFxBypass ? "var(--accent)" : "var(--bg-panel)",
+                          borderColor: studioFxBypass ? "var(--accent)" : "var(--border-subtle)",
+                          color: studioFxBypass ? "#ffffff" : "var(--text-main)",
+                        }}
+                      >
+                        {studioFxBypass ? "Sedang Asli" : "Bandingkan Asli"}
+                      </button>
+                    )}
+
                     <div
                       className="inline-flex select-none items-center gap-0.5 rounded-lg border p-0.5"
                       style={{
