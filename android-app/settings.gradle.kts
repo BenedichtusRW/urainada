@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "UraiNadaFX"
+rootProject.name = "UraiNada"
 include(":app")

@@ -3,6 +3,8 @@ package id.web.bened.urainada.fx
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -15,8 +17,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.text.TextUtils
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.URLUtil
@@ -27,16 +32,23 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.Executors
 
 class MainActivity : AppCompatActivity() {
 
@@ -52,23 +64,54 @@ class MainActivity : AppCompatActivity() {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 
+    private val downloader: MediaDownloaderBackend = DownloaderBackendFactory.get()
+    private val analysisExecutor = Executors.newSingleThreadExecutor()
+    private val downloadExecutor = Executors.newSingleThreadExecutor()
+    private val engineExecutor = Executors.newSingleThreadExecutor()
+
     private lateinit var topHeaderBar: View
+    private lateinit var tvBrandTitle: TextView
+    private lateinit var tvEditionBadge: TextView
+    private lateinit var paletteDotGroup: View
     private lateinit var panelFxTab: View
     private lateinit var panelBrowserTab: View
+    private lateinit var panelDownloadsTab: View
     private lateinit var browserChromeContainer: View
     private lateinit var btnToggleBrowserBars: TextView
     private lateinit var tabFx: TextView
     private lateinit var tabBrowser: TextView
+    private lateinit var tabDownloads: TextView
     private lateinit var btnLandscape: TextView
     private lateinit var btnMainPower: TextView
     private lateinit var btnToggleBubble: TextView
     private lateinit var tvMainStatus: TextView
     private lateinit var tvBgPlayBadge: TextView
     private lateinit var btnBackgroundPlay: View
+    private lateinit var btnUrlPaste: TextView
+    private lateinit var btnBrowserDownload: TextView
     private lateinit var btnDesktopMode: TextView
     private lateinit var etUrlBar: EditText
     private lateinit var webProgress: ProgressBar
     private lateinit var webView: BackgroundWebView
+
+    // Pro Downloader tab views
+    private lateinit var etDownloadUrl: EditText
+    private lateinit var btnDlPasteClipboard: TextView
+    private lateinit var btnDlFromBrowser: TextView
+    private lateinit var btnDlAnalyze: TextView
+    private lateinit var cardActiveDownload: View
+    private lateinit var tvActiveDlTitle: TextView
+    private lateinit var btnCancelActiveDl: TextView
+    private lateinit var pbActiveDl: ProgressBar
+    private lateinit var tvActiveDlStage: TextView
+    private lateinit var tvActiveDlDetail: TextView
+    private lateinit var tvEngineVersion: TextView
+    private lateinit var btnUpdateEngineStable: TextView
+    private lateinit var btnUpdateEngineNightly: TextView
+    private lateinit var tvHistoryCount: TextView
+    private lateinit var btnClearDlHistory: TextView
+    private lateinit var tvHistoryEmpty: TextView
+    private lateinit var downloadHistoryContainer: LinearLayout
 
     private lateinit var dotGold: View
     private lateinit var dotIndigo: View
@@ -76,11 +119,16 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var fxBinder: FxPanelBinder
 
-    private var activeTab = 0 // 0 = Kontrol FX, 1 = Browser Musik
+    private var activeTab = 0 // 0 = Kontrol, 1 = Browser, 2 = Unduhan (Pro)
     private var browserLoadedOnce = false
     private var browserBarsHidden = false
     private var pendingBubbleAfterPermission = false
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+
+    @Volatile
+    private var activeDownloadJobId: String? = null
+    private var isUpdatingEngine = false
+    private var pendingStorageDownloadAction: (() -> Unit)? = null
 
     private val fileChooserLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -111,6 +159,21 @@ class MainActivity : AppCompatActivity() {
             // Service still runs cleanly either way
         }
 
+    private val legacyStoragePermLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val action = pendingStorageDownloadAction
+            pendingStorageDownloadAction = null
+            if (granted) {
+                action?.invoke()
+            } else {
+                Toast.makeText(
+                    this,
+                    "Izin penyimpanan dibutuhkan di Android 9 untuk menyimpan ke Download/UraiNada.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
     private val stateListener: (FxState) -> Unit = { state ->
         runOnUiThread {
             renderState(state)
@@ -138,6 +201,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         bindViews()
+        configureEditionUi()
         setupWebView()
         setupInteractions()
         setupBackNavigation()
@@ -150,13 +214,25 @@ class MainActivity : AppCompatActivity() {
         renderState(initial)
         selectTab(0)
 
-        // Ensure foreground audio DSP + background service is active when effects or background play are enabled
         if (initial.enabled || initial.backgroundPlay) {
             FloatingFxService.startAudioKeepAlive(this)
         }
 
+        if (downloader.isAvailable) {
+            warmUpDownloaderEngine()
+            renderDownloadHistory()
+        }
+
+        handleIncomingIntent(intent)
+
         FxRepository.addListener(stateListener)
         FloatingFxService.addServiceStateListener(serviceStateListener)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -171,17 +247,19 @@ class MainActivity : AppCompatActivity() {
         if (pendingBubbleAfterPermission && Settings.canDrawOverlays(this)) {
             pendingBubbleAfterPermission = false
             FloatingFxService.startWithBubble(this)
-            Toast.makeText(this, "Panel Mengambang UraiNada FX aktif!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Panel Mengambang ${getString(R.string.app_name)} aktif!", Toast.LENGTH_SHORT).show()
         }
         applyResponsiveLayout(isCurrentScreenLandscape())
         renderServiceStatus(FxRepository.getState())
+        if (downloader.isAvailable) {
+            renderDownloadHistory()
+        }
     }
 
     override fun onPause() {
         super.onPause()
         val bg = FxRepository.getState().backgroundPlay
         webView.allowBackgroundPlayback = bg
-        // Keep WebView + HTML5 <video> alive while Background Play is ON so YouTube & YT Music continue on screen lock
         if (!bg) {
             webView.onPause()
         } else if (browserLoadedOnce) {
@@ -203,6 +281,10 @@ class MainActivity : AppCompatActivity() {
         FloatingFxService.removeServiceStateListener(serviceStateListener)
         fileUploadCallback?.onReceiveValue(null)
         fileUploadCallback = null
+        activeDownloadJobId?.let { downloader.cancelJob(it) }
+        analysisExecutor.shutdownNow()
+        downloadExecutor.shutdownNow()
+        engineExecutor.shutdownNow()
         webView.destroy()
         super.onDestroy()
     }
@@ -224,37 +306,82 @@ class MainActivity : AppCompatActivity() {
             dm.widthPixels > dm.heightPixels
     }
 
+    private fun configureEditionUi() {
+        tvEditionBadge.text = BuildConfig.EDITION_LABEL
+        if (downloader.isAvailable) {
+            tabDownloads.visibility = View.VISIBLE
+            btnBrowserDownload.visibility = View.VISIBLE
+        } else {
+            tabDownloads.visibility = View.GONE
+            btnBrowserDownload.visibility = View.GONE
+            panelDownloadsTab.visibility = View.GONE
+        }
+    }
+
     private fun applyResponsiveLayout(isLandscape: Boolean) {
-        // Slimmer top bar in landscape so Browser & Controls get maximum vertical breathing room
+        val dm = resources.displayMetrics
+        val widthDp = dm.widthPixels / dm.density
+        val compactProPortrait = downloader.isAvailable && !isLandscape && widthDp < 420f
+
         val lp = topHeaderBar.layoutParams
         lp.height = dp(if (isLandscape) 38 else 48)
         topHeaderBar.layoutParams = lp
 
-        tabFx.text = if (isLandscape) "Kontrol FX" else "Kontrol"
-        fxBinder.setLandscapeLayout(isLandscape)
+        tvBrandTitle.visibility = if (compactProPortrait && widthDp < 375f) View.GONE else View.VISIBLE
+        tvEditionBadge.visibility = if (compactProPortrait && activeTab == 1) View.GONE else View.VISIBLE
+        paletteDotGroup.visibility = if (compactProPortrait && activeTab == 1) View.GONE else View.VISIBLE
 
-        // Update Browser bar collapse button visibility & state
+        tabFx.text = if (isLandscape) "Kontrol" else "Kontrol"
+        tabDownloads.text = if (compactProPortrait) "Unduh" else "Unduhan"
+        btnLandscape.text = if (compactProPortrait) "Land" else "Landscape"
+
+        fxBinder.setLandscapeLayout(isLandscape)
         renderBrowserChromeToggle(FxRepository.getState().palette)
     }
 
     private fun bindViews() {
         topHeaderBar = findViewById(R.id.topHeaderBar)
+        tvBrandTitle = findViewById(R.id.tvBrandTitle)
+        tvEditionBadge = findViewById(R.id.tvEditionBadge)
+        paletteDotGroup = findViewById(R.id.paletteDotGroup)
         panelFxTab = findViewById(R.id.panelFxTab)
         panelBrowserTab = findViewById(R.id.panelBrowserTab)
+        panelDownloadsTab = findViewById(R.id.panelDownloadsTab)
         browserChromeContainer = findViewById(R.id.browserChromeContainer)
         btnToggleBrowserBars = findViewById(R.id.btnToggleBrowserBars)
         tabFx = findViewById(R.id.tabFx)
         tabBrowser = findViewById(R.id.tabBrowser)
+        tabDownloads = findViewById(R.id.tabDownloads)
         btnLandscape = findViewById(R.id.btnLandscape)
         btnMainPower = findViewById(R.id.btnMainPower)
         btnToggleBubble = findViewById(R.id.btnToggleBubble)
         tvMainStatus = findViewById(R.id.tvMainStatus)
         tvBgPlayBadge = findViewById(R.id.tvBgPlayBadge)
         btnBackgroundPlay = findViewById(R.id.btnBackgroundPlay)
+        btnUrlPaste = findViewById(R.id.btnUrlPaste)
+        btnBrowserDownload = findViewById(R.id.btnBrowserDownload)
         btnDesktopMode = findViewById(R.id.btnDesktopMode)
         etUrlBar = findViewById(R.id.etUrlBar)
         webProgress = findViewById(R.id.webProgress)
         webView = findViewById(R.id.musicWebView)
+
+        etDownloadUrl = findViewById(R.id.etDownloadUrl)
+        btnDlPasteClipboard = findViewById(R.id.btnDlPasteClipboard)
+        btnDlFromBrowser = findViewById(R.id.btnDlFromBrowser)
+        btnDlAnalyze = findViewById(R.id.btnDlAnalyze)
+        cardActiveDownload = findViewById(R.id.cardActiveDownload)
+        tvActiveDlTitle = findViewById(R.id.tvActiveDlTitle)
+        btnCancelActiveDl = findViewById(R.id.btnCancelActiveDl)
+        pbActiveDl = findViewById(R.id.pbActiveDl)
+        tvActiveDlStage = findViewById(R.id.tvActiveDlStage)
+        tvActiveDlDetail = findViewById(R.id.tvActiveDlDetail)
+        tvEngineVersion = findViewById(R.id.tvEngineVersion)
+        btnUpdateEngineStable = findViewById(R.id.btnUpdateEngineStable)
+        btnUpdateEngineNightly = findViewById(R.id.btnUpdateEngineNightly)
+        tvHistoryCount = findViewById(R.id.tvHistoryCount)
+        btnClearDlHistory = findViewById(R.id.btnClearDlHistory)
+        tvHistoryEmpty = findViewById(R.id.tvHistoryEmpty)
+        downloadHistoryContainer = findViewById(R.id.downloadHistoryContainer)
 
         dotGold = findViewById(R.id.dotGold)
         dotIndigo = findViewById(R.id.dotIndigo)
@@ -266,6 +393,9 @@ class MainActivity : AppCompatActivity() {
     private fun setupInteractions() {
         tabFx.setOnClickListener { selectTab(0) }
         tabBrowser.setOnClickListener { selectTab(1) }
+        tabDownloads.setOnClickListener {
+            if (downloader.isAvailable) selectTab(2)
+        }
 
         dotGold.setOnClickListener {
             FxRepository.update(this) { it.copy(palette = PaletteTheme.GOLD) }
@@ -328,6 +458,28 @@ class MainActivity : AppCompatActivity() {
             webView.reload()
         }
 
+        btnUrlPaste.setOnClickListener {
+            val clipText = readClipboardText()
+            if (clipText.isNullOrBlank()) {
+                Toast.makeText(this, "Clipboard kosong. Salin tautan dulu ya.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val url = DownloadFormatUtils.extractFirstHttpUrl(clipText) ?: clipText
+            navigateFromInput(url)
+        }
+
+        btnBrowserDownload.setOnClickListener {
+            if (!downloader.isAvailable) return@setOnClickListener
+            val currentUrl = webView.url?.takeIf { it.startsWith("http") }
+                ?: etUrlBar.text?.toString()?.trim().orEmpty()
+            if (currentUrl.isBlank()) {
+                Toast.makeText(this, "Buka dulu halaman YouTube / audio yang mau diunduh.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            etDownloadUrl.setText(currentUrl)
+            startAnalyzeAndShowSheet(currentUrl)
+        }
+
         etUrlBar.setOnEditorActionListener { _, actionId, event ->
             if (actionId == EditorInfo.IME_ACTION_GO ||
                 (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
@@ -350,6 +502,489 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.bmSoundCloud).setOnClickListener { loadUrlInBrowser(URL_SOUNDCLOUD) }
         findViewById<View>(R.id.bmUraiNadaWeb).setOnClickListener { loadUrlInBrowser(URL_URAINADA) }
         findViewById<View>(R.id.bmQuickBubble).setOnClickListener { toggleFloatingBubble() }
+
+        // Pro Downloader tab controls
+        btnDlPasteClipboard.setOnClickListener {
+            val clipText = readClipboardText()
+            if (clipText.isNullOrBlank()) {
+                Toast.makeText(this, "Clipboard kosong.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val url = DownloadFormatUtils.extractFirstHttpUrl(clipText) ?: clipText
+            etDownloadUrl.setText(url)
+        }
+
+        btnDlFromBrowser.setOnClickListener {
+            val cur = webView.url?.takeIf { it.startsWith("http") }
+                ?: etUrlBar.text?.toString()?.trim().orEmpty()
+            if (cur.isBlank()) {
+                Toast.makeText(this, "Tab Browser belum membuka tautan.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            etDownloadUrl.setText(cur)
+        }
+
+        btnDlAnalyze.setOnClickListener {
+            startAnalyzeAndShowSheet(etDownloadUrl.text?.toString().orEmpty())
+        }
+
+        etDownloadUrl.setOnEditorActionListener { _, actionId, event ->
+            if (actionId == EditorInfo.IME_ACTION_GO ||
+                (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
+            ) {
+                startAnalyzeAndShowSheet(etDownloadUrl.text?.toString().orEmpty())
+                true
+            } else {
+                false
+            }
+        }
+
+        btnCancelActiveDl.setOnClickListener {
+            val id = activeDownloadJobId ?: return@setOnClickListener
+            downloader.cancelJob(id)
+            tvActiveDlStage.text = "Membatalkan unduhan..."
+        }
+
+        btnUpdateEngineStable.setOnClickListener {
+            triggerEngineUpdate(nightly = false)
+        }
+
+        btnUpdateEngineNightly.setOnClickListener {
+            triggerEngineUpdate(nightly = true)
+        }
+
+        btnClearDlHistory.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Hapus Daftar Riwayat?")
+                .setMessage("File yang sudah tersimpan di folder Download/UraiNada tetap aman di HP.")
+                .setPositiveButton("Hapus Daftar") { _, _ ->
+                    DownloadHistoryStore.clearHistory(this)
+                    renderDownloadHistory()
+                }
+                .setNegativeButton("Batal", null)
+                .show()
+        }
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            val url = DownloadFormatUtils.extractFirstHttpUrl(sharedText) ?: return
+            selectTab(1)
+            loadUrlInBrowser(url)
+            if (downloader.isAvailable) {
+                etDownloadUrl.setText(url)
+                Toast.makeText(
+                    this,
+                    "Link dibuka di Browser. Ketuk Unduh di pojok kanan atas kapan saja.",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                Toast.makeText(this, "Link dibuka di Browser UraiNada Lite.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun readClipboardText(): String? {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+        val clip = cm.primaryClip ?: return null
+        if (clip.itemCount <= 0) return null
+        return clip.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
+    }
+
+    private fun warmUpDownloaderEngine() {
+        engineExecutor.execute {
+            runCatching {
+                downloader.ensureInitialized(applicationContext)
+                val ver = downloader.getEngineVersion(applicationContext)
+                runOnUiThread {
+                    tvEngineVersion.text = "Versi yt-dlp: $ver · Siap auto-update"
+                }
+            }.onFailure { err ->
+                runOnUiThread {
+                    tvEngineVersion.text = "Mesin belum siap: ${err.message?.take(60) ?: "Error"}"
+                }
+            }
+        }
+    }
+
+    private fun triggerEngineUpdate(nightly: Boolean) {
+        if (!downloader.isAvailable || isUpdatingEngine) return
+        isUpdatingEngine = true
+        val tag = if (nightly) "Nightly" else "Stable"
+        tvEngineVersion.text = "Memeriksa pembaruan yt-dlp ($tag) dari GitHub..."
+        btnUpdateEngineStable.isEnabled = false
+        btnUpdateEngineNightly.isEnabled = false
+
+        engineExecutor.execute {
+            val (ok, msg) = downloader.updateEngine(applicationContext, nightly)
+            val ver = downloader.getEngineVersion(applicationContext)
+            runOnUiThread {
+                isUpdatingEngine = false
+                btnUpdateEngineStable.isEnabled = true
+                btnUpdateEngineNightly.isEnabled = true
+                tvEngineVersion.text = if (ok) {
+                    "Versi yt-dlp: $ver · Siap"
+                } else {
+                    "Versi yt-dlp: $ver"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun startAnalyzeAndShowSheet(rawUrl: String) {
+        if (!downloader.isAvailable) return
+        val extracted = DownloadFormatUtils.extractFirstHttpUrl(rawUrl)
+            ?: rawUrl.trim().takeIf { it.isNotEmpty() }?.let {
+                if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "https://$it"
+            }
+
+        if (extracted.isNullOrBlank()) {
+            Toast.makeText(this, "Masukkan atau tempel tautan terlebih dahulu.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val loadingDialog = AlertDialog.Builder(this)
+            .setTitle("Menganalisa Tautan")
+            .setMessage("Mengambil daftar format Audio & Video beserta perkiraan ukuran MB...")
+            .setCancelable(false)
+            .create()
+        loadingDialog.show()
+
+        analysisExecutor.execute {
+            try {
+                val analysis = downloader.analyzeUrl(applicationContext, extracted)
+                runOnUiThread {
+                    if (loadingDialog.isShowing) loadingDialog.dismiss()
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    DownloadSheetDialog(
+                        context = this,
+                        analysis = analysis,
+                        currentFxState = FxRepository.getState()
+                    ) { option, videoContainer, applyFx, fxState, fxLabel ->
+                        launchDownloadWithPermissionCheck(
+                            analysis = analysis,
+                            option = option,
+                            videoContainer = videoContainer,
+                            applyFx = applyFx,
+                            fxState = fxState,
+                            fxLabel = fxLabel
+                        )
+                    }.show()
+                }
+            } catch (e: Exception) {
+                val rawErr = e.message?.trim().orEmpty().ifEmpty { "Tidak dapat membaca media dari tautan ini." }
+                val cleanErr = rawErr.lines().lastOrNull { it.isNotBlank() }?.take(220) ?: rawErr.take(220)
+                runOnUiThread {
+                    if (loadingDialog.isShowing) loadingDialog.dismiss()
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    AlertDialog.Builder(this)
+                        .setTitle("Gagal Menganalisa Tautan")
+                        .setMessage(
+                            "$cleanErr\n\nJika YouTube baru saja mengganti cipher, ketuk tombol Update Nightly di bawah lalu coba lagi."
+                        )
+                        .setPositiveButton("Update yt-dlp Nightly") { _, _ ->
+                            selectTab(2)
+                            triggerEngineUpdate(nightly = true)
+                        }
+                        .setNegativeButton("Tutup", null)
+                        .show()
+                }
+            }
+        }
+    }
+
+    private fun launchDownloadWithPermissionCheck(
+        analysis: MediaAnalysis,
+        option: FormatOption,
+        videoContainer: String,
+        applyFx: Boolean,
+        fxState: FxState,
+        fxLabel: String
+    ) {
+        val startAction = {
+            startDownloadJob(analysis, option, videoContainer, applyFx, fxState, fxLabel)
+        }
+        // Android 10+ uses MediaStore.Downloads (0 storage permissions). Only Android 9 needs legacy write permission.
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingStorageDownloadAction = startAction
+            legacyStoragePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            startAction()
+        }
+    }
+
+    private fun startDownloadJob(
+        analysis: MediaAnalysis,
+        option: FormatOption,
+        videoContainer: String,
+        applyFx: Boolean,
+        fxState: FxState,
+        fxLabel: String
+    ) {
+        if (activeDownloadJobId != null) {
+            Toast.makeText(
+                this,
+                "Masih ada unduhan yang berjalan. Tunggu selesai atau batalkan dulu.",
+                Toast.LENGTH_SHORT
+            ).show()
+            selectTab(2)
+            return
+        }
+
+        val jobId = "dl_${UUID.randomUUID().toString().take(8)}"
+        activeDownloadJobId = jobId
+        selectTab(2)
+
+        cardActiveDownload.visibility = View.VISIBLE
+        tvActiveDlTitle.text = analysis.title
+        pbActiveDl.progress = 2
+        tvActiveDlStage.text = "Menyiapkan unduhan..."
+        tvActiveDlDetail.text = "2%"
+
+        // Keep foreground service alive while downloading/rendering FFmpeg so Android doesn't pause the worker
+        FloatingFxService.startAudioKeepAlive(this)
+
+        downloadExecutor.execute {
+            try {
+                val record = downloader.downloadMedia(
+                    context = applicationContext,
+                    analysis = analysis,
+                    option = option,
+                    videoContainer = videoContainer,
+                    applyFx = applyFx,
+                    fxState = fxState,
+                    fxLabel = fxLabel,
+                    jobId = jobId
+                ) { pct, stage, detail ->
+                    runOnUiThread {
+                        pbActiveDl.progress = pct.coerceIn(0, 100)
+                        tvActiveDlStage.text = stage
+                        tvActiveDlDetail.text = if (detail.isNotBlank()) "$pct% · $detail" else "$pct%"
+                    }
+                }
+                runOnUiThread {
+                    activeDownloadJobId = null
+                    cardActiveDownload.visibility = View.GONE
+                    renderDownloadHistory()
+                    Toast.makeText(
+                        this,
+                        "Selesai! Tersimpan di ${record.savedPathLabel}/${record.fileName}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } catch (e: Exception) {
+                val cancelled = e is InterruptedException || e.javaClass.simpleName.contains("Canceled", true)
+                val msg = if (cancelled) {
+                    "Unduhan dibatalkan."
+                } else {
+                    "Unduhan gagal: ${e.message?.lines()?.lastOrNull { it.isNotBlank() }?.take(160) ?: "Kesalahan tidak diketahui"}"
+                }
+                runOnUiThread {
+                    activeDownloadJobId = null
+                    cardActiveDownload.visibility = View.GONE
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun renderDownloadHistory() {
+        if (!downloader.isAvailable) return
+        val pal = FxRepository.getState().palette
+        val records = DownloadHistoryStore.getAll(this)
+        tvHistoryCount.text = "Riwayat Unduhan (${records.size})"
+        btnClearDlHistory.visibility = if (records.isEmpty()) View.GONE else View.VISIBLE
+        tvHistoryEmpty.visibility = if (records.isEmpty()) View.VISIBLE else View.GONE
+
+        downloadHistoryContainer.removeAllViews()
+        val dateFmt = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault())
+        val border = Color.parseColor("#252932")
+        val cardBg = Color.parseColor("#0E0F12")
+        val subtle = Color.parseColor("#1E2128")
+        val textMain = Color.parseColor("#F4F5F7")
+        val textMuted = Color.parseColor("#9CA3AF")
+
+        for (rec in records) {
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = makePillBg(cardBg, border, 10)
+                setPadding(dp(10), dp(9), dp(10), dp(9))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(7)
+                }
+            }
+
+            val tvTitle = TextView(this).apply {
+                text = rec.title
+                setTextColor(textMain)
+                textSize = 11.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            item.addView(tvTitle)
+
+            val metaRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(4)
+                }
+            }
+
+            val badgeFmt = TextView(this).apply {
+                text = rec.formatBadge
+                setTextColor(pal.accentTextColor)
+                textSize = 9.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                background = makePillBg(pal.accentSoftColor, pal.accentColor, 6)
+                setPadding(dp(6), dp(2), dp(6), dp(2))
+            }
+            metaRow.addView(badgeFmt)
+
+            val badgeFx = TextView(this).apply {
+                text = rec.fxSummary
+                setTextColor(if (rec.fxSummary == "Asli") textMuted else Color.parseColor("#10B981"))
+                textSize = 9.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                background = makePillBg(subtle, border, 6)
+                setPadding(dp(6), dp(2), dp(6), dp(2))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = dp(5)
+                }
+            }
+            metaRow.addView(badgeFx)
+
+            val tvSizeDate = TextView(this).apply {
+                val dateLabel = if (rec.timestampMs > 0L) dateFmt.format(Date(rec.timestampMs)) else ""
+                text = "${DownloadFormatUtils.formatExactBytes(rec.sizeBytes)} · $dateLabel"
+                setTextColor(textMuted)
+                textSize = 9.5f
+                setSingleLine(true)
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(6)
+                }
+            }
+            metaRow.addView(tvSizeDate)
+            item.addView(metaRow)
+
+            val tvPath = TextView(this).apply {
+                text = "${rec.savedPathLabel}/${rec.fileName}"
+                setTextColor(Color.parseColor("#6B7280"))
+                textSize = 9f
+                setSingleLine(true)
+                ellipsize = TextUtils.TruncateAt.MIDDLE
+                setPadding(0, dp(3), 0, 0)
+            }
+            item.addView(tvPath)
+
+            val actionRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(7)
+                }
+            }
+
+            fun makeActionBtn(label: String, textColor: Int, fill: Int, stroke: Int, onClick: () -> Unit): TextView {
+                return TextView(this).apply {
+                    text = label
+                    setTextColor(textColor)
+                    textSize = 10f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    gravity = Gravity.CENTER
+                    background = makePillBg(fill, stroke, 7)
+                    setPadding(dp(10), dp(5), dp(10), dp(5))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    setOnClickListener { onClick() }
+                }
+            }
+
+            val btnPlay = makeActionBtn("Putar", Color.WHITE, pal.accentColor, pal.accentColor) {
+                openDownloadedRecord(rec)
+            }
+            val btnShare = makeActionBtn("Bagikan", textMain, subtle, border) {
+                shareDownloadedRecord(rec)
+            }.apply {
+                (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
+            }
+            val btnDelete = makeActionBtn("Hapus", Color.parseColor("#F87171"), subtle, border) {
+                promptDeleteRecord(rec)
+            }.apply {
+                (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
+            }
+
+            actionRow.addView(btnPlay)
+            actionRow.addView(btnShare)
+            actionRow.addView(btnDelete)
+            item.addView(actionRow)
+
+            downloadHistoryContainer.addView(item)
+        }
+    }
+
+    private fun openDownloadedRecord(rec: DownloadRecord) {
+        if (rec.contentUri.isBlank()) {
+            Toast.makeText(this, "File tidak ditemukan di perangkat.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(Uri.parse(rec.contentUri), rec.mimeType)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Putar dengan..."))
+        }.onFailure {
+            Toast.makeText(this, "Tidak ada pemutar media atau file sudah dipindah/dihapus.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun shareDownloadedRecord(rec: DownloadRecord) {
+        if (rec.contentUri.isBlank()) return
+        runCatching {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = rec.mimeType
+                putExtra(Intent.EXTRA_STREAM, Uri.parse(rec.contentUri))
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(intent, "Bagikan ${rec.fileName}"))
+        }.onFailure {
+            Toast.makeText(this, "Gagal membagikan file.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun promptDeleteRecord(rec: DownloadRecord) {
+        AlertDialog.Builder(this)
+            .setTitle("Hapus Unduhan")
+            .setMessage(rec.fileName)
+            .setPositiveButton("Hapus Riwayat & File") { _, _ ->
+                DownloadHistoryStore.removeRecord(this, rec.id, deleteUnderlyingFile = true)
+                renderDownloadHistory()
+            }
+            .setNeutralButton("Riwayat Saja") { _, _ ->
+                DownloadHistoryStore.removeRecord(this, rec.id, deleteUnderlyingFile = false)
+                renderDownloadHistory()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun setupBackNavigation() {
@@ -357,7 +992,7 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 if (activeTab == 1 && webView.canGoBack()) {
                     webView.goBack()
-                } else if (activeTab == 1) {
+                } else if (activeTab != 0) {
                     selectTab(0)
                 } else {
                     isEnabled = false
@@ -390,7 +1025,7 @@ class MainActivity : AppCompatActivity() {
             pendingBubbleAfterPermission = true
             Toast.makeText(
                 this,
-                "Izinkan 'Tampilkan di atas aplikasi lain' untuk memunculkan Panel Mengambang UraiNada FX.",
+                "Izinkan 'Tampilkan di atas aplikasi lain' untuk memunculkan Panel Mengambang ${getString(R.string.app_name)}.",
                 Toast.LENGTH_LONG
             ).show()
             val intent = Intent(
@@ -413,12 +1048,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectTab(index: Int) {
-        activeTab = index
-        panelFxTab.visibility = if (index == 0) View.VISIBLE else View.GONE
-        panelBrowserTab.visibility = if (index == 1) View.VISIBLE else View.GONE
-        if (index == 1 && !browserLoadedOnce) {
+        val safeIndex = if (index == 2 && !downloader.isAvailable) 0 else index
+        activeTab = safeIndex
+        panelFxTab.visibility = if (safeIndex == 0) View.VISIBLE else View.GONE
+        panelBrowserTab.visibility = if (safeIndex == 1) View.VISIBLE else View.GONE
+        panelDownloadsTab.visibility = if (safeIndex == 2 && downloader.isAvailable) View.VISIBLE else View.GONE
+        if (safeIndex == 1 && !browserLoadedOnce) {
             loadUrlInBrowser(URL_YT_MUSIC)
         }
+        if (safeIndex == 2 && downloader.isAvailable) {
+            renderDownloadHistory()
+        }
+        applyResponsiveLayout(isCurrentScreenLandscape())
         renderTabButtons(FxRepository.getState().palette)
         renderBrowserChromeToggle(FxRepository.getState().palette)
     }
@@ -440,16 +1081,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderTabButtons(pal: PaletteTheme) {
         val muted = Color.parseColor("#9CA3AF")
-        if (activeTab == 0) {
-            tabFx.background = makePillBg(pal.accentColor, pal.accentColor, 8)
-            tabFx.setTextColor(Color.WHITE)
-            tabBrowser.background = null
-            tabBrowser.setTextColor(muted)
-        } else {
-            tabBrowser.background = makePillBg(pal.accentColor, pal.accentColor, 8)
-            tabBrowser.setTextColor(Color.WHITE)
-            tabFx.background = null
-            tabFx.setTextColor(muted)
+        fun styleTab(tv: TextView, selected: Boolean) {
+            if (selected) {
+                tv.background = makePillBg(pal.accentColor, pal.accentColor, 8)
+                tv.setTextColor(Color.WHITE)
+            } else {
+                tv.background = null
+                tv.setTextColor(muted)
+            }
+        }
+        styleTab(tabFx, activeTab == 0)
+        styleTab(tabBrowser, activeTab == 1)
+        if (downloader.isAvailable) {
+            styleTab(tabDownloads, activeTab == 2)
         }
     }
 
@@ -479,7 +1123,7 @@ class MainActivity : AppCompatActivity() {
                 if (scheme == "http" || scheme == "https") {
                     return false
                 }
-                // Block forced intent:// redirects to YouTube/Spotify Play Store apps so media stays inside browser
+                // Keep media links inside UraiNada Browser rather than bouncing to native YouTube/Spotify app
                 return true
             }
 
@@ -570,9 +1214,9 @@ class MainActivity : AppCompatActivity() {
     private fun navigateFromInput(rawInput: String) {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return
+        val extracted = DownloadFormatUtils.extractFirstHttpUrl(trimmed)
         val target = when {
-            trimmed.startsWith("http://", ignoreCase = true) ||
-                trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            extracted != null -> extracted
             trimmed.contains(".") && !trimmed.contains(" ") -> "https://$trimmed"
             else -> {
                 val encoded = URLEncoder.encode(trimmed, "UTF-8")
@@ -693,7 +1337,6 @@ class MainActivity : AppCompatActivity() {
                     el.__urainadaShouldPlay = false;
                     return;
                   }
-                  // Auto-resume non-user pauses fired by YouTube mobile when screen locks or app backgrounds
                   if (el.__urainadaShouldPlay && now < (window.__URAINADA_BG_UNTIL__ || 0)) {
                     setTimeout(function() {
                       if (el.__urainadaShouldPlay && el.paused && !el.ended) {
@@ -742,6 +1385,19 @@ class MainActivity : AppCompatActivity() {
         renderTabButtons(pal)
         renderBrowserChromeToggle(pal)
         fxBinder.render(state)
+
+        // Edition badge accent
+        if (downloader.isAvailable) {
+            tvEditionBadge.background = makePillBg(pal.accentSoftColor, pal.accentColor, 6)
+            tvEditionBadge.setTextColor(pal.accentTextColor)
+            btnBrowserDownload.background = makePillBg(pal.accentColor, pal.accentColor, 8)
+            btnBrowserDownload.setTextColor(Color.WHITE)
+            btnDlAnalyze.background = makePillBg(pal.accentColor, pal.accentColor, 9)
+            btnDlAnalyze.setTextColor(Color.WHITE)
+        } else {
+            tvEditionBadge.background = makePillBg(bgSubtle, border, 6)
+            tvEditionBadge.setTextColor(textMuted)
+        }
 
         // Palette swatch circles
         fun styleSwatch(view: View, fill: Int, selected: Boolean) {
@@ -799,6 +1455,9 @@ class MainActivity : AppCompatActivity() {
         tvBgPlayBadge.setTextColor(if (state.backgroundPlay) Color.WHITE else textMuted)
 
         renderServiceStatus(state)
+        if (downloader.isAvailable && activeTab == 2) {
+            renderDownloadHistory()
+        }
     }
 
     private fun renderServiceStatus(state: FxState) {

@@ -263,10 +263,11 @@ class FloatingFxService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val appName = getString(R.string.app_name)
         val title = when {
-            state.enabled && state.bypassed -> "UraiNada FX · Sedang Asli"
-            state.enabled -> "UraiNada FX Aktif · EQ & Reverb"
-            else -> "UraiNada FX Siap di Latar Belakang"
+            state.enabled && state.bypassed -> "$appName · Sedang Asli"
+            state.enabled -> "$appName Aktif · EQ & Reverb"
+            else -> "$appName Siap di Latar Belakang"
         }
         val subtitle = "${AudioDspManager.getActiveTargetLabel()} · Ketuk untuk buka kontrol"
 

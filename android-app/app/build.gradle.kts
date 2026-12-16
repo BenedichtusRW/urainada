@@ -8,11 +8,46 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "id.web.bened.urainada.fx"
+        applicationId = "id.web.bened.urainada"
         minSdk = 28
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.1.0"
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    flavorDimensions += "edition"
+
+    productFlavors {
+        create("lite") {
+            dimension = "edition"
+            applicationId = "id.web.bened.urainada.lite"
+            resValue("string", "app_name", "UraiNada Lite")
+            buildConfigField("boolean", "ENABLE_DOWNLOADER", "false")
+            buildConfigField("String", "EDITION_LABEL", "\"Lite\"")
+        }
+
+        create("pro") {
+            dimension = "edition"
+            applicationId = "id.web.bened.urainada.pro"
+            resValue("string", "app_name", "UraiNada Pro")
+            buildConfigField("boolean", "ENABLE_DOWNLOADER", "true")
+            buildConfigField("String", "EDITION_LABEL", "\"Pro\"")
+            ndk {
+                // Target modern 64-bit Android devices (98%+ of Android 9-15 phones) to keep APK ~35-45 MB
+                abiFilters += listOf("arm64-v8a")
+            }
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Required by youtubedl-android so libpython.so & libffmpeg.so unpack to nativeLibraryDir
+            useLegacyPackaging = true
+        }
     }
 
     signingConfigs {
@@ -58,4 +93,8 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.media:media:1.7.0")
+
+    // Pro-only embedded yt-dlp + FFmpeg engine (100% local on device, Rp 0 server cost)
+    "proImplementation"("io.github.junkfood02.youtubedl-android:library:0.18.1")
+    "proImplementation"("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
 }

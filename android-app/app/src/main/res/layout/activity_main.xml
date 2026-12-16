@@ -17,27 +17,41 @@
         android:paddingHorizontal="8dp">
 
         <ImageView
-            android:layout_width="25dp"
-            android:layout_height="25dp"
-            android:contentDescription="UraiNada FX"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:contentDescription="@string/app_name"
             android:src="@drawable/ic_urainada_logo" />
 
         <TextView
             android:id="@+id/tvBrandTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="5dp"
             android:singleLine="true"
             android:text="UraiNada"
             android:textColor="@color/text_main"
-            android:textSize="13sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
-        <!-- 2 Primary Mode Tabs -->
+        <TextView
+            android:id="@+id/tvEditionBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:background="@drawable/bg_pill"
+            android:paddingHorizontal="5dp"
+            android:paddingVertical="1.5dp"
+            android:singleLine="true"
+            android:text="Lite"
+            android:textColor="@color/text_muted"
+            android:textSize="8.5sp"
+            android:textStyle="bold" />
+
+        <!-- Primary Mode Tabs (2 on Lite: Kontrol | Browser; 3 on Pro: Kontrol | Browser | Unduhan) -->
         <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="6dp"
             android:background="@drawable/bg_pill"
             android:orientation="horizontal"
             android:padding="2dp">
@@ -48,12 +62,12 @@
                 android:layout_height="wrap_content"
                 android:clickable="true"
                 android:focusable="true"
-                android:paddingHorizontal="8dp"
+                android:paddingHorizontal="7dp"
                 android:paddingVertical="4dp"
                 android:singleLine="true"
                 android:text="Kontrol"
                 android:textColor="@color/text_main"
-                android:textSize="10.5sp"
+                android:textSize="10sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -62,13 +76,28 @@
                 android:layout_height="wrap_content"
                 android:clickable="true"
                 android:focusable="true"
-                android:paddingHorizontal="8dp"
+                android:paddingHorizontal="7dp"
                 android:paddingVertical="4dp"
                 android:singleLine="true"
                 android:text="Browser"
                 android:textColor="@color/text_muted"
-                android:textSize="10.5sp"
+                android:textSize="10sp"
                 android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tabDownloads"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:clickable="true"
+                android:focusable="true"
+                android:paddingHorizontal="7dp"
+                android:paddingVertical="4dp"
+                android:singleLine="true"
+                android:text="Unduhan"
+                android:textColor="@color/text_muted"
+                android:textSize="10sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
         </LinearLayout>
 
         <View
@@ -81,47 +110,48 @@
             android:id="@+id/btnToggleBrowserBars"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="5dp"
+            android:layout_marginEnd="4dp"
             android:background="@drawable/bg_pill"
             android:clickable="true"
             android:focusable="true"
-            android:paddingHorizontal="7dp"
+            android:paddingHorizontal="6dp"
             android:paddingVertical="4dp"
             android:singleLine="true"
             android:text="Penuh"
             android:textColor="@color/text_muted"
-            android:textSize="9.5sp"
+            android:textSize="9sp"
             android:textStyle="bold"
             android:visibility="gone" />
 
         <!-- 3 Palette Swatch Dots -->
         <LinearLayout
+            android:id="@+id/paletteDotGroup"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="5dp"
+            android:layout_marginEnd="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <View
                 android:id="@+id/dotGold"
-                android:layout_width="12dp"
-                android:layout_height="12dp"
-                android:layout_marginEnd="4dp"
+                android:layout_width="11dp"
+                android:layout_height="11dp"
+                android:layout_marginEnd="3dp"
                 android:clickable="true"
                 android:focusable="true" />
 
             <View
                 android:id="@+id/dotIndigo"
-                android:layout_width="12dp"
-                android:layout_height="12dp"
-                android:layout_marginEnd="4dp"
+                android:layout_width="11dp"
+                android:layout_height="11dp"
+                android:layout_marginEnd="3dp"
                 android:clickable="true"
                 android:focusable="true" />
 
             <View
                 android:id="@+id/dotTeal"
-                android:layout_width="12dp"
-                android:layout_height="12dp"
+                android:layout_width="11dp"
+                android:layout_height="11dp"
                 android:clickable="true"
                 android:focusable="true" />
         </LinearLayout>
@@ -134,12 +164,12 @@
             android:background="@drawable/bg_pill"
             android:clickable="true"
             android:focusable="true"
-            android:paddingHorizontal="7dp"
+            android:paddingHorizontal="6dp"
             android:paddingVertical="4dp"
             android:singleLine="true"
             android:text="Landscape"
             android:textColor="@color/text_main"
-            android:textSize="9.5sp"
+            android:textSize="9sp"
             android:textStyle="bold" />
     </LinearLayout>
 
@@ -148,13 +178,13 @@
         android:layout_height="1dp"
         android:background="@color/obsidian_border" />
 
-    <!-- Content Stack (Both Tabs Mounted Persistently so Music Plays Uninterrupted) -->
+    <!-- Content Stack (Tabs Mounted Persistently so Music & Downloads Run Uninterrupted) -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1">
 
-        <!-- TAB 1: KONTROL FX & PANEL MENGAMBANG -->
+        <!-- TAB 1: KONTROL EFEK & PANEL MENGAMBANG -->
         <ScrollView
             android:id="@+id/panelFxTab"
             android:layout_width="match_parent"
@@ -168,7 +198,7 @@
                 android:orientation="vertical"
                 android:padding="11dp">
 
-                <!-- Hero Card: Panel Mengambang + Power (compact horizontal row in Landscape) -->
+                <!-- Hero Card: Panel Mengambang + Power -->
                 <LinearLayout
                     android:id="@+id/heroCardContainer"
                     android:layout_width="match_parent"
@@ -369,7 +399,7 @@
             </LinearLayout>
         </ScrollView>
 
-        <!-- TAB 2: MINI-BROWSER MUSIK (YT Music, YouTube, SoundCloud, UraiNada Web, URL Bebas) -->
+        <!-- TAB 2: MINI-BROWSER MUSIK (YT Music, YouTube, SoundCloud, UraiNada Web, Tempel URL Bebas) -->
         <LinearLayout
             android:id="@+id/panelBrowserTab"
             android:layout_width="match_parent"
@@ -391,12 +421,12 @@
                     android:background="@color/obsidian_panel"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
-                    android:paddingHorizontal="8dp"
+                    android:paddingHorizontal="7dp"
                     android:paddingVertical="5dp">
 
                     <TextView
                         android:id="@+id/btnWebBack"
-                        android:layout_width="28dp"
+                        android:layout_width="27dp"
                         android:layout_height="28dp"
                         android:background="@drawable/bg_pill"
                         android:clickable="true"
@@ -409,7 +439,7 @@
 
                     <TextView
                         android:id="@+id/btnWebReload"
-                        android:layout_width="28dp"
+                        android:layout_width="27dp"
                         android:layout_height="28dp"
                         android:layout_marginStart="4dp"
                         android:background="@drawable/bg_pill"
@@ -425,18 +455,52 @@
                         android:id="@+id/etUrlBar"
                         android:layout_width="0dp"
                         android:layout_height="30dp"
-                        android:layout_marginHorizontal="6dp"
+                        android:layout_marginHorizontal="5dp"
                         android:layout_weight="1"
                         android:background="@drawable/bg_input"
-                        android:hint="Ketik URL atau cari lagu..."
+                        android:hint="Tempel URL YouTube atau cari..."
                         android:imeOptions="actionGo"
                         android:inputType="textUri"
                         android:maxLines="1"
                         android:paddingHorizontal="9dp"
+                        android:selectAllOnFocus="true"
                         android:singleLine="true"
                         android:textColor="@color/text_main"
                         android:textColorHint="@color/text_faint"
                         android:textSize="11sp" />
+
+                    <TextView
+                        android:id="@+id/btnUrlPaste"
+                        android:layout_width="wrap_content"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="4dp"
+                        android:background="@drawable/bg_pill"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="7dp"
+                        android:singleLine="true"
+                        android:text="Tempel"
+                        android:textColor="@color/text_main"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnBrowserDownload"
+                        android:layout_width="wrap_content"
+                        android:layout_height="28dp"
+                        android:layout_marginEnd="4dp"
+                        android:background="@drawable/bg_pill"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="8dp"
+                        android:singleLine="true"
+                        android:text="Unduh"
+                        android:textColor="@color/text_main"
+                        android:textSize="9.5sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
 
                     <TextView
                         android:id="@+id/btnDesktopMode"
@@ -446,11 +510,11 @@
                         android:clickable="true"
                         android:focusable="true"
                         android:gravity="center"
-                        android:paddingHorizontal="8dp"
+                        android:paddingHorizontal="7dp"
                         android:singleLine="true"
                         android:text="Desktop"
                         android:textColor="@color/text_muted"
-                        android:textSize="10sp"
+                        android:textSize="9.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
 
@@ -566,5 +630,336 @@
                 android:layout_weight="1"
                 android:background="@color/obsidian_bg" />
         </LinearLayout>
+
+        <!-- TAB 3: UNDUHAN & RIWAYAT (PRO ONLY) -->
+        <ScrollView
+            android:id="@+id/panelDownloadsTab"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:fillViewport="true"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="11dp">
+
+                <!-- Direct URL Input Card -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="9dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="11dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Unduh Audio &amp; Video (MP3 / M4A / WAV / MP4 / MOV)"
+                        android:textColor="@color/text_main"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:text="Tempel link YouTube, YT Music, SoundCloud, TikTok, atau ambil langsung dari tab Browser. File masuk ke Download/UraiNada."
+                        android:textColor="@color/text_muted"
+                        android:textSize="10sp" />
+
+                    <EditText
+                        android:id="@+id/etDownloadUrl"
+                        android:layout_width="match_parent"
+                        android:layout_height="36dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_input"
+                        android:hint="https://youtu.be/... atau tempel link apa saja"
+                        android:imeOptions="actionGo"
+                        android:inputType="textUri"
+                        android:maxLines="1"
+                        android:paddingHorizontal="10dp"
+                        android:selectAllOnFocus="true"
+                        android:singleLine="true"
+                        android:textColor="@color/text_main"
+                        android:textColorHint="@color/text_faint"
+                        android:textSize="11.5sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/btnDlPasteClipboard"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_pill"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingHorizontal="10dp"
+                            android:paddingVertical="8dp"
+                            android:singleLine="true"
+                            android:text="Tempel"
+                            android:textColor="@color/text_main"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnDlFromBrowser"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_pill"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingHorizontal="10dp"
+                            android:paddingVertical="8dp"
+                            android:singleLine="true"
+                            android:text="Link Browser"
+                            android:textColor="@color/text_main"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnDlAnalyze"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_pill"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:paddingHorizontal="10dp"
+                            android:paddingVertical="8dp"
+                            android:singleLine="true"
+                            android:text="Analisa &amp; Pilih Format"
+                            android:textColor="@color/text_main"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Active Download Progress Card -->
+                <LinearLayout
+                    android:id="@+id/cardActiveDownload"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="9dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="11dp"
+                    android:visibility="gone">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tvActiveDlTitle"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:text="Memproses..."
+                            android:textColor="@color/text_main"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnCancelActiveDl"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/bg_pill"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingHorizontal="9dp"
+                            android:paddingVertical="4dp"
+                            android:singleLine="true"
+                            android:text="Batal"
+                            android:textColor="@color/danger_red"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <ProgressBar
+                        android:id="@+id/pbActiveDl"
+                        style="?android:attr/progressBarStyleHorizontal"
+                        android:layout_width="match_parent"
+                        android:layout_height="6dp"
+                        android:layout_marginTop="8dp"
+                        android:max="100"
+                        android:progress="0" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="5dp"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tvActiveDlStage"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:singleLine="true"
+                            android:text="Menyiapkan..."
+                            android:textColor="@color/accent_gold_text"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvActiveDlDetail"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:fontFamily="monospace"
+                            android:singleLine="true"
+                            android:text="0%"
+                            android:textColor="@color/text_muted"
+                            android:textSize="10sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Self-Updating yt-dlp Engine Card -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="9dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="11dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="Mesin Unduh Lokal (yt-dlp + FFmpeg)"
+                                android:textColor="@color/text_main"
+                                android:textSize="11.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvEngineVersion"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="2dp"
+                                android:text="Versi yt-dlp: menyiapkan..."
+                                android:textColor="@color/text_muted"
+                                android:textSize="10sp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/btnUpdateEngineStable"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="5dp"
+                            android:background="@drawable/bg_pill"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingHorizontal="9dp"
+                            android:paddingVertical="6dp"
+                            android:singleLine="true"
+                            android:text="Update Stable"
+                            android:textColor="@color/text_main"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnUpdateEngineNightly"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_pill"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingHorizontal="9dp"
+                            android:paddingVertical="6dp"
+                            android:singleLine="true"
+                            android:text="Nightly"
+                            android:textColor="@color/accent_gold_text"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Download History Card -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="11dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tvHistoryCount"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="Riwayat Unduhan (0)"
+                            android:textColor="@color/text_main"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnClearDlHistory"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_pill"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingHorizontal="8dp"
+                            android:paddingVertical="4dp"
+                            android:singleLine="true"
+                            android:text="Hapus Daftar"
+                            android:textColor="@color/danger_red"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/tvHistoryEmpty"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingVertical="18dp"
+                        android:gravity="center"
+                        android:text="Belum ada unduhan. Buka YouTube di tab Browser lalu ketuk Unduh, atau tempel link di atas."
+                        android:textColor="@color/text_faint"
+                        android:textSize="10.5sp" />
+
+                    <LinearLayout
+                        android:id="@+id/downloadHistoryContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="vertical" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
     </FrameLayout>
 </LinearLayout>
