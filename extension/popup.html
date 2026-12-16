@@ -95,10 +95,28 @@
           <button type="button" id="limiterBtn" class="limiter-pill active">Limiter Aktif</button>
         </div>
 
+        <div id="eqPresetRow" class="eq-preset-row"></div>
+
+        <div class="eq-curve-box" aria-hidden="true">
+          <svg id="eqCurveSvg" class="eq-curve-svg" viewBox="0 0 300 54" preserveAspectRatio="none">
+            <line x1="0" y1="27" x2="300" y2="27" stroke="rgba(255,255,255,0.12)" stroke-dasharray="3 3" stroke-width="1" />
+            <path id="eqCurveArea" d="" fill="var(--accent-soft)" />
+            <path id="eqCurveLine" d="" fill="none" stroke="var(--accent-text)" stroke-width="2.2" stroke-linecap="round" />
+            <circle id="eqDotBass" cx="42" cy="27" r="3.5" fill="var(--accent-text)" />
+            <circle id="eqDotMid" cx="150" cy="27" r="3.5" fill="var(--accent-text)" />
+            <circle id="eqDotTreble" cx="258" cy="27" r="3.5" fill="var(--accent-text)" />
+          </svg>
+          <div class="eq-freq-labels">
+            <span>120 Hz</span>
+            <span>1 kHz</span>
+            <span>8 kHz</span>
+          </div>
+        </div>
+
         <div class="eq-grid">
           <div class="slider-group">
             <div class="slider-head">
-              <span>Bass (120Hz)</span>
+              <span>Bass</span>
               <span id="bassVal" class="val-muted">0 dB</span>
             </div>
             <input id="bassSlider" type="range" min="-12" max="12" step="1" value="0" />
@@ -106,7 +124,7 @@
 
           <div class="slider-group">
             <div class="slider-head">
-              <span>Mid (1kHz)</span>
+              <span>Mid</span>
               <span id="midVal" class="val-muted">0 dB</span>
             </div>
             <input id="midSlider" type="range" min="-12" max="12" step="1" value="0" />
@@ -114,7 +132,7 @@
 
           <div class="slider-group">
             <div class="slider-head">
-              <span>Treble (8kHz)</span>
+              <span>Treble</span>
               <span id="trebleVal" class="val-muted">0 dB</span>
             </div>
             <input id="trebleSlider" type="range" min="-12" max="12" step="1" value="0" />

@@ -102,6 +102,15 @@
     },
   ];
 
+  // Exact 1:1 EQ presets from UraiNada Web (playlistEngine.ts)
+  const EQ_PRESETS = [
+    { name: "Netral", bass: 0, mid: 0, treble: 0 },
+    { name: "Bass Kuat", bass: 7, mid: -1, treble: 2 },
+    { name: "Vokal Jernih", bass: -2, mid: 5, treble: 4 },
+    { name: "Hangat", bass: 5, mid: 1, treble: 4 },
+    { name: "Radio", bass: -6, mid: 4, treble: -7 },
+  ];
+
   const el = {
     statusDot: document.getElementById("statusDot"),
     statusText: document.getElementById("statusText"),
@@ -110,6 +119,12 @@
     resetBtn: document.getElementById("resetBtn"),
     rateBadge: document.getElementById("rateBadge"),
     presetGrid: document.getElementById("presetGrid"),
+    eqPresetRow: document.getElementById("eqPresetRow"),
+    eqCurveArea: document.getElementById("eqCurveArea"),
+    eqCurveLine: document.getElementById("eqCurveLine"),
+    eqDotBass: document.getElementById("eqDotBass"),
+    eqDotMid: document.getElementById("eqDotMid"),
+    eqDotTreble: document.getElementById("eqDotTreble"),
     pitchLockBtn: document.getElementById("pitchLockBtn"),
     pitchLockTitle: document.getElementById("pitchLockTitle"),
     pitchLockDesc: document.getElementById("pitchLockDesc"),
@@ -140,6 +155,23 @@
   let tabCaptured = false;
   let mediaInfo = { mediaCount: 0, playingCount: 0 };
   let captureInFlight = null;
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function sendRuntimeWithRetry(msg, retries = 4) {
+    let lastErr = null;
+    for (let i = 0; i < retries; i++) {
+      try {
+        return await chrome.runtime.sendMessage(msg);
+      } catch (err) {
+        lastErr = err;
+        await sleep(70);
+      }
+    }
+    throw lastErr || new Error("Service worker tidak merespons.");
+  }
 
   function computeEffectiveRate(fx) {
     const raw = fx.preservesPitch
@@ -221,6 +253,22 @@
     }
   }
 
+  function renderEqCurve() {
+    const dbToY = (db) => 27 - (Math.max(-12, Math.min(12, db)) / 12) * 19;
+    const yB = dbToY(state.bass);
+    const yM = dbToY(state.mid);
+    const yT = dbToY(state.treble);
+
+    const linePath = `M 0 ${yB.toFixed(1)} L 42 ${yB.toFixed(1)} C 84 ${yB.toFixed(1)}, 108 ${yM.toFixed(1)}, 150 ${yM.toFixed(1)} C 192 ${yM.toFixed(1)}, 216 ${yT.toFixed(1)}, 258 ${yT.toFixed(1)} L 300 ${yT.toFixed(1)}`;
+    const areaPath = `${linePath} L 300 54 L 0 54 Z`;
+
+    el.eqCurveLine.setAttribute("d", linePath);
+    el.eqCurveArea.setAttribute("d", areaPath);
+    el.eqDotBass.setAttribute("cy", yB.toFixed(1));
+    el.eqDotMid.setAttribute("cy", yM.toFixed(1));
+    el.eqDotTreble.setAttribute("cy", yT.toFixed(1));
+  }
+
   function renderPresets() {
     el.presetGrid.innerHTML = "";
     for (const preset of PRESETS) {
@@ -242,6 +290,28 @@
         }
       });
       el.presetGrid.appendChild(btn);
+    }
+
+    el.eqPresetRow.innerHTML = "";
+    for (const eqp of EQ_PRESETS) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "eq-chip";
+      if (state.bass === eqp.bass && state.mid === eqp.mid && state.treble === eqp.treble) {
+        chip.classList.add("active");
+      }
+      chip.textContent = eqp.name;
+      chip.addEventListener("click", () => {
+        const isNeutral = eqp.bass === 0 && eqp.mid === 0 && eqp.treble === 0;
+        const nextEnabled = isNeutral ? state.enabled : true;
+        updateState({
+          enabled: nextEnabled,
+          bass: eqp.bass,
+          mid: eqp.mid,
+          treble: eqp.treble,
+        });
+      });
+      el.eqPresetRow.appendChild(chip);
     }
   }
 
@@ -289,6 +359,7 @@
     el.volumeSlider.value = String(state.volume);
     el.volumeVal.textContent = `${Math.round(state.volume * 100)}%`;
 
+    renderEqCurve();
     renderPresets();
     refreshStatusLine();
   }
@@ -308,8 +379,7 @@
 
     captureInFlight = (async () => {
       try {
-        // Double-check offscreen status first in case tab is already captured
-        const st = await chrome.runtime.sendMessage({
+        const st = await sendRuntimeWithRetry({
           type: "URAINADA_BG_STATUS",
           tabId: activeTabId,
         });
@@ -329,7 +399,7 @@
           });
         });
 
-        const started = await chrome.runtime.sendMessage({
+        const started = await sendRuntimeWithRetry({
           type: "URAINADA_BG_START",
           tabId: activeTabId,
           streamId,
@@ -341,7 +411,7 @@
           showNotice("");
           return true;
         }
-        showNotice(`DSP audio gagal aktif: ${started?.error || "coba muat ulang tab."}`);
+        showNotice(`DSP audio gagal aktif: ${started?.error || "coba klik Reload di halaman Ekstensi."}`);
         return false;
       } catch (err) {
         const msg = String(err?.message || err);
@@ -364,9 +434,7 @@
 
     if (!state.enabled || !needsOffscreenDsp(state)) {
       if (tabCaptured) {
-        await chrome.runtime
-          .sendMessage({ type: "URAINADA_BG_STOP", tabId: activeTabId })
-          .catch(() => undefined);
+        await sendRuntimeWithRetry({ type: "URAINADA_BG_STOP", tabId: activeTabId }).catch(() => undefined);
         tabCaptured = false;
       }
       refreshStatusLine();
@@ -374,14 +442,13 @@
     }
 
     if (tabCaptured) {
-      const upd = await chrome.runtime
-        .sendMessage({
-          type: "URAINADA_BG_UPDATE",
-          tabId: activeTabId,
-          state,
-        })
-        .catch(() => null);
+      const upd = await sendRuntimeWithRetry({
+        type: "URAINADA_BG_UPDATE",
+        tabId: activeTabId,
+        state,
+      }).catch(() => null);
       if (upd?.ok) {
+        showNotice("");
         refreshStatusLine();
         return;
       }
@@ -390,13 +457,11 @@
 
     const ok = await ensureOffscreenCaptured();
     if (ok) {
-      await chrome.runtime
-        .sendMessage({
-          type: "URAINADA_BG_UPDATE",
-          tabId: activeTabId,
-          state,
-        })
-        .catch(() => undefined);
+      await sendRuntimeWithRetry({
+        type: "URAINADA_BG_UPDATE",
+        tabId: activeTabId,
+        state,
+      }).catch(() => undefined);
     }
     refreshStatusLine();
   }
@@ -415,7 +480,7 @@
         };
       }
     } catch {
-      // Ignore if tab cannot run content script (offscreen EQ/Reverb still works!)
+      // Ignore if tab cannot run content script (offscreen EQ/Reverb still works)
     }
     refreshStatusLine();
   }
@@ -459,9 +524,10 @@
       }
 
       // 1) Check true live Offscreen DSP status for this tab
-      const bgStatus = await chrome.runtime
-        .sendMessage({ type: "URAINADA_BG_STATUS", tabId: activeTabId })
-        .catch(() => null);
+      const bgStatus = await sendRuntimeWithRetry({
+        type: "URAINADA_BG_STATUS",
+        tabId: activeTabId,
+      }).catch(() => null);
       tabCaptured = Boolean(bgStatus?.captured);
       if (tabCaptured && bgStatus?.state) {
         state = { ...DEFAULT_STATE, ...bgStatus.state };
@@ -500,8 +566,6 @@
       showNotice("");
       renderUI();
 
-      // If tab already had enabled FX saved (e.g. opened YouTube Music after setting Slowed+Reverb)
-      // ensure tempo stays synced and start Offscreen DSP cleanly on this popup open gesture
       if (state.enabled) {
         if (freshlyInjected) void syncContentTempo();
         if (!tabCaptured && needsOffscreenDsp(state)) {
