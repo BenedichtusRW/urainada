@@ -38,6 +38,17 @@ enum class PaletteTheme(
     }
 }
 
+enum class NetworkBypassMode(val id: String, val label: String) {
+    OFF("off", "Mati"),
+    ANTI_BLOCK("anti_block", "Anti-Blokir"),
+    CUSTOM_PROXY("custom_proxy", "Proxy Kustom");
+
+    companion object {
+        fun fromId(raw: String?): NetworkBypassMode =
+            entries.firstOrNull { it.id == raw } ?: OFF
+    }
+}
+
 data class FxState(
     val enabled: Boolean = false,
     val bypassed: Boolean = false,
@@ -53,7 +64,9 @@ data class FxState(
     val palette: PaletteTheme = PaletteTheme.GOLD,
     val desktopMode: Boolean = false,
     val landscapeMode: Boolean = false,
-    val backgroundPlay: Boolean = true
+    val backgroundPlay: Boolean = true,
+    val networkMode: NetworkBypassMode = NetworkBypassMode.OFF,
+    val customProxyUrl: String = ""
 ) {
     fun effectiveRate(): Float {
         if (!enabled || bypassed) return 1.0f
@@ -162,7 +175,9 @@ object FxRepository {
             palette = PaletteTheme.fromId(prefs.getString("palette", "gold")),
             desktopMode = prefs.getBoolean("desktopMode", false),
             landscapeMode = prefs.getBoolean("landscapeMode", false),
-            backgroundPlay = prefs.getBoolean("backgroundPlay", true)
+            backgroundPlay = prefs.getBoolean("backgroundPlay", true),
+            networkMode = NetworkBypassMode.fromId(prefs.getString("networkMode", "off")),
+            customProxyUrl = prefs.getString("customProxyUrl", "") ?: ""
         )
         initialized = true
     }
@@ -210,6 +225,8 @@ object FxRepository {
             .putBoolean("desktopMode", s.desktopMode)
             .putBoolean("landscapeMode", s.landscapeMode)
             .putBoolean("backgroundPlay", s.backgroundPlay)
+            .putString("networkMode", s.networkMode.id)
+            .putString("customProxyUrl", s.customProxyUrl)
             .apply()
     }
 }

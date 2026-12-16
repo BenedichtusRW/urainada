@@ -364,6 +364,58 @@
                     </LinearLayout>
 
                     <LinearLayout
+                        android:id="@+id/btnNetworkBypass"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="7dp"
+                        android:background="@drawable/bg_pill"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="10dp"
+                        android:paddingVertical="7dp">
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:singleLine="true"
+                                android:text="Anti-Blokir &amp; Proxy Kustom"
+                                android:textColor="@color/text_main"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvNetworkSub"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="DoH 1.1.1.1 + SNI Split lokal atau Proxy luar negeri khusus UraiNada"
+                                android:textColor="@color/text_muted"
+                                android:textSize="9.5sp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvNetworkBadge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:fontFamily="monospace"
+                            android:paddingHorizontal="7dp"
+                            android:paddingVertical="3dp"
+                            android:singleLine="true"
+                            android:text="MATI"
+                            android:textColor="@color/text_muted"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
@@ -601,6 +653,7 @@
                             android:id="@+id/bmQuickBubble"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
                             android:background="@drawable/bg_pill"
                             android:clickable="true"
                             android:focusable="true"
@@ -611,6 +664,38 @@
                             android:textColor="@color/status_emerald"
                             android:textSize="10sp"
                             android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/bmNetworkBypass"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_pill"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingHorizontal="9dp"
+                            android:paddingVertical="4dp"
+                            android:singleLine="true"
+                            android:text="Anti-Blokir"
+                            android:textColor="@color/text_muted"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/bmPagePhotos"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:background="@drawable/bg_pill"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:paddingHorizontal="9dp"
+                            android:paddingVertical="4dp"
+                            android:singleLine="true"
+                            android:text="Foto Web"
+                            android:textColor="@color/accent_gold_text"
+                            android:textSize="10sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
                     </LinearLayout>
                 </HorizontalScrollView>
             </LinearLayout>

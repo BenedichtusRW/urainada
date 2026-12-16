@@ -11,8 +11,8 @@ android {
         applicationId = "id.web.bened.urainada"
         minSdk = 28
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.1.0"
+        versionCode = 5
+        versionName = "1.2.0"
     }
 
     buildFeatures {
@@ -93,6 +93,7 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.media:media:1.7.0")
+    implementation("androidx.webkit:webkit:1.12.1")
 
     // Pro-only embedded yt-dlp + FFmpeg engine (100% local on device, Rp 0 server cost)
     "proImplementation"("io.github.junkfood02.youtubedl-android:library:0.18.1")

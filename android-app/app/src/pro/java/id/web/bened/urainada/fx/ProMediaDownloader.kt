@@ -83,6 +83,9 @@ object ProMediaDownloader : MediaDownloaderBackend {
             addOption("--no-playlist")
             addOption("--no-warnings")
             addOption("--socket-timeout", 20)
+            NetworkBypassManager.getActiveProxyUrl()?.let { proxyUrl ->
+                addOption("--proxy", proxyUrl)
+            }
         }
         val info = YoutubeDL.getInstance().getInfo(request)
         val duration = info.duration.coerceAtLeast(0)
@@ -383,6 +386,9 @@ object ProMediaDownloader : MediaDownloaderBackend {
                 addOption("--no-part")
                 addOption("--no-mtime")
                 addOption("--socket-timeout", 25)
+                NetworkBypassManager.getActiveProxyUrl()?.let { proxyUrl ->
+                    addOption("--proxy", proxyUrl)
+                }
                 if (option.kind == DownloadMediaKind.VIDEO) {
                     val mergeFmt = when (targetExt) {
                         "mkv" -> "mkv"

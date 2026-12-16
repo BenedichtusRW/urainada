@@ -28,6 +28,7 @@ import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -48,7 +49,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
 
@@ -68,6 +71,7 @@ class MainActivity : AppCompatActivity() {
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val engineExecutor = Executors.newSingleThreadExecutor()
+    private val capturedPageStreams = ConcurrentHashMap<String, DetectedDirectMedia>()
 
     private lateinit var topHeaderBar: View
     private lateinit var tvBrandTitle: TextView
@@ -87,6 +91,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvMainStatus: TextView
     private lateinit var tvBgPlayBadge: TextView
     private lateinit var btnBackgroundPlay: View
+    private lateinit var btnNetworkBypass: View
+    private lateinit var tvNetworkBadge: TextView
+    private lateinit var tvNetworkSub: TextView
+    private lateinit var bmNetworkBypass: TextView
+    private lateinit var bmPagePhotos: TextView
     private lateinit var btnUrlPaste: TextView
     private lateinit var btnBrowserDownload: TextView
     private lateinit var btnDesktopMode: TextView
@@ -127,6 +136,7 @@ class MainActivity : AppCompatActivity() {
 
     @Volatile
     private var activeDownloadJobId: String? = null
+    private val activeCustomCancelFlag = AtomicBoolean(false)
     private var isUpdatingEngine = false
     private var pendingStorageDownloadAction: (() -> Unit)? = null
 
@@ -200,6 +210,10 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
+        val initial = FxRepository.getState()
+        // Apply Anti-Blokir / Custom Proxy before WebView starts loading
+        NetworkBypassManager.applyFromState(this, initial)
+
         bindViews()
         configureEditionUi()
         setupWebView()
@@ -207,7 +221,6 @@ class MainActivity : AppCompatActivity() {
         setupBackNavigation()
         requestNotificationPermissionIfNeeded()
 
-        val initial = FxRepository.getState()
         webView.allowBackgroundPlayback = initial.backgroundPlay
         applyOrientation(initial.landscapeMode)
         applyResponsiveLayout(initial.landscapeMode || isCurrentScreenLandscape())
@@ -281,7 +294,9 @@ class MainActivity : AppCompatActivity() {
         FloatingFxService.removeServiceStateListener(serviceStateListener)
         fileUploadCallback?.onReceiveValue(null)
         fileUploadCallback = null
+        activeCustomCancelFlag.set(true)
         activeDownloadJobId?.let { downloader.cancelJob(it) }
+        NetworkBypassManager.shutdown()
         analysisExecutor.shutdownNow()
         downloadExecutor.shutdownNow()
         engineExecutor.shutdownNow()
@@ -311,9 +326,11 @@ class MainActivity : AppCompatActivity() {
         if (downloader.isAvailable) {
             tabDownloads.visibility = View.VISIBLE
             btnBrowserDownload.visibility = View.VISIBLE
+            bmPagePhotos.visibility = View.VISIBLE
         } else {
             tabDownloads.visibility = View.GONE
             btnBrowserDownload.visibility = View.GONE
+            bmPagePhotos.visibility = View.GONE
             panelDownloadsTab.visibility = View.GONE
         }
     }
@@ -331,7 +348,7 @@ class MainActivity : AppCompatActivity() {
         tvEditionBadge.visibility = if (compactProPortrait && activeTab == 1) View.GONE else View.VISIBLE
         paletteDotGroup.visibility = if (compactProPortrait && activeTab == 1) View.GONE else View.VISIBLE
 
-        tabFx.text = if (isLandscape) "Kontrol" else "Kontrol"
+        tabFx.text = "Kontrol"
         tabDownloads.text = if (compactProPortrait) "Unduh" else "Unduhan"
         btnLandscape.text = if (compactProPortrait) "Land" else "Landscape"
 
@@ -358,6 +375,11 @@ class MainActivity : AppCompatActivity() {
         tvMainStatus = findViewById(R.id.tvMainStatus)
         tvBgPlayBadge = findViewById(R.id.tvBgPlayBadge)
         btnBackgroundPlay = findViewById(R.id.btnBackgroundPlay)
+        btnNetworkBypass = findViewById(R.id.btnNetworkBypass)
+        tvNetworkBadge = findViewById(R.id.tvNetworkBadge)
+        tvNetworkSub = findViewById(R.id.tvNetworkSub)
+        bmNetworkBypass = findViewById(R.id.bmNetworkBypass)
+        bmPagePhotos = findViewById(R.id.bmPagePhotos)
         btnUrlPaste = findViewById(R.id.btnUrlPaste)
         btnBrowserDownload = findViewById(R.id.btnBrowserDownload)
         btnDesktopMode = findViewById(R.id.btnDesktopMode)
@@ -445,6 +467,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val openNetworkDialog = {
+            NetworkBypassManager.showSettingsDialog(this) { updated ->
+                NetworkBypassManager.applyFromState(this, updated) { msg ->
+                    runOnUiThread {
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                        if (browserLoadedOnce && activeTab == 1) {
+                            webView.reload()
+                        }
+                    }
+                }
+            }
+        }
+        btnNetworkBypass.setOnClickListener { openNetworkDialog() }
+        bmNetworkBypass.setOnClickListener { openNetworkDialog() }
+
         findViewById<View>(R.id.btnClearCache).setOnClickListener {
             webView.clearCache(true)
             Toast.makeText(this, "Cache browser berhasil dibersihkan.", Toast.LENGTH_SHORT).show()
@@ -470,14 +507,12 @@ class MainActivity : AppCompatActivity() {
 
         btnBrowserDownload.setOnClickListener {
             if (!downloader.isAvailable) return@setOnClickListener
-            val currentUrl = webView.url?.takeIf { it.startsWith("http") }
-                ?: etUrlBar.text?.toString()?.trim().orEmpty()
-            if (currentUrl.isBlank()) {
-                Toast.makeText(this, "Buka dulu halaman YouTube / audio yang mau diunduh.", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            etDownloadUrl.setText(currentUrl)
-            startAnalyzeAndShowSheet(currentUrl)
+            handleAdaptiveBrowserDownload(forcePhotosOnly = false)
+        }
+
+        bmPagePhotos.setOnClickListener {
+            if (!downloader.isAvailable) return@setOnClickListener
+            handleAdaptiveBrowserDownload(forcePhotosOnly = true)
         }
 
         etUrlBar.setOnEditorActionListener { _, actionId, event ->
@@ -525,14 +560,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnDlAnalyze.setOnClickListener {
-            startAnalyzeAndShowSheet(etDownloadUrl.text?.toString().orEmpty())
+            startAnalyzeAndShowSheet(etDownloadUrl.text?.toString().orEmpty(), null)
         }
 
         etDownloadUrl.setOnEditorActionListener { _, actionId, event ->
             if (actionId == EditorInfo.IME_ACTION_GO ||
                 (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
             ) {
-                startAnalyzeAndShowSheet(etDownloadUrl.text?.toString().orEmpty())
+                startAnalyzeAndShowSheet(etDownloadUrl.text?.toString().orEmpty(), null)
                 true
             } else {
                 false
@@ -541,6 +576,7 @@ class MainActivity : AppCompatActivity() {
 
         btnCancelActiveDl.setOnClickListener {
             val id = activeDownloadJobId ?: return@setOnClickListener
+            activeCustomCancelFlag.set(true)
             downloader.cancelJob(id)
             tvActiveDlStage.text = "Membatalkan unduhan..."
         }
@@ -634,7 +670,135 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startAnalyzeAndShowSheet(rawUrl: String) {
+    private fun currentWebViewCookie(url: String): String? =
+        runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+
+    private fun currentWebViewUserAgent(): String =
+        if (FxRepository.getState().desktopMode) UA_DESKTOP else UA_MOBILE_CLEAN
+
+    /**
+     * Pro adaptive Browser Download handler:
+     * 1) Scans live DOM photos & HTML5 media + intercepted streams
+     * 2) On YouTube/Medsos -> runs yt-dlp (with 1-tap Foto switch + automatic Photo fallback on photo-only posts)
+     * 3) On generic websites -> opens Photo Gallery or Direct Web Stream picker seamlessly!
+     */
+    private fun handleAdaptiveBrowserDownload(forcePhotosOnly: Boolean) {
+        if (!downloader.isAvailable) return
+        val currentUrl = webView.url?.takeIf { it.startsWith("http") }
+            ?: etUrlBar.text?.toString()?.trim().orEmpty()
+        if (currentUrl.isBlank()) {
+            Toast.makeText(this, "Buka dulu halaman web yang mau diunduh.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        etDownloadUrl.setText(currentUrl)
+
+        webView.evaluateJavascript(WebPageMediaScanner.SCAN_PAGE_MEDIA_JS) { rawJson ->
+            val scan = WebPageMediaScanner.parseJsScanOutput(
+                rawJsResult = rawJson,
+                pageUrl = currentUrl,
+                interceptedStreams = capturedPageStreams.values.toList()
+            )
+
+            if (forcePhotosOnly) {
+                if (scan.photos.isEmpty()) {
+                    Toast.makeText(
+                        this,
+                        "Tidak ada foto resolusi jelas yang terdeteksi di halaman ini. Coba gulir halaman atau tekan lama tepat di atas foto.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    openPhotoGallery(scan)
+                }
+                return@evaluateJavascript
+            }
+
+            if (WebPageMediaScanner.isKnownVideoPlatform(currentUrl)) {
+                startAnalyzeAndShowSheet(currentUrl, scan)
+                return@evaluateJavascript
+            }
+
+            // Generic website: adapt seamlessly to direct HTML5 media and/or detected photos
+            when {
+                scan.directMedia.isNotEmpty() && scan.photos.isNotEmpty() -> {
+                    val items = arrayOf(
+                        "Unduh Video / Audio di Halaman (${scan.directMedia.size})",
+                        "Pilih Foto di Halaman (${scan.photos.size} Foto)",
+                        "Analisa URL via Mesin yt-dlp"
+                    )
+                    AlertDialog.Builder(this)
+                        .setTitle("Media Terdeteksi di Halaman")
+                        .setItems(items) { _, which ->
+                            when (which) {
+                                0 -> showDirectMediaPicker(scan)
+                                1 -> openPhotoGallery(scan)
+                                2 -> startAnalyzeAndShowSheet(currentUrl, scan)
+                            }
+                        }
+                        .setNegativeButton("Batal", null)
+                        .show()
+                }
+
+                scan.directMedia.isNotEmpty() -> {
+                    showDirectMediaPicker(scan)
+                }
+
+                scan.photos.isNotEmpty() -> {
+                    openPhotoGallery(scan)
+                }
+
+                else -> {
+                    startAnalyzeAndShowSheet(currentUrl, scan)
+                }
+            }
+        }
+    }
+
+    private fun openPhotoGallery(scan: PageScanResult) {
+        val ref = scan.pageUrl
+        val cookie = currentWebViewCookie(ref)
+        val ua = currentWebViewUserAgent()
+        PhotoGalleryDialog.showGalleryDialog(
+            context = this,
+            scanResult = scan,
+            referer = ref,
+            cookie = cookie,
+            userAgent = ua,
+            palette = FxRepository.getState().palette
+        ) { selectedPhotos ->
+            runWithStoragePermission {
+                startPhotoBatchDownload(selectedPhotos, scan.pageTitle, ref)
+            }
+        }
+    }
+
+    private fun showDirectMediaPicker(scan: PageScanResult) {
+        val list = scan.directMedia
+        if (list.isEmpty()) return
+        val labels = list.mapIndexed { idx, m ->
+            "${idx + 1}. ${m.label} (${m.ext.uppercase(Locale.US)})"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Stream Video / Audio Terdeteksi")
+            .setItems(labels) { _, which ->
+                val chosen = list[which]
+                if (chosen.url.lowercase(Locale.US).contains(".m3u8")) {
+                    // HLS streams merge cleanly via yt-dlp + FFmpeg (and support UraiNada FX!)
+                    startAnalyzeAndShowSheet(chosen.url, scan)
+                } else {
+                    runWithStoragePermission {
+                        startDirectMediaDownload(chosen, scan.pageTitle, scan.pageUrl)
+                    }
+                }
+            }
+            .setNeutralButton("Coba yt-dlp") { _, _ ->
+                startAnalyzeAndShowSheet(scan.pageUrl, scan)
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun startAnalyzeAndShowSheet(rawUrl: String, pageScan: PageScanResult?) {
         if (!downloader.isAvailable) return
         val extracted = DownloadFormatUtils.extractFirstHttpUrl(rawUrl)
             ?: rawUrl.trim().takeIf { it.isNotEmpty() }?.let {
@@ -659,19 +823,28 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (loadingDialog.isShowing) loadingDialog.dismiss()
                     if (isFinishing || isDestroyed) return@runOnUiThread
+                    val photoCount = pageScan?.photos?.size ?: 0
                     DownloadSheetDialog(
                         context = this,
                         analysis = analysis,
-                        currentFxState = FxRepository.getState()
+                        currentFxState = FxRepository.getState(),
+                        detectedPhotoCount = photoCount,
+                        onOpenPhotos = if (pageScan != null && photoCount > 0) {
+                            { openPhotoGallery(pageScan) }
+                        } else {
+                            null
+                        }
                     ) { option, videoContainer, applyFx, fxState, fxLabel ->
-                        launchDownloadWithPermissionCheck(
-                            analysis = analysis,
-                            option = option,
-                            videoContainer = videoContainer,
-                            applyFx = applyFx,
-                            fxState = fxState,
-                            fxLabel = fxLabel
-                        )
+                        runWithStoragePermission {
+                            startDownloadJob(
+                                analysis = analysis,
+                                option = option,
+                                videoContainer = videoContainer,
+                                applyFx = applyFx,
+                                fxState = fxState,
+                                fxLabel = fxLabel
+                            )
+                        }
                     }.show()
                 }
             } catch (e: Exception) {
@@ -680,10 +853,22 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (loadingDialog.isShowing) loadingDialog.dismiss()
                     if (isFinishing || isDestroyed) return@runOnUiThread
+
+                    // If yt-dlp didn't find video (e.g. photo-only IG/Reddit/blog page), open detected photos automatically!
+                    if (pageScan != null && pageScan.photos.isNotEmpty()) {
+                        Toast.makeText(
+                            this,
+                            "Tidak ada video di tautan ini — menampilkan ${pageScan.photos.size} foto di halaman.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        openPhotoGallery(pageScan)
+                        return@runOnUiThread
+                    }
+
                     AlertDialog.Builder(this)
                         .setTitle("Gagal Menganalisa Tautan")
                         .setMessage(
-                            "$cleanErr\n\nJika YouTube baru saja mengganti cipher, ketuk tombol Update Nightly di bawah lalu coba lagi."
+                            "$cleanErr\n\nJika YouTube baru saja mengganti cipher, ketuk Update yt-dlp Nightly di bawah lalu coba lagi."
                         )
                         .setPositiveButton("Update yt-dlp Nightly") { _, _ ->
                             selectTab(2)
@@ -696,26 +881,157 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun launchDownloadWithPermissionCheck(
-        analysis: MediaAnalysis,
-        option: FormatOption,
-        videoContainer: String,
-        applyFx: Boolean,
-        fxState: FxState,
-        fxLabel: String
-    ) {
-        val startAction = {
-            startDownloadJob(analysis, option, videoContainer, applyFx, fxState, fxLabel)
-        }
-        // Android 10+ uses MediaStore.Downloads (0 storage permissions). Only Android 9 needs legacy write permission.
+    private fun runWithStoragePermission(action: () -> Unit) {
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            pendingStorageDownloadAction = startAction
+            pendingStorageDownloadAction = action
             legacyStoragePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
-            startAction()
+            action()
+        }
+    }
+
+    private fun startPhotoBatchDownload(photos: List<DetectedPhoto>, pageTitle: String, referer: String?) {
+        if (photos.isEmpty()) return
+        if (activeDownloadJobId != null) {
+            Toast.makeText(this, "Masih ada unduhan berjalan. Tunggu selesai atau batalkan dulu.", Toast.LENGTH_SHORT).show()
+            selectTab(2)
+            return
+        }
+
+        val jobId = "img_${UUID.randomUUID().toString().take(8)}"
+        activeDownloadJobId = jobId
+        activeCustomCancelFlag.set(false)
+        selectTab(2)
+
+        val total = photos.size
+        cardActiveDownload.visibility = View.VISIBLE
+        tvActiveDlTitle.text = if (total == 1) "Foto: $pageTitle" else "Mengunduh $total Foto: $pageTitle"
+        pbActiveDl.progress = 2
+        tvActiveDlStage.text = "Menyiapkan unduhan foto..."
+        tvActiveDlDetail.text = "0/$total"
+
+        val ua = currentWebViewUserAgent()
+        FloatingFxService.startAudioKeepAlive(this)
+
+        downloadExecutor.execute {
+            var savedCount = 0
+            var lastFileName = ""
+            try {
+                for (idx in photos.indices) {
+                    if (activeCustomCancelFlag.get()) {
+                        throw InterruptedException("Unduhan foto dibatalkan.")
+                    }
+                    val photo = photos[idx]
+                    val pctStart = ((idx * 100) / total).coerceIn(2, 95)
+                    runOnUiThread {
+                        pbActiveDl.progress = pctStart
+                        tvActiveDlStage.text = "Mengunduh foto ${idx + 1} dari $total..."
+                        tvActiveDlDetail.text = "${idx + 1}/$total"
+                    }
+                    val cookie = currentWebViewCookie(photo.url) ?: referer?.let { currentWebViewCookie(it) }
+                    val suffix = if (total > 1) "${idx + 1}" else ""
+                    val rec = WebPhotoDownloader.downloadOriginalPhoto(
+                        context = applicationContext,
+                        imageUrl = photo.url,
+                        pageTitle = photo.alt.ifBlank { pageTitle },
+                        indexSuffix = suffix,
+                        referer = referer,
+                        cookie = cookie,
+                        userAgent = ua
+                    )
+                    savedCount++
+                    lastFileName = rec.fileName
+                }
+
+                runOnUiThread {
+                    activeDownloadJobId = null
+                    cardActiveDownload.visibility = View.GONE
+                    renderDownloadHistory()
+                    val msg = if (savedCount == 1) {
+                        "Foto tersimpan di Download/UraiNada/$lastFileName"
+                    } else {
+                        "$savedCount foto asli tersimpan di Download/UraiNada!"
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                val cancelled = e is InterruptedException || activeCustomCancelFlag.get()
+                val msg = if (cancelled) {
+                    if (savedCount > 0) "Dibatalkan ($savedCount foto sempat tersimpan)." else "Unduhan foto dibatalkan."
+                } else {
+                    "Unduhan foto gagal: ${e.message?.take(140) ?: "Error"}"
+                }
+                runOnUiThread {
+                    activeDownloadJobId = null
+                    cardActiveDownload.visibility = View.GONE
+                    renderDownloadHistory()
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun startDirectMediaDownload(media: DetectedDirectMedia, pageTitle: String, referer: String?) {
+        if (activeDownloadJobId != null) {
+            Toast.makeText(this, "Masih ada unduhan berjalan. Tunggu selesai atau batalkan dulu.", Toast.LENGTH_SHORT).show()
+            selectTab(2)
+            return
+        }
+
+        val jobId = "dir_${UUID.randomUUID().toString().take(8)}"
+        activeDownloadJobId = jobId
+        activeCustomCancelFlag.set(false)
+        selectTab(2)
+
+        cardActiveDownload.visibility = View.VISIBLE
+        tvActiveDlTitle.text = pageTitle
+        pbActiveDl.progress = 3
+        tvActiveDlStage.text = "Menghubungkan stream media..."
+        tvActiveDlDetail.text = "3%"
+
+        val cookie = currentWebViewCookie(media.url) ?: referer?.let { currentWebViewCookie(it) }
+        val ua = currentWebViewUserAgent()
+        FloatingFxService.startAudioKeepAlive(this)
+
+        downloadExecutor.execute {
+            try {
+                val rec = WebPhotoDownloader.downloadDirectStream(
+                    context = applicationContext,
+                    media = media,
+                    pageTitle = pageTitle,
+                    referer = referer,
+                    cookie = cookie,
+                    userAgent = ua,
+                    isCancelled = { activeCustomCancelFlag.get() }
+                ) { pct, stage, detail ->
+                    runOnUiThread {
+                        pbActiveDl.progress = pct.coerceIn(0, 100)
+                        tvActiveDlStage.text = stage
+                        tvActiveDlDetail.text = "$pct% · $detail"
+                    }
+                }
+                runOnUiThread {
+                    activeDownloadJobId = null
+                    cardActiveDownload.visibility = View.GONE
+                    renderDownloadHistory()
+                    Toast.makeText(
+                        this,
+                        "Selesai! Tersimpan di ${rec.savedPathLabel}/${rec.fileName}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } catch (e: Exception) {
+                val cancelled = e is InterruptedException || activeCustomCancelFlag.get()
+                val msg = if (cancelled) "Unduhan dibatalkan." else "Gagal mengunduh stream: ${e.message?.take(140) ?: "Error"}"
+                runOnUiThread {
+                    activeDownloadJobId = null
+                    cardActiveDownload.visibility = View.GONE
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 
@@ -739,6 +1055,7 @@ class MainActivity : AppCompatActivity() {
 
         val jobId = "dl_${UUID.randomUUID().toString().take(8)}"
         activeDownloadJobId = jobId
+        activeCustomCancelFlag.set(false)
         selectTab(2)
 
         cardActiveDownload.visibility = View.VISIBLE
@@ -747,7 +1064,6 @@ class MainActivity : AppCompatActivity() {
         tvActiveDlStage.text = "Menyiapkan unduhan..."
         tvActiveDlDetail.text = "2%"
 
-        // Keep foreground service alive while downloading/rendering FFmpeg so Android doesn't pause the worker
         FloatingFxService.startAudioKeepAlive(this)
 
         downloadExecutor.execute {
@@ -918,7 +1234,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val btnPlay = makeActionBtn("Putar", Color.WHITE, pal.accentColor, pal.accentColor) {
+            val openLabel = if (rec.mimeType.startsWith("image/")) "Buka" else "Putar"
+            val btnPlay = makeActionBtn(openLabel, Color.WHITE, pal.accentColor, pal.accentColor) {
                 openDownloadedRecord(rec)
             }
             val btnShare = makeActionBtn("Bagikan", textMain, subtle, border) {
@@ -951,9 +1268,9 @@ class MainActivity : AppCompatActivity() {
                 setDataAndType(Uri.parse(rec.contentUri), rec.mimeType)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(Intent.createChooser(intent, "Putar dengan..."))
+            startActivity(Intent.createChooser(intent, "Buka dengan..."))
         }.onFailure {
-            Toast.makeText(this, "Tidak ada pemutar media atau file sudah dipindah/dihapus.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Tidak ada aplikasi pemutar/penampil atau file sudah dipindah.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1116,6 +1433,37 @@ class MainActivity : AppCompatActivity() {
 
         applyWebViewDesktopMode(FxRepository.getState().desktopMode, reloadIfLoaded = false)
 
+        // Pro only: Long-press on any image inside Browser to download that exact single photo in original format
+        if (downloader.isAvailable) {
+            webView.setOnLongClickListener {
+                val hit = webView.hitTestResult
+                val extra = hit.extra?.trim().orEmpty()
+                val isImg = hit.type == WebView.HitTestResult.IMAGE_TYPE ||
+                    hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+                if (isImg && (extra.startsWith("http://", true) || extra.startsWith("https://", true) || extra.startsWith("data:image/", true))) {
+                    val pageUrl = webView.url
+                    val pageTitle = webView.title?.takeIf { it.isNotBlank() } ?: "Foto_Web"
+                    val cookie = currentWebViewCookie(extra) ?: pageUrl?.let { currentWebViewCookie(it) }
+                    PhotoGalleryDialog.showSinglePhotoDialog(
+                        context = this,
+                        imageUrl = extra,
+                        pageTitle = pageTitle,
+                        referer = pageUrl,
+                        cookie = cookie,
+                        userAgent = currentWebViewUserAgent(),
+                        palette = FxRepository.getState().palette
+                    ) { singlePhoto ->
+                        runWithStoragePermission {
+                            startPhotoBatchDownload(listOf(singlePhoto), pageTitle, pageUrl)
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
@@ -1123,12 +1471,25 @@ class MainActivity : AppCompatActivity() {
                 if (scheme == "http" || scheme == "https") {
                     return false
                 }
-                // Keep media links inside UraiNada Browser rather than bouncing to native YouTube/Spotify app
                 return true
+            }
+
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                if (downloader.isAvailable && request != null && capturedPageStreams.size < 16) {
+                    val url = request.url?.toString().orEmpty()
+                    WebPageMediaScanner.detectDirectMediaFromUrl(url)?.let { detected ->
+                        capturedPageStreams[detected.url] = detected
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                capturedPageStreams.clear()
                 if (!url.isNullOrBlank()) {
                     etUrlBar.setText(url)
                 }
@@ -1381,6 +1742,7 @@ class MainActivity : AppCompatActivity() {
         val bgSubtle = Color.parseColor("#1E2128")
         val textMain = Color.parseColor("#F4F5F7")
         val textMuted = Color.parseColor("#9CA3AF")
+        val emerald = Color.parseColor("#10B981")
 
         renderTabButtons(pal)
         renderBrowserChromeToggle(pal)
@@ -1453,6 +1815,43 @@ class MainActivity : AppCompatActivity() {
             makePillBg(bgSubtle, border, 6)
         }
         tvBgPlayBadge.setTextColor(if (state.backgroundPlay) Color.WHITE else textMuted)
+
+        // Anti-Blokir & Proxy Kustom status (Kontrol card + Browser quick pill)
+        val netOn = state.networkMode != NetworkBypassMode.OFF
+        btnNetworkBypass.background = if (netOn) {
+            makePillBg(Color.parseColor("#1F10B981"), emerald, 10)
+        } else {
+            makePillBg(Color.parseColor("#0E0F12"), border, 10)
+        }
+        tvNetworkBadge.text = when (state.networkMode) {
+            NetworkBypassMode.OFF -> "MATI"
+            NetworkBypassMode.ANTI_BLOCK -> "AKTIF"
+            NetworkBypassMode.CUSTOM_PROXY -> "PROXY"
+        }
+        tvNetworkBadge.background = if (netOn) {
+            makePillBg(emerald, emerald, 6)
+        } else {
+            makePillBg(bgSubtle, border, 6)
+        }
+        tvNetworkBadge.setTextColor(if (netOn) Color.WHITE else textMuted)
+        tvNetworkSub.text = when (state.networkMode) {
+            NetworkBypassMode.OFF -> "DoH 1.1.1.1 + SNI Split lokal atau Proxy luar negeri khusus UraiNada"
+            NetworkBypassMode.ANTI_BLOCK -> "DoH 1.1.1.1 + SNI Split lokal aktif · Tembus blokir DNS & DPI ISP"
+            NetworkBypassMode.CUSTOM_PROXY -> "Proxy kustom aktif: ${state.customProxyUrl.take(40)}"
+        }
+
+        bmNetworkBypass.text = when (state.networkMode) {
+            NetworkBypassMode.OFF -> "Anti-Blokir"
+            NetworkBypassMode.ANTI_BLOCK -> "Anti-Blokir ON"
+            NetworkBypassMode.CUSTOM_PROXY -> "Proxy ON"
+        }
+        if (netOn) {
+            bmNetworkBypass.background = makePillBg(Color.parseColor("#1F10B981"), emerald, 8)
+            bmNetworkBypass.setTextColor(emerald)
+        } else {
+            bmNetworkBypass.background = makePillBg(bgSubtle, border, 8)
+            bmNetworkBypass.setTextColor(textMuted)
+        }
 
         renderServiceStatus(state)
         if (downloader.isAvailable && activeTab == 2) {
