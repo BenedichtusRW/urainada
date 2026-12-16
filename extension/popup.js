@@ -37,10 +37,10 @@
         speed: 0.86,
         pitch: 0,
         preservesPitch: false,
-        bass: 3,
+        bass: 4,
         mid: 0,
         treble: -1,
-        reverbWet: 0.48,
+        reverbWet: 0.52,
         limiterEnabled: true,
       },
     },
@@ -65,7 +65,7 @@
         speed: 1.0,
         pitch: 0,
         preservesPitch: true,
-        bass: 9,
+        bass: 11,
         mid: -1,
         treble: 2,
         reverbWet: 0.08,
@@ -79,10 +79,10 @@
         speed: 0.93,
         pitch: 0,
         preservesPitch: false,
-        bass: 4,
+        bass: 5,
         mid: 2,
         treble: -8,
-        reverbWet: 0.34,
+        reverbWet: 0.36,
         limiterEnabled: true,
       },
     },
@@ -93,10 +93,10 @@
         speed: 1.0,
         pitch: 0,
         preservesPitch: true,
-        bass: 4,
+        bass: 5,
         mid: 1,
         treble: 2,
-        reverbWet: 0.62,
+        reverbWet: 0.68,
         limiterEnabled: true,
       },
     },
@@ -134,7 +134,12 @@
 
   let state = { ...DEFAULT_STATE };
   let activeTabId = null;
-  let tabReady = false;
+  let activeTabHost = "";
+  let isRestrictedPage = false;
+  let contentReady = false;
+  let tabCaptured = false;
+  let mediaInfo = { mediaCount: 0, playingCount: 0 };
+  let captureInFlight = null;
 
   function computeEffectiveRate(fx) {
     const raw = fx.preservesPitch
@@ -147,6 +152,17 @@
     if (fx.preservesPitch) return 0;
     const rate = computeEffectiveRate(fx);
     return Math.round(12 * Math.log2(rate) * 10) / 10;
+  }
+
+  function needsOffscreenDsp(fx) {
+    if (!fx.enabled) return false;
+    return (
+      Math.abs(fx.bass) > 0.01 ||
+      Math.abs(fx.mid) > 0.01 ||
+      Math.abs(fx.treble) > 0.01 ||
+      fx.reverbWet > 0.005 ||
+      Math.abs(fx.volume - 1.0) > 0.01
+    );
   }
 
   function matchesPreset(fx, target) {
@@ -166,6 +182,7 @@
     if (host.includes("music.youtube.com")) return "YouTube Music";
     if (host.includes("youtube.com")) return "YouTube";
     if (host.includes("soundcloud.com")) return "SoundCloud";
+    if (host.includes("spotify.com")) return "Spotify Web";
     return host.replace(/^www\./, "");
   }
 
@@ -186,6 +203,22 @@
     }
     el.noticeBanner.textContent = text;
     el.noticeBanner.classList.remove("hidden");
+  }
+
+  function refreshStatusLine() {
+    if (isRestrictedPage || activeTabId == null) return;
+    const site = formatHostLabel(activeTabHost);
+    if (tabCaptured && state.enabled) {
+      setStatus("live", `${site} · DSP Aktif`);
+    } else if (state.enabled) {
+      setStatus("live", `${site} · Tempo Aktif`);
+    } else if (mediaInfo.playingCount > 0) {
+      setStatus("live", `${site} · Audio Terdeteksi`);
+    } else if (mediaInfo.mediaCount > 0) {
+      setStatus("live", `${site} · Siap (tekan Play)`);
+    } else {
+      setStatus("warn", `${site} · Siap`);
+    }
   }
 
   function renderPresets() {
@@ -257,6 +290,7 @@
     el.volumeVal.textContent = `${Math.round(state.volume * 100)}%`;
 
     renderPresets();
+    refreshStatusLine();
   }
 
   function applyPalette(palette) {
@@ -268,48 +302,133 @@
     chrome.storage.local.set({ [PALETTE_KEY]: clean });
   }
 
-  function updateStatusFromTabPayload(payload) {
-    if (!payload || !payload.ok) return;
-    const site = formatHostLabel(payload.host);
-    if (payload.corsLimited) {
-      setStatus("warn", `${site} · Tempo saja`);
-      showNotice(
-        "Audio di situs ini dibatasi CORS oleh penyedianya. Kontrol Tempo & Pitch tetap jalan; EQ/Reverb penuh jalan optimal di YouTube, YouTube Music, & SoundCloud."
-      );
-      return;
-    }
-    showNotice("");
-    if (payload.playingCount > 0) {
-      setStatus("live", `${site} · ${payload.playingCount} audio aktif`);
-    } else if (payload.mediaCount > 0) {
-      setStatus("live", `${site} · Siap (tekan Play)`);
-    } else {
-      setStatus("warn", `${site} · Belum ada pemutar`);
-    }
+  async function ensureOffscreenCaptured() {
+    if (tabCaptured) return true;
+    if (captureInFlight) return await captureInFlight;
+
+    captureInFlight = (async () => {
+      try {
+        // Double-check offscreen status first in case tab is already captured
+        const st = await chrome.runtime.sendMessage({
+          type: "URAINADA_BG_STATUS",
+          tabId: activeTabId,
+        });
+        if (st?.captured) {
+          tabCaptured = true;
+          return true;
+        }
+
+        const streamId = await new Promise((resolve, reject) => {
+          chrome.tabCapture.getMediaStreamId({ targetTabId: activeTabId }, (id) => {
+            const err = chrome.runtime.lastError;
+            if (err || !id) {
+              reject(new Error(err?.message || "Gagal mengambil stream audio tab."));
+              return;
+            }
+            resolve(id);
+          });
+        });
+
+        const started = await chrome.runtime.sendMessage({
+          type: "URAINADA_BG_START",
+          tabId: activeTabId,
+          streamId,
+          state,
+        });
+
+        if (started?.ok) {
+          tabCaptured = true;
+          showNotice("");
+          return true;
+        }
+        showNotice(`DSP audio gagal aktif: ${started?.error || "coba muat ulang tab."}`);
+        return false;
+      } catch (err) {
+        const msg = String(err?.message || err);
+        if (msg.includes("active stream")) {
+          tabCaptured = true;
+          return true;
+        }
+        showNotice(`Gagal menangkap audio tab: ${msg}`);
+        return false;
+      } finally {
+        captureInFlight = null;
+      }
+    })();
+
+    return await captureInFlight;
   }
 
-  async function sendStateToActiveTab() {
-    if (!tabReady || activeTabId == null) return;
+  async function syncOffscreenDsp() {
+    if (isRestrictedPage || activeTabId == null) return;
+
+    if (!state.enabled || !needsOffscreenDsp(state)) {
+      if (tabCaptured) {
+        await chrome.runtime
+          .sendMessage({ type: "URAINADA_BG_STOP", tabId: activeTabId })
+          .catch(() => undefined);
+        tabCaptured = false;
+      }
+      refreshStatusLine();
+      return;
+    }
+
+    if (tabCaptured) {
+      const upd = await chrome.runtime
+        .sendMessage({
+          type: "URAINADA_BG_UPDATE",
+          tabId: activeTabId,
+          state,
+        })
+        .catch(() => null);
+      if (upd?.ok) {
+        refreshStatusLine();
+        return;
+      }
+      tabCaptured = false;
+    }
+
+    const ok = await ensureOffscreenCaptured();
+    if (ok) {
+      await chrome.runtime
+        .sendMessage({
+          type: "URAINADA_BG_UPDATE",
+          tabId: activeTabId,
+          state,
+        })
+        .catch(() => undefined);
+    }
+    refreshStatusLine();
+  }
+
+  async function syncContentTempo() {
+    if (isRestrictedPage || activeTabId == null || !contentReady) return;
     try {
       const resp = await chrome.tabs.sendMessage(activeTabId, {
         type: "URAINADA_SET_STATE",
         state,
       });
-      updateStatusFromTabPayload(resp);
+      if (resp?.ok) {
+        mediaInfo = {
+          mediaCount: resp.mediaCount || 0,
+          playingCount: resp.playingCount || 0,
+        };
+      }
     } catch {
-      // Tab may have navigated; try injecting on-demand cleanly
-      await connectActiveTab(true);
+      // Ignore if tab cannot run content script (offscreen EQ/Reverb still works!)
     }
+    refreshStatusLine();
   }
 
   function updateState(patch) {
     state = { ...state, ...patch };
     chrome.storage.local.set({ [STORAGE_KEY]: state });
     renderUI();
-    void sendStateToActiveTab();
+    void syncContentTempo();
+    void syncOffscreenDsp();
   }
 
-  async function connectActiveTab(pushStateAfter = false) {
+  async function connectActiveTab() {
     try {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab || typeof tab.id !== "number") {
@@ -327,46 +446,67 @@
         url.startsWith("about:") ||
         url.startsWith("chrome-extension://")
       ) {
-        tabReady = false;
+        isRestrictedPage = true;
         setStatus("", "Buka tab YouTube / audio");
-        showNotice("Buka tab YouTube, YouTube Music, SoundCloud, atau situs audio lain lalu klik ikon UraiNada FX.");
+        showNotice("Buka tab YouTube, YouTube Music, SoundCloud, Spotify Web, atau situs audio lain lalu klik ikon UraiNada FX.");
         return;
       }
 
-      let payload = null;
+      try {
+        activeTabHost = new URL(url).hostname;
+      } catch {
+        activeTabHost = "";
+      }
+
+      // 1) Check true live Offscreen DSP status for this tab
+      const bgStatus = await chrome.runtime
+        .sendMessage({ type: "URAINADA_BG_STATUS", tabId: activeTabId })
+        .catch(() => null);
+      tabCaptured = Boolean(bgStatus?.captured);
+      if (tabCaptured && bgStatus?.state) {
+        state = { ...DEFAULT_STATE, ...bgStatus.state };
+      }
+
+      // 2) Connect (or inject on-demand) lightweight Tempo/Pitch content script
+      let contentPayload = null;
       let freshlyInjected = false;
       try {
-        payload = await chrome.tabs.sendMessage(activeTabId, { type: "URAINADA_PING" });
+        contentPayload = await chrome.tabs.sendMessage(activeTabId, { type: "URAINADA_PING" });
+        contentReady = true;
       } catch {
-        // Not yet injected (e.g. non-YouTube site using activeTab): inject on demand
         try {
           await chrome.scripting.executeScript({
             target: { tabId: activeTabId },
             files: ["content.js"],
           });
           freshlyInjected = true;
-          payload = await chrome.tabs.sendMessage(activeTabId, { type: "URAINADA_PING" });
+          contentPayload = await chrome.tabs.sendMessage(activeTabId, { type: "URAINADA_PING" });
+          contentReady = true;
         } catch {
-          tabReady = false;
-          setStatus("warn", "Halaman tidak mendukung");
-          showNotice("Browser membatasi skrip pada halaman ini. Coba buka YouTube, YouTube Music, atau SoundCloud.");
-          return;
+          contentReady = false;
         }
       }
 
-      tabReady = true;
-      if (pushStateAfter || (freshlyInjected && state.enabled)) {
-        const resp = await chrome.tabs.sendMessage(activeTabId, {
-          type: "URAINADA_SET_STATE",
-          state,
-        });
-        updateStatusFromTabPayload(resp);
-      } else {
-        if (!freshlyInjected && payload?.state && typeof payload.state === "object") {
-          state = { ...DEFAULT_STATE, ...payload.state };
-          renderUI();
+      if (contentPayload?.ok) {
+        mediaInfo = {
+          mediaCount: contentPayload.mediaCount || 0,
+          playingCount: contentPayload.playingCount || 0,
+        };
+        if (!tabCaptured && !freshlyInjected && contentPayload.state) {
+          state = { ...DEFAULT_STATE, ...contentPayload.state };
         }
-        updateStatusFromTabPayload(payload);
+      }
+
+      showNotice("");
+      renderUI();
+
+      // If tab already had enabled FX saved (e.g. opened YouTube Music after setting Slowed+Reverb)
+      // ensure tempo stays synced and start Offscreen DSP cleanly on this popup open gesture
+      if (state.enabled) {
+        if (freshlyInjected) void syncContentTempo();
+        if (!tabCaptured && needsOffscreenDsp(state)) {
+          void syncOffscreenDsp();
+        }
       }
     } catch {
       setStatus("", "Gagal terhubung ke tab");
@@ -429,13 +569,12 @@
     });
   }
 
-  // Boot: restore saved preferences & connect to active tab
   chrome.storage.local.get([STORAGE_KEY, PALETTE_KEY], (res) => {
     if (res?.[PALETTE_KEY]) applyPalette(res[PALETTE_KEY]);
     if (res?.[STORAGE_KEY] && typeof res[STORAGE_KEY] === "object") {
       state = { ...DEFAULT_STATE, ...res[STORAGE_KEY] };
     }
     renderUI();
-    void connectActiveTab(false);
+    void connectActiveTab();
   });
 })();

@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "UraiNada FX — Slowed Reverb, EQ & Nightcore",
   "short_name": "UraiNada FX",
-  "version": "1.0.0",
-  "description": "Efek Slowed + Reverb, Nightcore, Bass Boost, Lo-Fi, Konser, EQ 3-Band & Tempo real-time langsung di YouTube, YouTube Music, SoundCloud, dan tab audio lainnya.",
+  "version": "1.1.0",
+  "description": "Efek Slowed + Reverb, Nightcore, Bass Boost, Lo-Fi, Konser, EQ 3-Band & Tempo real-time langsung di YouTube, YouTube Music, SoundCloud, Spotify Web, dan tab audio lainnya.",
   "homepage_url": "https://urainada.bened.web.id",
   "icons": {
     "16": "icons/icon-16.png",
@@ -19,10 +19,15 @@
       "128": "icons/icon-128.png"
     }
   },
+  "background": {
+    "service_worker": "background.js"
+  },
   "permissions": [
     "storage",
     "activeTab",
-    "scripting"
+    "scripting",
+    "tabCapture",
+    "offscreen"
   ],
   "host_permissions": [
     "https://www.youtube.com/*",
