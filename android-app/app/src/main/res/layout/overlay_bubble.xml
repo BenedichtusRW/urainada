@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/bubbleRoot"
+    android:layout_width="54dp"
+    android:layout_height="54dp"
+    android:background="@drawable/bg_floating_bubble"
+    android:elevation="10dp"
+    android:padding="10dp">
+
+    <ImageView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="UraiNada FX"
+        android:src="@drawable/ic_urainada_logo" />
+
+    <View
+        android:id="@+id/bubbleStatusDot"
+        android:layout_width="10dp"
+        android:layout_height="10dp"
+        android:layout_gravity="bottom|end"
+        android:background="@color/status_emerald" />
+</FrameLayout>

@@ -1,0 +1,357 @@
+package id.web.bened.urainada.fx
+
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.SeekBar
+import android.widget.TextView
+import kotlin.math.abs
+
+/**
+ * Binds all sliders, 6 FX presets, 5 EQ presets, live EqCurveView, Limiter,
+ * and non-destructive A/B Original comparison to any view containing view_fx_controls.xml
+ * (shared seamlessly by MainActivity and FloatingFxService overlay panel).
+ */
+class FxPanelBinder(
+    private val context: Context,
+    private val root: View
+) {
+    private val tvRateBadge: TextView = root.findViewById(R.id.tvRateBadge)
+    private val btnCompare: TextView = root.findViewById(R.id.btnCompareOriginal)
+    private val btnReset: TextView = root.findViewById(R.id.btnResetFx)
+
+    private val presetViews: Map<String, TextView> = mapOf(
+        "normal" to root.findViewById(R.id.presetNormal),
+        "slowed_reverb" to root.findViewById(R.id.presetSlowed),
+        "nightcore" to root.findViewById(R.id.presetNightcore),
+        "bass_boost" to root.findViewById(R.id.presetBassBoost),
+        "lofi" to root.findViewById(R.id.presetLofi),
+        "concert" to root.findViewById(R.id.presetConcert)
+    )
+
+    private val btnLimiter: TextView = root.findViewById(R.id.btnLimiterToggle)
+    private val eqPresetContainer: LinearLayout = root.findViewById(R.id.eqPresetContainer)
+    private val eqCurveView: EqCurveView = root.findViewById(R.id.eqCurveView)
+    private val eqChipViews = ArrayList<Pair<EqPreset, TextView>>()
+
+    private val tvBassVal: TextView = root.findViewById(R.id.tvBassVal)
+    private val sbBass: SeekBar = root.findViewById(R.id.sbBass)
+    private val tvMidVal: TextView = root.findViewById(R.id.tvMidVal)
+    private val sbMid: SeekBar = root.findViewById(R.id.sbMid)
+    private val tvTrebleVal: TextView = root.findViewById(R.id.tvTrebleVal)
+    private val sbTreble: SeekBar = root.findViewById(R.id.sbTreble)
+
+    private val tvReverbVal: TextView = root.findViewById(R.id.tvReverbVal)
+    private val sbReverb: SeekBar = root.findViewById(R.id.sbReverb)
+    private val tvVolumeVal: TextView = root.findViewById(R.id.tvVolumeVal)
+    private val sbVolume: SeekBar = root.findViewById(R.id.sbVolume)
+
+    private val btnPitchLock: LinearLayout = root.findViewById(R.id.btnPitchLock)
+    private val tvPitchLockTitle: TextView = root.findViewById(R.id.tvPitchLockTitle)
+    private val tvPitchLockDesc: TextView = root.findViewById(R.id.tvPitchLockDesc)
+    private val tvPitchLockBadge: TextView = root.findViewById(R.id.tvPitchLockBadge)
+    private val tvSpeedVal: TextView = root.findViewById(R.id.tvSpeedVal)
+    private val sbSpeed: SeekBar = root.findViewById(R.id.sbSpeed)
+    private val tvPitchVal: TextView = root.findViewById(R.id.tvPitchVal)
+    private val sbPitch: SeekBar = root.findViewById(R.id.sbPitch)
+
+    private var updatingUi = false
+
+    init {
+        buildEqChips()
+        bindInteractions()
+    }
+
+    private fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
+
+    private fun makePillBg(fillColor: Int, strokeColor: Int, radiusDp: Int = 10): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(fillColor)
+            setStroke(dp(1), strokeColor)
+        }
+    }
+
+    private fun buildEqChips() {
+        eqPresetContainer.removeAllViews()
+        eqChipViews.clear()
+        for (preset in FxCatalog.EQ_PRESETS) {
+            val tv = TextView(context).apply {
+                text = preset.name
+                textSize = 10.5f
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(6) }
+                setOnClickListener {
+                    val isNeutral = preset.bass == 0 && preset.mid == 0 && preset.treble == 0
+                    FxRepository.update(context) { cur ->
+                        cur.copy(
+                            enabled = if (isNeutral) cur.enabled else true,
+                            bypassed = false,
+                            bass = preset.bass,
+                            mid = preset.mid,
+                            treble = preset.treble
+                        )
+                    }
+                }
+            }
+            eqPresetContainer.addView(tv)
+            eqChipViews.add(preset to tv)
+        }
+    }
+
+    private fun bindInteractions() {
+        for (preset in FxCatalog.FX_PRESETS) {
+            presetViews[preset.id]?.setOnClickListener {
+                FxRepository.update(context) { cur ->
+                    if (preset.id == "normal") {
+                        cur.copy(
+                            enabled = false,
+                            bypassed = false,
+                            speed = 1.0f,
+                            pitch = 0f,
+                            preservesPitch = true,
+                            bass = 0,
+                            mid = 0,
+                            treble = 0,
+                            reverbWet = 0,
+                            limiterEnabled = true,
+                            volumePct = 100
+                        )
+                    } else {
+                        cur.copy(
+                            enabled = true,
+                            bypassed = false,
+                            speed = preset.speed,
+                            pitch = preset.pitch,
+                            preservesPitch = preset.preservesPitch,
+                            bass = preset.bass,
+                            mid = preset.mid,
+                            treble = preset.treble,
+                            reverbWet = preset.reverbWet,
+                            limiterEnabled = preset.limiterEnabled
+                        )
+                    }
+                }
+            }
+        }
+
+        btnCompare.setOnClickListener {
+            FxRepository.update(context) { cur -> cur.copy(bypassed = !cur.bypassed) }
+        }
+
+        btnReset.setOnClickListener {
+            FxRepository.update(context) { cur ->
+                cur.copy(
+                    enabled = false,
+                    bypassed = false,
+                    speed = 1.0f,
+                    pitch = 0f,
+                    preservesPitch = true,
+                    bass = 0,
+                    mid = 0,
+                    treble = 0,
+                    reverbWet = 0,
+                    limiterEnabled = true,
+                    volumePct = 100
+                )
+            }
+        }
+
+        btnLimiter.setOnClickListener {
+            FxRepository.update(context) { cur ->
+                cur.copy(enabled = true, bypassed = false, limiterEnabled = !cur.limiterEnabled)
+            }
+        }
+
+        btnPitchLock.setOnClickListener {
+            FxRepository.update(context) { cur ->
+                val nextPreserve = !cur.preservesPitch
+                cur.copy(
+                    enabled = true,
+                    bypassed = false,
+                    preservesPitch = nextPreserve,
+                    pitch = if (nextPreserve) 0f else cur.pitch
+                )
+            }
+        }
+
+        fun SeekBar.onUserChange(block: (Int) -> Unit) {
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!updatingUi && fromUser) block(progress)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+
+        sbBass.onUserChange { p ->
+            val db = p - 12
+            FxRepository.update(context) { it.copy(enabled = true, bypassed = false, bass = db) }
+        }
+        sbMid.onUserChange { p ->
+            val db = p - 12
+            FxRepository.update(context) { it.copy(enabled = true, bypassed = false, mid = db) }
+        }
+        sbTreble.onUserChange { p ->
+            val db = p - 12
+            FxRepository.update(context) { it.copy(enabled = true, bypassed = false, treble = db) }
+        }
+        sbReverb.onUserChange { p ->
+            FxRepository.update(context) { it.copy(enabled = true, bypassed = false, reverbWet = p) }
+        }
+        sbVolume.onUserChange { p ->
+            val pct = 50 + p
+            FxRepository.update(context) { it.copy(enabled = true, bypassed = false, volumePct = pct) }
+        }
+        sbSpeed.onUserChange { p ->
+            val sp = (50 + p) / 100f
+            FxRepository.update(context) { it.copy(enabled = true, bypassed = false, speed = sp) }
+        }
+        sbPitch.onUserChange { p ->
+            val st = (p - 12) * 0.5f
+            FxRepository.update(context) { cur ->
+                cur.copy(
+                    enabled = true,
+                    bypassed = false,
+                    pitch = st,
+                    preservesPitch = if (abs(st) > 0.01f) false else cur.preservesPitch
+                )
+            }
+        }
+    }
+
+    fun render(state: FxState) {
+        updatingUi = true
+        try {
+            val pal = state.palette
+            val bgApp = Color.parseColor("#0E0F12")
+            val bgSubtle = Color.parseColor("#1E2128")
+            val border = Color.parseColor("#252932")
+            val textMain = Color.parseColor("#F4F5F7")
+            val textMuted = Color.parseColor("#9CA3AF")
+
+            // Rate + Pitch summary pill
+            val rate = state.effectiveRate()
+            val effSt = state.effectivePitchSemitones()
+            val stStr = if (effSt > 0f) "+$effSt" else "$effSt"
+            tvRateBadge.text = String.format("%.2fx · %s st", rate, stStr)
+
+            // Non-destructive Original/FX compare button
+            val showCompare = state.enabled && state.hasAnyFx()
+            btnCompare.visibility = if (showCompare) View.VISIBLE else View.GONE
+            if (state.bypassed) {
+                btnCompare.text = "Sedang Asli"
+                btnCompare.background = makePillBg(pal.accentColor, pal.accentColor, 8)
+                btnCompare.setTextColor(Color.WHITE)
+            } else {
+                btnCompare.text = "Asli"
+                btnCompare.background = makePillBg(bgSubtle, border, 8)
+                btnCompare.setTextColor(textMain)
+            }
+
+            // 6 FX Presets
+            for (preset in FxCatalog.FX_PRESETS) {
+                val tv = presetViews[preset.id] ?: continue
+                val active = (state.enabled && FxCatalog.matchesFxPreset(state, preset)) ||
+                    (!state.enabled && preset.id == "normal")
+                if (active) {
+                    tv.background = makePillBg(pal.accentColor, pal.accentColor, 10)
+                    tv.setTextColor(Color.WHITE)
+                } else {
+                    tv.background = makePillBg(bgApp, border, 10)
+                    tv.setTextColor(textMain)
+                }
+            }
+
+            // 5 EQ Presets
+            for ((eqp, tv) in eqChipViews) {
+                val active = state.bass == eqp.bass && state.mid == eqp.mid && state.treble == eqp.treble
+                if (active) {
+                    tv.background = makePillBg(pal.accentSoftColor, pal.accentColor, 8)
+                    tv.setTextColor(pal.accentTextColor)
+                } else {
+                    tv.background = makePillBg(bgApp, border, 8)
+                    tv.setTextColor(textMuted)
+                }
+            }
+
+            // Limiter Pill
+            if (state.limiterEnabled) {
+                btnLimiter.text = "Limiter Aktif"
+                btnLimiter.background = makePillBg(pal.accentSoftColor, pal.accentColor, 14)
+                btnLimiter.setTextColor(pal.accentTextColor)
+            } else {
+                btnLimiter.text = "Limiter Mati"
+                btnLimiter.background = makePillBg(bgSubtle, border, 14)
+                btnLimiter.setTextColor(textMuted)
+            }
+
+            // Live EQ curve
+            eqCurveView.setValues(state.bass, state.mid, state.treble, pal)
+
+            // Sliders & value readouts
+            val tint = ColorStateList.valueOf(pal.accentTextColor)
+            listOf(sbBass, sbMid, sbTreble, sbReverb, sbVolume, sbSpeed, sbPitch).forEach { sb ->
+                sb.progressTintList = tint
+                sb.thumbTintList = ColorStateList.valueOf(textMain)
+            }
+
+            sbBass.progress = state.bass + 12
+            tvBassVal.text = if (state.bass > 0) "+${state.bass} dB" else "${state.bass} dB"
+
+            sbMid.progress = state.mid + 12
+            tvMidVal.text = if (state.mid > 0) "+${state.mid} dB" else "${state.mid} dB"
+
+            sbTreble.progress = state.treble + 12
+            tvTrebleVal.text = if (state.treble > 0) "+${state.treble} dB" else "${state.treble} dB"
+
+            sbReverb.progress = state.reverbWet
+            tvReverbVal.text = "${state.reverbWet}%"
+            tvReverbVal.setTextColor(pal.accentTextColor)
+
+            sbVolume.progress = (state.volumePct - 50).coerceIn(0, 100)
+            tvVolumeVal.text = "${state.volumePct}%"
+            tvVolumeVal.setTextColor(pal.accentTextColor)
+
+            val unlocked = !state.preservesPitch
+            btnPitchLock.background = if (unlocked) {
+                makePillBg(pal.accentSoftColor, pal.accentColor, 10)
+            } else {
+                makePillBg(bgApp, border, 10)
+            }
+            tvPitchLockTitle.text = if (unlocked) "Nada Ikut Tempo (Slowed / Vinyl)" else "Nada Terkunci"
+            tvPitchLockDesc.text = if (unlocked) {
+                "Pelan jadi berat & cepat jadi cempreng (Browser Musik)"
+            } else {
+                "Tempo berubah tanpa mengubah tinggi nada (Browser Musik)"
+            }
+            tvPitchLockBadge.text = if (unlocked) "BEBAS" else "KUNCI"
+            tvPitchLockBadge.background = if (unlocked) {
+                makePillBg(pal.accentColor, pal.accentColor, 6)
+            } else {
+                makePillBg(bgSubtle, border, 6)
+            }
+            tvPitchLockBadge.setTextColor(if (unlocked) Color.WHITE else textMuted)
+
+            sbSpeed.progress = ((state.speed * 100).toInt() - 50).coerceIn(0, 100)
+            tvSpeedVal.text = String.format("%.2fx", state.speed)
+            tvSpeedVal.setTextColor(pal.accentTextColor)
+
+            sbPitch.progress = ((state.pitch * 2f).toInt() + 12).coerceIn(0, 24)
+            tvPitchVal.text = if (state.pitch > 0f) "+${state.pitch} st" else "${state.pitch} st"
+            tvPitchVal.setTextColor(pal.accentTextColor)
+        } finally {
+            updatingUi = false
+        }
+    }
+}
