@@ -61,17 +61,17 @@ jobs:
           if [ ! -f "$PRO_SRC" ]; then
             PRO_SRC=$(find android-app/app/build/outputs/apk/pro/release -name "*.apk" | head -n 1)
           fi
-          cp "$LITE_SRC" "UraiNada-Lite-v1.2.0.apk"
-          cp "$PRO_SRC" "UraiNada-Pro-v1.2.0.apk"
-          ls -lh "UraiNada-Lite-v1.2.0.apk" "UraiNada-Pro-v1.2.0.apk"
+          cp "$LITE_SRC" "UraiNada-Lite-v1.2.1.apk"
+          cp "$PRO_SRC" "UraiNada-Pro-v1.2.1.apk"
+          ls -lh "UraiNada-Lite-v1.2.1.apk" "UraiNada-Pro-v1.2.1.apk"
 
       - name: Upload APK build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: UraiNada-Android-APKs
           path: |
-            UraiNada-Lite-v1.2.0.apk
-            UraiNada-Pro-v1.2.0.apk
+            UraiNada-Lite-v1.2.1.apk
+            UraiNada-Pro-v1.2.1.apk
           retention-days: 30
 
       - name: Publish Lite & Pro APKs to GitHub Release (android-latest)
@@ -79,22 +79,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cat <<'EOF' > release_notes.md
-          Rilis resmi Android Native Kotlin UraiNada v1.2.0 (100% Lokal di HP, Rp 0 Server):
+          Rilis resmi Android Native Kotlin UraiNada v1.2.1 (100% Lokal di HP, Rp 0 Server):
 
-          - **UraiNada Lite** (~1 MB, paket `id.web.bened.urainada.lite`): Kontrol Efek (EQ 3-Band, 5 Preset EQ, Bass Boost, Reverb/Konser, Limiter, Slowed+Reverb, Nightcore), Panel Mengambang adaptif Portrait/Landscape, Browser Background Play (YT, YT Music, SoundCloud), Tempel URL 1-klik, Share URL dari aplikasi lain, PLUS Saklar **Anti-Blokir (DoH 1.1.1.1 + TLS SNI Split)** & **Proxy Kustom (HTTP/SOCKS5)** khusus di dalam aplikasi.
-          - **UraiNada Pro** (`arm64-v8a`, paket `id.web.bened.urainada.pro`): Semua fitur UraiNada Lite DITAMBAH:
-            1. Mesin Unduh Lokal (`yt-dlp` auto-update Stable/Nightly + `FFmpeg`) untuk Audio (MP3 48k-320k, M4A, OGG, WAV, FLAC) & Video (MP4/MOV/MKV/WEBM 144p-1080p HD) dengan estimasi MB & opsi Original atau Render Efek UraiNada langsung ke file.
-            2. **Unduh Foto Asli Adaptif**: Tekan lama 1 foto di Browser ATAU Popup Galeri Foto halaman (default 0 tercentang, tombol Unduh per foto + multi-pilih + estimasi KB/MB per foto & total + verifikasi Magic Bytes PNG/JPG/WEBP/GIF tanpa kompresi ulang).
-            3. **Detektor Stream Video/Audio Web Umum** + seluruh unduhan otomatis terhubung ke mode Anti-Blokir / Proxy Kustom dan tersimpan ke folder `Download/UraiNada` beserta Tab Riwayat Unduhan.
+          - **Penyempurnaan Tampilan Portrait, Landscape & Mode Desktop (Lite & Pro):**
+            1. Kolom alamat URL Browser kini jauh lebih lebar & lega di HP Portrait (`Tempel` & `Desktop` dipindah rapi ke strip alat di bawahnya).
+            2. Header atas bebas mepet di seluruh layar HP `360dp-430dp` Portrait hingga Landscape.
+            3. Mode **Desktop** kini menyuntikkan viewport Desktop `width=1180` penuh + `setInitialScale(0)` sehingga semua situs responsif benar-benar tampil penuh gaya layar komputer.
+            4. Tab **Unduhan** di UraiNada Pro otomatis menjadi **2 kolom sejajar** saat Landscape (Kiri: Input + Progress + Mesin `yt-dlp`, Kanan: Riwayat Unduhan).
+          - **UraiNada Lite** (~1 MB, paket `id.web.bened.urainada.lite`): Kontrol Efek lengkap, Panel Mengambang adaptif Portrait/Landscape, Browser Background Play, Tempel/Share URL, serta **Anti-Blokir (DoH 1.1.1.1 + TLS SNI Split)** & **Proxy Kustom**.
+          - **UraiNada Pro** (`arm64-v8a`, paket `id.web.bened.urainada.pro`): Semua fitur Lite DITAMBAH Downloader Audio/Video (`yt-dlp` auto-update + `FFmpeg` + Render Efek UraiNada), **Unduh Foto Asli Adaptif** (Long-Press & Galeri Foto default 0 tercentang + estimasi KB/MB), dan Detektor Stream HTML5 Web Umum ke `Download/UraiNada`.
           EOF
 
           if gh release view android-latest >/dev/null 2>&1; then
-            gh release delete-asset android-latest "UraiNada-Lite-v1.1.0.apk" --yes >/dev/null 2>&1 || true
-            gh release delete-asset android-latest "UraiNada-Pro-v1.1.0.apk" --yes >/dev/null 2>&1 || true
-            gh release edit android-latest --title "UraiNada Android v1.2.0 (Lite & Pro)" --notes-file release_notes.md
-            gh release upload android-latest "UraiNada-Lite-v1.2.0.apk" "UraiNada-Pro-v1.2.0.apk" --clobber
+            gh release delete-asset android-latest "UraiNada-Lite-v1.2.0.apk" --yes >/dev/null 2>&1 || true
+            gh release delete-asset android-latest "UraiNada-Pro-v1.2.0.apk" --yes >/dev/null 2>&1 || true
+            gh release edit android-latest --title "UraiNada Android v1.2.1 (Lite & Pro)" --notes-file release_notes.md
+            gh release upload android-latest "UraiNada-Lite-v1.2.1.apk" "UraiNada-Pro-v1.2.1.apk" --clobber
           else
-            gh release create android-latest "UraiNada-Lite-v1.2.0.apk" "UraiNada-Pro-v1.2.0.apk" \
-              --title "UraiNada Android v1.2.0 (Lite & Pro)" \
+            gh release create android-latest "UraiNada-Lite-v1.2.1.apk" "UraiNada-Pro-v1.2.1.apk" \
+              --title "UraiNada Android v1.2.1 (Lite & Pro)" \
               --notes-file release_notes.md
           fi

@@ -104,6 +104,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: BackgroundWebView
 
     // Pro Downloader tab views
+    private lateinit var downloadsGridContainer: LinearLayout
+    private lateinit var downloadsColLeft: LinearLayout
+    private lateinit var downloadsColRight: LinearLayout
     private lateinit var etDownloadUrl: EditText
     private lateinit var btnDlPasteClipboard: TextView
     private lateinit var btnDlFromBrowser: TextView
@@ -338,21 +341,68 @@ class MainActivity : AppCompatActivity() {
     private fun applyResponsiveLayout(isLandscape: Boolean) {
         val dm = resources.displayMetrics
         val widthDp = dm.widthPixels / dm.density
-        val compactProPortrait = downloader.isAvailable && !isLandscape && widthDp < 420f
+        val isPortraitPhone = !isLandscape && widthDp < 480f
+        val compactProPortrait = downloader.isAvailable && isPortraitPhone
+        val onBrowser = activeTab == 1
 
         val lp = topHeaderBar.layoutParams
         lp.height = dp(if (isLandscape) 38 else 48)
         topHeaderBar.layoutParams = lp
 
-        tvBrandTitle.visibility = if (compactProPortrait && widthDp < 375f) View.GONE else View.VISIBLE
-        tvEditionBadge.visibility = if (compactProPortrait && activeTab == 1) View.GONE else View.VISIBLE
-        paletteDotGroup.visibility = if (compactProPortrait && activeTab == 1) View.GONE else View.VISIBLE
+        // Keep top header spacious with zero crowding on 360dp-430dp phones:
+        // On Pro Portrait, iconic D1 logo + 3 tabs leaves generous breathing room for Penuh + Landscape.
+        tvBrandTitle.visibility = if (compactProPortrait) View.GONE else View.VISIBLE
+        tvEditionBadge.visibility = when {
+            isLandscape -> View.VISIBLE
+            compactProPortrait -> View.GONE
+            onBrowser && widthDp < 410f -> View.GONE
+            else -> View.VISIBLE
+        }
+        paletteDotGroup.visibility = if (isPortraitPhone && onBrowser) View.GONE else View.VISIBLE
 
         tabFx.text = "Kontrol"
-        tabDownloads.text = if (compactProPortrait) "Unduh" else "Unduhan"
-        btnLandscape.text = if (compactProPortrait) "Land" else "Landscape"
+        tabDownloads.text = if (compactProPortrait && widthDp < 395f) "Unduh" else "Unduhan"
+        btnLandscape.text = "Landscape"
 
         fxBinder.setLandscapeLayout(isLandscape)
+
+        // Pro Unduhan tab: 1-column Portrait <-> side-by-side 2-column Landscape console
+        if (isLandscape) {
+            downloadsGridContainer.orientation = LinearLayout.HORIZONTAL
+            downloadsColLeft.layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                marginEnd = dp(9)
+                topMargin = 0
+            }
+            downloadsColRight.layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1.08f
+            ).apply {
+                marginEnd = 0
+                topMargin = 0
+            }
+        } else {
+            downloadsGridContainer.orientation = LinearLayout.VERTICAL
+            downloadsColLeft.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = 0
+                topMargin = 0
+            }
+            downloadsColRight.layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = 0
+                topMargin = 0
+            }
+        }
+
         renderBrowserChromeToggle(FxRepository.getState().palette)
     }
 
@@ -387,6 +437,9 @@ class MainActivity : AppCompatActivity() {
         webProgress = findViewById(R.id.webProgress)
         webView = findViewById(R.id.musicWebView)
 
+        downloadsGridContainer = findViewById(R.id.downloadsGridContainer)
+        downloadsColLeft = findViewById(R.id.downloadsColLeft)
+        downloadsColRight = findViewById(R.id.downloadsColRight)
         etDownloadUrl = findViewById(R.id.etDownloadUrl)
         btnDlPasteClipboard = findViewById(R.id.btnDlPasteClipboard)
         btnDlFromBrowser = findViewById(R.id.btnDlFromBrowser)
@@ -1501,7 +1554,11 @@ class MainActivity : AppCompatActivity() {
                 if (!url.isNullOrBlank()) {
                     etUrlBar.setText(url)
                 }
-                pushStateToWebView(FxRepository.getState())
+                val curState = FxRepository.getState()
+                if (curState.desktopMode) {
+                    injectDesktopViewportOverride()
+                }
+                pushStateToWebView(curState)
             }
         }
 
@@ -1559,6 +1616,9 @@ class MainActivity : AppCompatActivity() {
         settings.userAgentString = if (desktop) UA_DESKTOP else UA_MOBILE_CLEAN
         settings.useWideViewPort = desktop
         settings.loadWithOverviewMode = desktop
+        if (desktop) {
+            webView.setInitialScale(0)
+        }
         if (reloadIfLoaded && browserLoadedOnce) {
             val cur = webView.url ?: URL_YT_MUSIC
             val target = if (desktop && cur.contains("://m.youtube.com")) {
@@ -1570,6 +1630,23 @@ class MainActivity : AppCompatActivity() {
             }
             webView.loadUrl(target)
         }
+    }
+
+    private fun injectDesktopViewportOverride() {
+        val js = """
+            (function() {
+              try {
+                var meta = document.querySelector('meta[name="viewport"]');
+                if (!meta) {
+                  meta = document.createElement('meta');
+                  meta.name = 'viewport';
+                  (document.head || document.documentElement).appendChild(meta);
+                }
+                meta.setAttribute('content', 'width=1180, user-scalable=yes');
+              } catch (e) {}
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js, null)
     }
 
     private fun navigateFromInput(rawInput: String) {
