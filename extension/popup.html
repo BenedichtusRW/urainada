@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="id" data-palette="gold">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>UraiNada FX</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="app">
+      <!-- Header -->
+      <header class="header">
+        <div class="brand">
+          <svg class="logo" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect width="32" height="32" rx="8" fill="#18181B" />
+            <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" stroke="rgba(255,255,255,0.14)" stroke-width="1" />
+            <path d="M 6 9.5 V 17.5 C 6 22.8 9.2 24.5 11.6 24.5 C 14.1 24.5 15.2 22.2 15.6 18.2" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round" />
+            <path d="M 16.4 13.8 C 16.8 9.8 17.9 7.5 20.4 7.5 C 22.8 7.5 26 9.2 26 14.5 V 22.5" stroke="#F59E0B" stroke-width="2.8" stroke-linecap="round" />
+          </svg>
+          <div>
+            <div class="brand-name">UraiNada FX</div>
+            <div class="status-row">
+              <span id="statusDot" class="dot"></span>
+              <span id="statusText" class="status-text">Menghubungkan tab...</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          <div class="palette-dots" role="group" aria-label="Tema warna">
+            <button type="button" class="pdot active" data-palette-btn="gold" title="Studio Emas"></button>
+            <button type="button" class="pdot" data-palette-btn="indigo" title="Prisma Indigo"></button>
+            <button type="button" class="pdot" data-palette-btn="teal" title="Resonansi Teal"></button>
+          </div>
+          <button type="button" id="powerBtn" class="power-btn" aria-pressed="false">Mati</button>
+        </div>
+      </header>
+
+      <!-- Notice for unsupported / CORS-limited pages -->
+      <div id="noticeBanner" class="notice hidden"></div>
+
+      <!-- Presets -->
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">Preset Cepat</span>
+          <div class="head-right">
+            <span id="rateBadge" class="mono-pill">1.00x · 0 st</span>
+            <button type="button" id="resetBtn" class="ghost-btn">Reset</button>
+          </div>
+        </div>
+        <div id="presetGrid" class="preset-grid"></div>
+      </section>
+
+      <!-- Tempo, Pitch & Reverb -->
+      <section class="card">
+        <button type="button" id="pitchLockBtn" class="lock-row">
+          <div>
+            <div id="pitchLockTitle" class="lock-title">Nada Terkunci</div>
+            <div id="pitchLockDesc" class="lock-desc">Tempo berubah tanpa mengubah tinggi nada</div>
+          </div>
+          <span id="pitchLockBadge" class="lock-badge">KUNCI</span>
+        </button>
+
+        <div class="sliders">
+          <div class="slider-group">
+            <div class="slider-head">
+              <span>Tempo / Kecepatan</span>
+              <span id="speedVal" class="val">1.00x</span>
+            </div>
+            <input id="speedSlider" type="range" min="0.5" max="1.5" step="0.01" value="1" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-head">
+              <span>Geser Nada (Pitch)</span>
+              <span id="pitchVal" class="val">0 st</span>
+            </div>
+            <input id="pitchSlider" type="range" min="-6" max="6" step="0.5" value="0" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-head">
+              <span>Reverb / Gema Ruangan</span>
+              <span id="reverbVal" class="val">0%</span>
+            </div>
+            <input id="reverbSlider" type="range" min="0" max="0.85" step="0.01" value="0" />
+          </div>
+        </div>
+      </section>
+
+      <!-- 3-Band EQ & Limiter + Volume -->
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">Equalizer 3-Band</span>
+          <button type="button" id="limiterBtn" class="limiter-pill active">Limiter Aktif</button>
+        </div>
+
+        <div class="eq-grid">
+          <div class="slider-group">
+            <div class="slider-head">
+              <span>Bass (120Hz)</span>
+              <span id="bassVal" class="val-muted">0 dB</span>
+            </div>
+            <input id="bassSlider" type="range" min="-12" max="12" step="1" value="0" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-head">
+              <span>Mid (1kHz)</span>
+              <span id="midVal" class="val-muted">0 dB</span>
+            </div>
+            <input id="midSlider" type="range" min="-12" max="12" step="1" value="0" />
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-head">
+              <span>Treble (8kHz)</span>
+              <span id="trebleVal" class="val-muted">0 dB</span>
+            </div>
+            <input id="trebleSlider" type="range" min="-12" max="12" step="1" value="0" />
+          </div>
+        </div>
+
+        <div class="slider-group vol-row">
+          <div class="slider-head">
+            <span>Volume Output</span>
+            <span id="volumeVal" class="val">100%</span>
+          </div>
+          <input id="volumeSlider" type="range" min="0" max="1.5" step="0.02" value="1" />
+        </div>
+      </section>
+
+      <!-- Footer -->
+      <footer class="footer">
+        <span>100% Lokal · Rp 0 Kuota</span>
+        <a href="https://urainada.bened.web.id/" target="_blank" rel="noopener noreferrer">
+          Buka UraiNada Studio
+        </a>
+      </footer>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
