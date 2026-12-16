@@ -559,7 +559,7 @@
                 android:max="100"
                 android:visibility="gone" />
 
-            <WebView
+            <id.web.bened.urainada.fx.BackgroundWebView
                 android:id="@+id/musicWebView"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"

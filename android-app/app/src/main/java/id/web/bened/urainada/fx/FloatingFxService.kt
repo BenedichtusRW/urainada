@@ -16,6 +16,7 @@ import android.graphics.drawable.GradientDrawable
 import android.media.audiofx.AudioEffect
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.ContextThemeWrapper
@@ -106,9 +107,11 @@ class FloatingFxService : Service() {
 
     private val sessionReceiver = AudioSessionReceiver()
     private var receiverRegistered = false
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private val stateListener: (FxState) -> Unit = { state ->
         AudioDspManager.applyState(state)
+        syncWakeLock(state)
         updateOverlayVisuals(state)
         updateNotification(state)
     }
@@ -137,6 +140,7 @@ class FloatingFxService : Service() {
         }
 
         AudioDspManager.start(FxRepository.getState())
+        syncWakeLock(FxRepository.getState())
         FxRepository.addListener(stateListener)
         isServiceRunning = true
         notifyServiceState()
@@ -181,6 +185,7 @@ class FloatingFxService : Service() {
             receiverRegistered = false
         }
         removeOverlayViews()
+        releaseWakeLock()
         AudioDspManager.stopAll()
         isServiceRunning = false
         isBubbleVisible = false
@@ -189,6 +194,37 @@ class FloatingFxService : Service() {
     }
 
     private fun screenMetrics(): DisplayMetrics = resources.displayMetrics
+
+    private fun syncWakeLock(state: FxState) {
+        if (state.backgroundPlay) {
+            acquireWakeLock()
+        } else {
+            releaseWakeLock()
+        }
+    }
+
+    private fun acquireWakeLock() {
+        runCatching {
+            if (wakeLock == null) {
+                val pm = getSystemService(POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "UraiNadaFX::BackgroundAudioLock"
+                ).apply { setReferenceCounted(false) }
+            }
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(4 * 60 * 60 * 1000L) // 4h safety cap
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        }
+    }
 
     private fun isLandscapeScreen(): Boolean {
         val dm = screenMetrics()

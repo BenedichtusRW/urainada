@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -67,7 +68,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnDesktopMode: TextView
     private lateinit var etUrlBar: EditText
     private lateinit var webProgress: ProgressBar
-    private lateinit var webView: WebView
+    private lateinit var webView: BackgroundWebView
 
     private lateinit var dotGold: View
     private lateinit var dotIndigo: View
@@ -143,8 +144,9 @@ class MainActivity : AppCompatActivity() {
         requestNotificationPermissionIfNeeded()
 
         val initial = FxRepository.getState()
+        webView.allowBackgroundPlayback = initial.backgroundPlay
         applyOrientation(initial.landscapeMode)
-        applyResponsiveLayout(isCurrentScreenLandscape())
+        applyResponsiveLayout(initial.landscapeMode || isCurrentScreenLandscape())
         renderState(initial)
         selectTab(0)
 
@@ -164,6 +166,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        webView.onResume()
+        webView.resumeTimers()
         if (pendingBubbleAfterPermission && Settings.canDrawOverlays(this)) {
             pendingBubbleAfterPermission = false
             FloatingFxService.startWithBubble(this)
@@ -175,11 +179,22 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        // Keep WebView alive while Background Play is ON so YT Music / YouTube continues when screen locks
-        if (!FxRepository.getState().backgroundPlay) {
+        val bg = FxRepository.getState().backgroundPlay
+        webView.allowBackgroundPlayback = bg
+        // Keep WebView + HTML5 <video> alive while Background Play is ON so YouTube & YT Music continue on screen lock
+        if (!bg) {
             webView.onPause()
         } else if (browserLoadedOnce) {
             FloatingFxService.startAudioKeepAlive(this)
+            nudgeWebViewBackgroundKeepAlive()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (FxRepository.getState().backgroundPlay && browserLoadedOnce) {
+            FloatingFxService.startAudioKeepAlive(this)
+            nudgeWebViewBackgroundKeepAlive()
         }
     }
 
@@ -293,6 +308,7 @@ class MainActivity : AppCompatActivity() {
 
         btnBackgroundPlay.setOnClickListener {
             val next = !FxRepository.getState().backgroundPlay
+            webView.allowBackgroundPlayback = next
             FxRepository.update(this) { it.copy(backgroundPlay = next) }
             if (next) {
                 FloatingFxService.startAudioKeepAlive(this)
@@ -467,6 +483,14 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
 
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                if (!url.isNullOrBlank()) {
+                    etUrlBar.setText(url)
+                }
+                pushStateToWebView(FxRepository.getState())
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (!url.isNullOrBlank()) {
@@ -567,7 +591,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun nudgeWebViewBackgroundKeepAlive() {
+        if (!browserLoadedOnce) return
+        val js = """
+            (function() {
+              var c = window.__URAINADA_APK_CFG__;
+              if (!c || !c.bgKeep) return;
+              window.__URAINADA_BG_UNTIL__ = Date.now() + 4000;
+              function kick() {
+                var nodes = document.querySelectorAll('video, audio');
+                for (var i = 0; i < nodes.length; i++) {
+                  var el = nodes[i];
+                  if (el.__urainadaShouldPlay && el.paused && !el.ended) {
+                    el.play().catch(function(){});
+                  }
+                }
+              }
+              setTimeout(kick, 80);
+              setTimeout(kick, 320);
+              setTimeout(kick, 900);
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js, null)
+    }
+
     private fun pushStateToWebView(state: FxState) {
+        webView.allowBackgroundPlayback = state.backgroundPlay
         if (!browserLoadedOnce) return
         val active = state.enabled && !state.bypassed
         val rate = if (active) state.effectiveRate() else 1.0f
@@ -579,16 +628,32 @@ class MainActivity : AppCompatActivity() {
               var cfg = { active: $active, rate: $rate, preserve: $preserve, bgKeep: $bgKeep };
               window.__URAINADA_APK_CFG__ = cfg;
 
+              if (!window.__URAINADA_TAP_TRACKED__) {
+                window.__URAINADA_TAP_TRACKED__ = true;
+                window.__URAINADA_LAST_TAP__ = 0;
+                var markTap = function() { window.__URAINADA_LAST_TAP__ = Date.now(); };
+                ['pointerdown', 'touchstart', 'mousedown', 'click', 'keydown'].forEach(function(ev) {
+                  window.addEventListener(ev, markTap, true);
+                });
+              }
+
               if (cfg.bgKeep && !window.__URAINADA_BG_PATCHED__) {
                 window.__URAINADA_BG_PATCHED__ = true;
                 try {
                   Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
+                  Object.defineProperty(document, 'webkitHidden', { get: function() { return false; }, configurable: true });
                   Object.defineProperty(document, 'visibilityState', { get: function() { return 'visible'; }, configurable: true });
-                  window.addEventListener('visibilitychange', function(e) {
+                  Object.defineProperty(document, 'webkitVisibilityState', { get: function() { return 'visible'; }, configurable: true });
+                  document.hasFocus = function() { return true; };
+                  var stopBgEvt = function(e) {
                     if (window.__URAINADA_APK_CFG__ && window.__URAINADA_APK_CFG__.bgKeep) {
                       e.stopImmediatePropagation();
                     }
-                  }, true);
+                  };
+                  ['visibilitychange', 'webkitvisibilitychange', 'pagehide', 'freeze', 'blur'].forEach(function(ev) {
+                    document.addEventListener(ev, stopBgEvt, true);
+                    window.addEventListener(ev, stopBgEvt, true);
+                  });
                 } catch (e) {}
               }
 
@@ -608,10 +673,36 @@ class MainActivity : AppCompatActivity() {
               function hookEl(el) {
                 if (!el || el.__urainadaHooked) return;
                 el.__urainadaHooked = true;
-                var reapply = function() { applyToEl(el); };
+                if (!el.paused && !el.ended) el.__urainadaShouldPlay = true;
+
+                var reapply = function() {
+                  el.__urainadaShouldPlay = true;
+                  applyToEl(el);
+                };
                 el.addEventListener('play', reapply);
-                el.addEventListener('loadedmetadata', reapply);
-                el.addEventListener('durationchange', reapply);
+                el.addEventListener('playing', reapply);
+                el.addEventListener('loadedmetadata', function() { applyToEl(el); });
+                el.addEventListener('durationchange', function() { applyToEl(el); });
+                el.addEventListener('ended', function() { el.__urainadaShouldPlay = false; });
+
+                el.addEventListener('pause', function() {
+                  var c = window.__URAINADA_APK_CFG__;
+                  var now = Date.now();
+                  var userInitiated = (now - (window.__URAINADA_LAST_TAP__ || 0)) < 900;
+                  if (userInitiated || el.ended || !c || !c.bgKeep) {
+                    el.__urainadaShouldPlay = false;
+                    return;
+                  }
+                  // Auto-resume non-user pauses fired by YouTube mobile when screen locks or app backgrounds
+                  if (el.__urainadaShouldPlay && now < (window.__URAINADA_BG_UNTIL__ || 0)) {
+                    setTimeout(function() {
+                      if (el.__urainadaShouldPlay && el.paused && !el.ended) {
+                        el.play().catch(function(){});
+                      }
+                    }, 90);
+                  }
+                });
+
                 el.addEventListener('ratechange', function() {
                   var c = window.__URAINADA_APK_CFG__;
                   if (c && c.active && Math.abs(el.playbackRate - c.rate) > 0.01) {
