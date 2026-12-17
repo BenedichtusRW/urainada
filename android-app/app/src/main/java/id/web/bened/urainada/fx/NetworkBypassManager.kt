@@ -6,6 +6,8 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -24,13 +26,18 @@ import java.net.Proxy
 import java.net.URI
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.Executors
 
 /**
  * Unified network routing controller for UraiNada Lite & Pro:
- * - Applies Anti-Blokir (LocalBypassProxy DoH 1.1.1.1 + TLS SNI Split) or Custom Proxy to WebView via ProxyController
- * - Exposes active proxy URL for yt-dlp (--proxy) and java.net.Proxy for Photo/Web Media downloads
+ * - Starts/stops LocalBypassProxy on a dedicated background thread (prevents NetworkOnMainThreadException)
+ * - Applies Anti-Blokir (DoH + TCP SNI Split) or Custom Proxy cleanly to WebView via ProxyController
+ * - Exposes active proxy URL for yt-dlp (--proxy) and java.net.Proxy for direct HTML5 media downloads
  */
 object NetworkBypassManager {
+
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var activeProxyUrl: String? = null
@@ -40,44 +47,62 @@ object NetworkBypassManager {
     fun applyFromState(context: Context, state: FxState, onApplied: ((String) -> Unit)? = null) {
         when (state.networkMode) {
             NetworkBypassMode.OFF -> {
-                LocalBypassProxy.stop()
-                activeProxyUrl = null
-                clearWebViewProxy { onApplied?.invoke("Jaringan normal (Anti-Blokir mati)") }
+                ioExecutor.execute {
+                    LocalBypassProxy.stop()
+                    activeProxyUrl = null
+                    mainHandler.post {
+                        clearWebViewProxy { onApplied?.invoke("Mode Normal aktif (koneksi standar HP)") }
+                    }
+                }
             }
 
             NetworkBypassMode.ANTI_BLOCK -> {
-                val port = runCatching { LocalBypassProxy.start() }.getOrElse { -1 }
-                if (port <= 0) {
-                    activeProxyUrl = null
-                    onApplied?.invoke("Gagal menyalakan proxy lokal Anti-Blokir")
-                    return
-                }
-                val proxyUrl = "http://127.0.0.1:$port"
-                activeProxyUrl = proxyUrl
-                setWebViewProxy(proxyUrl) {
-                    onApplied?.invoke("Anti-Blokir aktif (DoH 1.1.1.1 + SNI Split)")
+                ioExecutor.execute {
+                    val port = runCatching { LocalBypassProxy.start() }.getOrElse { -1 }
+                    if (port <= 0) {
+                        activeProxyUrl = null
+                        mainHandler.post {
+                            clearWebViewProxy { onApplied?.invoke("Gagal menyalakan Anti-Blokir lokal") }
+                        }
+                        return@execute
+                    }
+                    val proxyUrl = "http://127.0.0.1:$port"
+                    activeProxyUrl = proxyUrl
+                    mainHandler.post {
+                        setWebViewProxy(proxyUrl) {
+                            onApplied?.invoke("Anti-Blokir bawaan aktif (DoH + Bypass DPI)")
+                        }
+                    }
                 }
             }
 
             NetworkBypassMode.CUSTOM_PROXY -> {
-                LocalBypassProxy.stop()
                 val normalized = normalizeProxyUrl(state.customProxyUrl)
-                if (normalized == null) {
-                    activeProxyUrl = null
-                    clearWebViewProxy { onApplied?.invoke("Alamat proxy kustom tidak valid") }
-                    return
-                }
-                activeProxyUrl = normalized
-                setWebViewProxy(normalized) {
-                    onApplied?.invoke("Proxy Kustom aktif ($normalized)")
+                ioExecutor.execute {
+                    LocalBypassProxy.stop()
+                    if (normalized == null) {
+                        activeProxyUrl = null
+                        mainHandler.post {
+                            clearWebViewProxy { onApplied?.invoke("Alamat proxy sendiri tidak valid") }
+                        }
+                        return@execute
+                    }
+                    activeProxyUrl = normalized
+                    mainHandler.post {
+                        setWebViewProxy(normalized) {
+                            onApplied?.invoke("Proxy sendiri aktif ($normalized)")
+                        }
+                    }
                 }
             }
         }
     }
 
     fun shutdown() {
-        LocalBypassProxy.stop()
-        activeProxyUrl = null
+        ioExecutor.execute {
+            LocalBypassProxy.stop()
+            activeProxyUrl = null
+        }
     }
 
     fun normalizeProxyUrl(raw: String?): String? {
@@ -160,7 +185,7 @@ object NetworkBypassManager {
     }
 
     /**
-     * Sleek Obsidian modal dialog for switching between Normal, Anti-Blokir (DoH + SNI Split), and Custom Proxy.
+     * Compact, sleek 3-choice Obsidian modal: Normal / Bawaan Aplikasi / Proxy Sendiri.
      */
     fun showSettingsDialog(context: Context, onChanged: (FxState) -> Unit) {
         val current = FxRepository.getState()
@@ -170,8 +195,12 @@ object NetworkBypassManager {
         val dialog = Dialog(context)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
 
-        fun dp(v: Int): Int = (v * context.resources.displayMetrics.density).toInt()
-        fun pillBg(fill: Int, stroke: Int, radius: Int = 10): GradientDrawable = GradientDrawable().apply {
+        val dm = context.resources.displayMetrics
+        val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+            dm.widthPixels > dm.heightPixels
+
+        fun dp(v: Int): Int = (v * dm.density).toInt()
+        fun pillBg(fill: Int, stroke: Int, radius: Int = 9): GradientDrawable = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(radius).toFloat()
             setColor(fill)
@@ -181,7 +210,7 @@ object NetworkBypassManager {
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             background = pillBg(Color.parseColor("#16181D"), Color.parseColor("#353B47"), 14)
-            setPadding(dp(14), dp(13), dp(14), dp(13))
+            setPadding(dp(12), dp(11), dp(12), dp(11))
         }
 
         val header = LinearLayout(context).apply {
@@ -189,72 +218,58 @@ object NetworkBypassManager {
             gravity = Gravity.CENTER_VERTICAL
         }
         val tvTitle = TextView(context).apply {
-            text = "Jaringan, Anti-Blokir & Proxy"
+            text = "Anti-Blokir & Proxy"
             setTextColor(Color.parseColor("#F4F5F7"))
-            textSize = 13f
+            textSize = 12.5f
             setTypeface(null, android.graphics.Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         val btnX = TextView(context).apply {
             text = "X"
             setTextColor(Color.parseColor("#F87171"))
-            textSize = 11f
+            textSize = 10.5f
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = pillBg(Color.parseColor("#1E2128"), Color.parseColor("#353B47"), 8)
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+            background = pillBg(Color.parseColor("#1E2128"), Color.parseColor("#353B47"), 7)
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
             setOnClickListener { dialog.dismiss() }
         }
         header.addView(tvTitle)
         header.addView(btnX)
         root.addView(header)
 
-        val dm = context.resources.displayMetrics
-        val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
-            dm.widthPixels > dm.heightPixels
-
         val scroll = ScrollView(context).apply {
-            val maxH = (dm.heightPixels * if (isLandscape) 0.56f else 0.62f).toInt().coerceAtLeast(dp(160))
+            val maxH = (dm.heightPixels * 0.56f).toInt().coerceAtLeast(dp(150))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 if (isLandscape) maxH else ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(4)
+                topMargin = dp(8)
             }
         }
         val body = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
         }
 
-        val tvDesc = TextView(context).apply {
-            text = if (BuildConfig.ENABLE_DOWNLOADER) {
-                "Hanya berlaku di dalam UraiNada Pro (Browser + Mesin Unduh yt-dlp). Tidak mengganggu aplikasi lain."
-            } else {
-                "Hanya berlaku di dalam Browser UraiNada Lite. 0 KB beban saat dimatikan, tidak mengganggu aplikasi lain."
-            }
-            setTextColor(Color.parseColor("#9CA3AF"))
-            textSize = 10f
-            setPadding(0, dp(2), 0, dp(10))
-        }
-        body.addView(tvDesc)
-
         val optionCards = LinkedHashMap<NetworkBypassMode, LinearLayout>()
         val optionTitles = LinkedHashMap<NetworkBypassMode, TextView>()
+        val optionDots = LinkedHashMap<NetworkBypassMode, View>()
 
         val etCustomProxy = EditText(context).apply {
             setText(current.customProxyUrl)
-            hint = "Contoh: http://1.2.3.4:8080 atau socks5://host:1080"
+            hint = "http://ip:port atau socks5://ip:port"
             setTextColor(Color.parseColor("#F4F5F7"))
             setHintTextColor(Color.parseColor("#6B7280"))
-            textSize = 11.5f
+            textSize = 11f
             setSingleLine(true)
-            background = pillBg(Color.parseColor("#0E0F12"), Color.parseColor("#353B47"), 9)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = pillBg(Color.parseColor("#0E0F12"), Color.parseColor("#353B47"), 8)
+            setPadding(dp(9), dp(7), dp(9), dp(7))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(8)
+                topMargin = dp(2)
+                bottomMargin = dp(2)
             }
         }
 
@@ -262,50 +277,54 @@ object NetworkBypassManager {
             val border = Color.parseColor("#252932")
             val bgDark = Color.parseColor("#0E0F12")
             val textMain = Color.parseColor("#F4F5F7")
+            val dotOff = Color.parseColor("#353B47")
             for ((mode, card) in optionCards) {
                 val active = mode == selectedMode
                 card.background = if (active) {
-                    pillBg(pal.accentSoftColor, pal.accentColor, 10)
+                    pillBg(pal.accentSoftColor, pal.accentColor, 9)
                 } else {
-                    pillBg(bgDark, border, 10)
+                    pillBg(bgDark, border, 9)
                 }
                 optionTitles[mode]?.setTextColor(if (active) pal.accentTextColor else textMain)
+                optionDots[mode]?.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(if (active) pal.accentColor else Color.TRANSPARENT)
+                    setStroke(dp(2), if (active) pal.accentTextColor else dotOff)
+                }
             }
             etCustomProxy.visibility = if (selectedMode == NetworkBypassMode.CUSTOM_PROXY) View.VISIBLE else View.GONE
         }
 
         val entries = listOf(
-            Triple(
-                NetworkBypassMode.OFF,
-                "Mati (Koneksi Normal HP)",
-                "Menggunakan koneksi standar HP atau VPN eksternal yang sedang aktif."
-            ),
-            Triple(
-                NetworkBypassMode.ANTI_BLOCK,
-                "Anti-Blokir Bawaan (DoH 1.1.1.1 + SNI Split)",
-                "Tembus blokir DNS & DPI/SNI ISP Indonesia secara lokal, 100% full speed tanpa server luar."
-            ),
-            Triple(
-                NetworkBypassMode.CUSTOM_PROXY,
-                "Proxy Kustom (HTTP / SOCKS5 Luar Negeri)",
-                "Pakai server proxy pribadi / VPS luar negeri untuk ganti IP negara & tembus blokir IP."
-            )
+            Triple(NetworkBypassMode.OFF, "Normal", "Koneksi standar HP / VPN HP"),
+            Triple(NetworkBypassMode.ANTI_BLOCK, "Bawaan Aplikasi", "Anti-Blokir DoH + bypass DPI lokal"),
+            Triple(NetworkBypassMode.CUSTOM_PROXY, "Proxy Sendiri", "HTTP / SOCKS5 kustom")
         )
 
         for ((mode, title, sub) in entries) {
             val card = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(10), dp(9), dp(10), dp(9))
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    bottomMargin = dp(7)
+                    bottomMargin = dp(5)
                 }
                 setOnClickListener {
                     selectedMode = mode
                     renderSelection()
                 }
+            }
+            val dot = View(context).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(12), dp(12)).apply {
+                    marginEnd = dp(9)
+                }
+            }
+            val textCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
             val t = TextView(context).apply {
                 text = title
@@ -316,12 +335,15 @@ object NetworkBypassManager {
                 text = sub
                 setTextColor(Color.parseColor("#9CA3AF"))
                 textSize = 9.5f
-                setPadding(0, dp(2), 0, 0)
+                setSingleLine(true)
             }
-            card.addView(t)
-            card.addView(s)
+            textCol.addView(t)
+            textCol.addView(s)
+            card.addView(dot)
+            card.addView(textCol)
             optionCards[mode] = card
             optionTitles[mode] = t
+            optionDots[mode] = dot
             body.addView(card)
         }
 
@@ -330,25 +352,25 @@ object NetworkBypassManager {
         root.addView(scroll)
 
         val btnSave = TextView(context).apply {
-            text = "Terapkan Pengaturan Jaringan"
+            text = "Simpan"
             gravity = Gravity.CENTER
             textSize = 11.5f
             setTypeface(null, android.graphics.Typeface.BOLD)
             setTextColor(Color.WHITE)
-            background = pillBg(pal.accentColor, pal.accentColor, 10)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = pillBg(pal.accentColor, pal.accentColor, 9)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(10)
+                topMargin = dp(8)
             }
             setOnClickListener {
                 val proxyInput = etCustomProxy.text?.toString()?.trim().orEmpty()
                 if (selectedMode == NetworkBypassMode.CUSTOM_PROXY && normalizeProxyUrl(proxyInput) == null) {
                     Toast.makeText(
                         context,
-                        "Format proxy tidak valid. Gunakan host:port atau socks5://host:port",
+                        "Format proxy tidak valid. Contoh: host:port atau socks5://host:port",
                         Toast.LENGTH_LONG
                     ).show()
                     return@setOnClickListener
@@ -367,8 +389,8 @@ object NetworkBypassManager {
         dialog.setContentView(root)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            val dm = context.resources.displayMetrics
-            val w = (dm.widthPixels * 0.92f).toInt().coerceAtMost(dp(480))
+            val maxW = if (isLandscape) dp(360) else dp(316)
+            val w = (dm.widthPixels * 0.84f).toInt().coerceAtMost(maxW)
             setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         dialog.show()

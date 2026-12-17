@@ -270,8 +270,6 @@ class MainActivity : AppCompatActivity() {
             FxRepository.update(this) { it.copy(desktopMode = it.landscapeMode) }
         }
         val initial = FxRepository.getState()
-        NetworkBypassManager.applyFromState(this, initial)
-
         bindViews()
         if (!introPlayedThisProcess) {
             introPlayedThisProcess = true
@@ -288,7 +286,22 @@ class MainActivity : AppCompatActivity() {
         applyOrientation(initial.landscapeMode)
         applyResponsiveLayout(initial.landscapeMode || isCurrentScreenLandscape())
         renderState(initial)
-        selectTab(0, animate = false)
+
+        if (initial.networkMode != NetworkBypassMode.OFF) {
+            NetworkBypassManager.applyFromState(this, initial) {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && activeTab == 0 && !browserLoadedOnce) {
+                        selectTab(0, animate = false)
+                    } else if (!isFinishing && !isDestroyed && browserLoadedOnce && activeTab == 0) {
+                        webView.loadUrl(currentBrowserUrl)
+                    }
+                }
+            }
+            selectTab(0, animate = false)
+        } else {
+            NetworkBypassManager.applyFromState(this, initial)
+            selectTab(0, animate = false)
+        }
 
         if (initial.enabled || initial.backgroundPlay) {
             FloatingFxService.startAudioKeepAlive(this)
@@ -688,9 +701,10 @@ class MainActivity : AppCompatActivity() {
         NetworkBypassManager.showSettingsDialog(this) { updated ->
             NetworkBypassManager.applyFromState(this, updated) { msg ->
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     if (browserLoadedOnce && activeTab == 0) {
-                        webView.reload()
+                        webView.loadUrl(currentBrowserUrl)
                     }
                 }
             }
@@ -1521,7 +1535,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 capturedPageStreams.clear()
-                if (!url.isNullOrBlank()) {
+                if (!url.isNullOrBlank() && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
                     currentBrowserUrl = url
                     if (!etUrlBar.hasFocus()) {
                         etUrlBar.setText(url)
@@ -1533,7 +1547,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (!url.isNullOrBlank()) {
+                if (!url.isNullOrBlank() && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
                     currentBrowserUrl = url
                     if (!etUrlBar.hasFocus()) {
                         etUrlBar.setText(url)

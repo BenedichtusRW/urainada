@@ -218,15 +218,15 @@ object SettingsSheetDialog {
 
             val netOn = st.networkMode != NetworkBypassMode.OFF
             val netLabel = when (st.networkMode) {
-                NetworkBypassMode.OFF -> "MATI"
-                NetworkBypassMode.ANTI_BLOCK -> "ANTI-BLOKIR"
+                NetworkBypassMode.OFF -> "NORMAL"
+                NetworkBypassMode.ANTI_BLOCK -> "BAWAAN"
                 NetworkBypassMode.CUSTOM_PROXY -> "PROXY"
             }
-            styleBadge(badgeNetwork, netOn, netLabel, "MATI", emerald)
+            styleBadge(badgeNetwork, netOn, netLabel, "NORMAL", emerald)
             tvNetDesc.text = when (st.networkMode) {
-                NetworkBypassMode.OFF -> "DoH 1.1.1.1 + SNI Split lokal atau Proxy luar negeri khusus UraiNada"
-                NetworkBypassMode.ANTI_BLOCK -> "Aktif: DoH 1.1.1.1 + TLS SNI Split (tembus blokir DNS & DPI ISP)"
-                NetworkBypassMode.CUSTOM_PROXY -> "Aktif: ${st.customProxyUrl.take(42)}"
+                NetworkBypassMode.OFF -> "Pilih Normal, Bawaan Aplikasi (Anti-Blokir), atau Proxy Sendiri"
+                NetworkBypassMode.ANTI_BLOCK -> "Bawaan Aplikasi aktif (DoH + bypass DPI lokal)"
+                NetworkBypassMode.CUSTOM_PROXY -> "Proxy Sendiri: ${st.customProxyUrl.take(42)}"
             }
             btnNightlyRef?.let { btn ->
                 btn.setTextColor(pal.accentTextColor)
@@ -294,8 +294,8 @@ object SettingsSheetDialog {
         // Section 3: Network & Anti-Blokir
         addSectionTitle("Jaringan & Anti-Blokir")
         val netPair = addToggleRow(
-            "Anti-Blokir & Proxy Kustom",
-            "DoH 1.1.1.1 + SNI Split lokal atau Proxy luar negeri khusus UraiNada"
+            "Anti-Blokir & Proxy",
+            "Pilih Normal, Bawaan Aplikasi (Anti-Blokir), atau Proxy Sendiri"
         ) {
             dialog.dismiss()
             onOpenNetworkSettings()

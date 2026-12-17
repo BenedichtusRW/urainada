@@ -92,14 +92,15 @@ jobs:
           cat <<'EOF' > release_notes.md
           Rilis resmi Android Native Kotlin UraiNada v__VER__ (100% Lokal di HP, Rp 0 Server):
 
-          - **Pembaruan Utama v__VER__ (Lite & Pro):**
-            1. **Satu Saklar Terpadu `Mode Desktop (Landscape)` + Keluar 1-Klik (`Mode HP ×`):** sekali aktifkan, layar otomatis berputar horizontal, Browser beralih ke versi PC layar lebar (`www.youtube.com` / `1180px`), navigasi menyatu rapi di bar atas (tanpa sidebar kiri sempit), dan panel Efek/Unduhan jadi 2 kolom lega. Ketuk **`Mode HP ×`** di bar atas kapan saja untuk kembali tanpa buka Setelan.
-            2. **Browser Bebas Cari ke Google + Tombol Hapus URL (`×`) + Penanda Situs Aktif:** mengetik kata bebas (misal `tiktok`, berita, lirik, dll.) di bilah URL kini mencari di Google (tidak lagi menambah `/kata` di belakang URL lama), lengkap dengan tombol `×` hapus cepat & sorotan otomatis pada pintasan situs yang sedang dibuka (`YT Music`, `YouTube`, `SoundCloud`, `UraiNada Web` semua netral sampai aktif).
-            3. **Tombol Tema Berwarna, Tombol `Mengambang` Jelas & `Setelan` Lebih Simpel:** ketiga tombol tema (`Emas`, `Indigo`, `Teal`) langsung tampil dengan warna aslinya (pilihan aktif cerah + bingkai putih, 2 sisanya redup); tombol `Panel` diperjelas jadi **`Mengambang`** + dialog penjelasan izin; istilah teknis `Stable`/`Nightly` disederhanakan jadi 1 tombol **`Perbarui`**; dan label **`Hapus Cache Halaman Web`** jelas tidak menghapus file unduhan.
-          - **Fitur Inti Tetap Lengkap:**
-            - Navigasi Portrait Material 3 Pill + animasi perpindahan menu GPU `60-120fps` (`180ms`) & Splash Screen kinetik `U -> n` native tanpa kedipan ikon ganda Android 12-15.
-            - Audio DSP Global (EQ 3-Band + Kurva Live + Virtualizer 3D + fallback hardware EQ + LoudnessEnhancer), Background Play layar mati, Anti-Blokir (`DoH 1.1.1.1 + SNI Split`) & Proxy Kustom.
-            - **Khusus Pro:** Tombol Unduh Bulat (FAB) kanan bawah Browser, `yt-dlp` + FFmpeg lokal bebas crash R8 dengan auto-fallback codec, `MP3 48k-320k` / `M4A` / `OGG` / `WAV` / `FLAC` & Video `144p-1080p HD` (`Original` / `Pakai Efek UraiNada`).
+          - **Perbaikan Kritis Anti-Blokir Bawaan & Tampilan Ringkas v__VER__ (Lite & Pro):**
+            1. **Fix Total Anti-Blokir Gagal di YouTube / Google Search:**
+               - Memindahkan start/stop `LocalBypassProxy` ke background thread khusus (bebas `NetworkOnMainThreadException` di Android 9-15).
+               - Mengganti manipulasi header TLS Record dengan **TCP-Level SNI Packet Segmentation murni** (`TCP_NODELAY` + jeda 3ms) sehingga 100% kompatibel dengan TLS 1.3 Post-Quantum Chrome/WebView (`X25519MLKEM768`), Google, YouTube, TikTok, dan situs ketat lainnya sambil tetap menembus DPI ISP.
+               - Memperbaiki timeout terowongan HTTP/2 (sekarang `soTimeout = 0` + KeepAlive, tidak lagi putus di detik ke-35), tidak pernah menyisipkan `502` ke dalam sesi TLS aktif, dan memakai **sticky multi-provider DoH** (`1.0.0.1`, `8.8.8.8`, `1.1.1.1`, `dns.google`, `cloudflare-dns.com`) dengan filter IP blokir ISP & dukungan jaringan seluler IPv6/NAT64.
+            2. **Popup `Anti-Blokir & Proxy` Lebih Ringkas & Rapi:** lebar ramping dengan 3 pilihan singkat (`Normal`, `Bawaan Aplikasi`, `Proxy Sendiri`) tanpa teks bertele-tele, langsung memuat ulang URL asli (bukan halaman error cache).
+          - **Seluruh Fitur v1.3.x Tetap Lengkap:**
+            - Satu saklar terpadu `Mode Desktop (Landscape)` + keluar 1-klik `Mode HP ×`, Browser pencarian Google bebas + tombol `×` hapus URL + penanda situs aktif, tombol tema selalu berwarna, tombol `Mengambang` jelas, navigasi Material 3 Pill + animasi tab GPU `180ms`, dan splash screen kinetik `U -> n`.
+            - **Khusus Pro:** Tombol Unduh Bulat (FAB), `yt-dlp` + FFmpeg lokal bebas crash R8 dengan auto-fallback codec, `MP3 48k-320k` / `M4A` / `OGG` / `WAV` / `FLAC` & Video `144p-1080p HD` (`Original` / `Pakai Efek UraiNada`).
           EOF
           sed -i "s/__VER__/${APP_VERSION}/g" release_notes.md
 

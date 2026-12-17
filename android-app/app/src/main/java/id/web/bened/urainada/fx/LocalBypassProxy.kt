@@ -14,27 +14,44 @@ import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import javax.net.ssl.HttpsURLConnection
 
 /**
- * Pure-Kotlin localhost HTTP/HTTPS proxy providing on-device ISP Anti-Blokir:
- * 1) DNS-over-HTTPS (DoH) via direct IP endpoints (1.1.1.1 / 1.0.0.1 / 8.8.8.8) so ISP DNS hijacking cannot poison lookups.
- * 2) RFC-compliant TLS ClientHello Record-Layer SNI Fragmentation so ISP DPI/SNI filters cannot match blocked hostnames.
- * 0 KB external binaries, 0 RAM when disabled, works across WebView, yt-dlp, and Photo Downloader.
+ * High-compatibility pure-Kotlin localhost HTTP/HTTPS proxy providing on-device ISP Anti-Blokir:
+ * 1) Sticky multi-provider DNS-over-HTTPS (1.0.0.1, 8.8.8.8, 1.1.1.1, dns.google, cloudflare-dns.com)
+ *    supporting both IPv4 and IPv6/NAT64 carriers while filtering ISP DNS-poisoning sinkhole IPs.
+ * 2) Pure TCP-level SNI Packet Segmentation (TCP_NODELAY + 3ms split inside SNI hostname) that keeps
+ *    100% original untouched TLS bytes — fully compatible with Chrome 131+ Post-Quantum TLS 1.3
+ *    (X25519MLKEM768), Google/YouTube GFE, and all strict TLS 1.3 servers while bypassing ISP DPI.
+ * 3) Infinite tunnel lifetime (soTimeout = 0 + TCP KeepAlive) so persistent HTTP/2 & long streams never drop.
  */
 object LocalBypassProxy {
 
-    private data class DnsCacheEntry(val ip: String, val expiresAtMs: Long)
+    private data class DnsCacheEntry(val ips: List<String>, val expiresAtMs: Long)
 
     private const val DNS_TTL_MS = 5 * 60 * 1000L
-    private const val CONNECT_TIMEOUT_MS = 10_000
-    private const val READ_TIMEOUT_MS = 35_000
+    private const val HEADER_READ_TIMEOUT_MS = 15_000
+    private const val CONNECT_TIMEOUT_MS = 8_000
+    private const val DOH_TIMEOUT_MS = 2_200
+    private const val TCP_SPLIT_GAP_MS = 3L
 
     private val dnsCache = ConcurrentHashMap<String, DnsCacheEntry>()
     private val ipv4Regex = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+
+    private val dohProviders: List<(String) -> String> = listOf(
+        { q -> "https://1.0.0.1/dns-query?name=$q&type=A" },
+        { q -> "https://8.8.8.8/resolve?name=$q&type=A" },
+        { q -> "https://1.1.1.1/dns-query?name=$q&type=A" },
+        { q -> "https://dns.google/resolve?name=$q&type=A" },
+        { q -> "https://cloudflare-dns.com/dns-query?name=$q&type=A" }
+    )
+
+    @Volatile
+    private var preferredDohIdx: Int = 0
 
     @Volatile
     private var serverSocket: ServerSocket? = null
@@ -55,7 +72,7 @@ object LocalBypassProxy {
 
         val ss = ServerSocket()
         ss.reuseAddress = true
-        ss.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 64)
+        ss.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 128)
         serverSocket = ss
         boundPort = ss.localPort
         running = true
@@ -106,7 +123,8 @@ object LocalBypassProxy {
     private fun handleClient(client: Socket) {
         try {
             client.tcpNoDelay = true
-            client.soTimeout = READ_TIMEOUT_MS
+            client.keepAlive = true
+            client.soTimeout = HEADER_READ_TIMEOUT_MS
 
             val clientIn = BufferedInputStream(client.getInputStream(), 16 * 1024)
             val clientOut = client.getOutputStream()
@@ -118,7 +136,7 @@ object LocalBypassProxy {
 
             val reqLineParts = lines[0].trim().split(" ")
             if (reqLineParts.size < 3) return
-            val method = reqLineParts[0].uppercase()
+            val method = reqLineParts[0].uppercase(Locale.US)
             val target = reqLineParts[1]
             val httpVer = reqLineParts[2]
 
@@ -128,7 +146,7 @@ object LocalBypassProxy {
                 handlePlainHttp(client, clientIn, clientOut, method, target, httpVer, lines)
             }
         } catch (_: Exception) {
-            // Connection closed / timed out normally
+            // Connection closed normally
         } finally {
             runCatching { client.close() }
         }
@@ -143,27 +161,37 @@ object LocalBypassProxy {
         val (host, port) = parseHostPort(authority, 443)
         if (host.isEmpty()) return
 
-        val resolvedIp = resolveHostViaDoh(host)
-        val remote = Socket()
-        try {
-            remote.tcpNoDelay = true
-            remote.soTimeout = READ_TIMEOUT_MS
-            remote.connect(InetSocketAddress(resolvedIp, port), CONNECT_TIMEOUT_MS)
+        val candidateIps = resolveHostViaDoh(host)
+        var remote: Socket? = null
+        var tunnelEstablished = false
 
-            clientOut.write("HTTP/1.1 200 Connection Established\r\nProxy-Agent: UraiNada\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+        try {
+            remote = connectFirstReachable(candidateIps, host, port)
+                ?: throw IllegalStateException("Tidak dapat terhubung ke $host:$port")
+
+            // Infinite lifetime for established HTTP/2 & media tunnels (prevents 35s drops)
+            client.soTimeout = 0
+            remote.soTimeout = 0
+            remote.keepAlive = true
+            remote.tcpNoDelay = true
+
+            clientOut.write(
+                "HTTP/1.1 200 Connection Established\r\nProxy-Agent: UraiNada\r\n\r\n"
+                    .toByteArray(StandardCharsets.US_ASCII)
+            )
             clientOut.flush()
+            tunnelEstablished = true
 
             val remoteOut = remote.getOutputStream()
             val remoteIn = remote.getInputStream()
 
-            // Intercept first client packet and split TLS ClientHello across valid TLS records to bypass DPI/SNI inspection
+            // Intercept first TLS ClientHello and apply pure TCP-level SNI split (100% untouched TLS bytes)
             val firstBuf = ByteArray(16 * 1024)
             val firstLen = clientIn.read(firstBuf)
             if (firstLen <= 0) return
 
-            writeWithSniRecordSplit(remoteOut, firstBuf, firstLen, host)
+            writeWithTcpSniSplit(remoteOut, firstBuf, firstLen, host)
 
-            // Bidirectional stream relay
             val pool = workerPool ?: return
             val downTask = runCatching {
                 pool.submit {
@@ -171,77 +199,52 @@ object LocalBypassProxy {
                     runCatching { client.shutdownOutput() }
                 }
             }.getOrNull() ?: return
+
             relayStream(clientIn, remoteOut)
             runCatching { remote.shutdownOutput() }
             runCatching { downTask.get() }
         } catch (_: Exception) {
-            runCatching {
-                clientOut.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
-                clientOut.flush()
+            // Never write HTTP 502 into an already-open TLS stream
+            if (!tunnelEstablished) {
+                runCatching {
+                    clientOut.write(
+                        "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .toByteArray(StandardCharsets.US_ASCII)
+                    )
+                    clientOut.flush()
+                }
             }
         } finally {
-            runCatching { remote.close() }
+            runCatching { remote?.close() }
         }
     }
 
     /**
-     * Splits a TLS Handshake ClientHello record into two RFC-compliant TLS Handshake records right inside the SNI hostname,
-     * defeating stateless DPI SNI filters used by ISPs while remaining 100% compatible with all TLS 1.2/1.3 servers.
+     * Pure TCP-level SNI packet segmentation (GoodbyeDPI / ByeDPI method):
+     * Keeps every byte of the TLS ClientHello 100% unmodified (fully compatible with TLS 1.3
+     * Post-Quantum X25519MLKEM768, Google/YouTube GFE, Cloudflare, and all strict servers)
+     * while splitting the TCP stream inside the SNI hostname with TCP_NODELAY + 3ms gap so
+     * stateless ISP DPI middleboxes cannot match the blocked domain in a single packet.
      */
-    private fun writeWithSniRecordSplit(
+    private fun writeWithTcpSniSplit(
         out: OutputStream,
         buf: ByteArray,
         len: Int,
         host: String
     ) {
-        // TLS record header: [0]=0x16 (Handshake), [1..2]=version, [3..4]=record length, [5]=0x01 (ClientHello)
+        // Check TLS Handshake ClientHello marker: [0]=0x16, [5]=0x01
         if (len >= 12 && buf[0] == 0x16.toByte() && buf[5] == 0x01.toByte()) {
-            val recLen = ((buf[3].toInt() and 0xFF) shl 8) or (buf[4].toInt() and 0xFF)
-            if (recLen > 12 && 5 + recLen <= len) {
-                val verMajor = buf[1]
-                val verMinor = buf[2]
-                val hostBytes = host.toByteArray(StandardCharsets.US_ASCII)
-                val sniPos = indexOfSubarray(buf, 5, 5 + recLen, hostBytes)
-                val splitPayloadOffset = if (sniPos >= 5) {
-                    ((sniPos - 5) + (hostBytes.size / 2).coerceAtLeast(1)).coerceIn(2, recLen - 2)
-                } else {
-                    2
-                }
-                val part2Len = recLen - splitPayloadOffset
-
-                val rec1 = ByteArray(5 + splitPayloadOffset)
-                rec1[0] = 0x16.toByte()
-                rec1[1] = verMajor
-                rec1[2] = verMinor
-                rec1[3] = ((splitPayloadOffset ushr 8) and 0xFF).toByte()
-                rec1[4] = (splitPayloadOffset and 0xFF).toByte()
-                System.arraycopy(buf, 5, rec1, 5, splitPayloadOffset)
-
-                val rec2 = ByteArray(5 + part2Len)
-                rec2[0] = 0x16.toByte()
-                rec2[1] = verMajor
-                rec2[2] = verMinor
-                rec2[3] = ((part2Len ushr 8) and 0xFF).toByte()
-                rec2[4] = (part2Len and 0xFF).toByte()
-                System.arraycopy(buf, 5 + splitPayloadOffset, rec2, 5, part2Len)
-
-                out.write(rec1)
-                out.flush()
-                out.write(rec2)
-                out.flush()
-
-                val trailing = len - (5 + recLen)
-                if (trailing > 0) {
-                    out.write(buf, 5 + recLen, trailing)
-                    out.flush()
-                }
-                return
+            val hostBytes = host.lowercase(Locale.US).toByteArray(StandardCharsets.US_ASCII)
+            val sniPos = indexOfSubarrayIgnoreCase(buf, 5, len, hostBytes)
+            val cut = if (sniPos >= 5) {
+                (sniPos + (hostBytes.size / 2).coerceAtLeast(1)).coerceIn(2, len - 1)
+            } else {
+                2.coerceAtMost(len - 1)
             }
 
-            // Fallback TCP-level split if ClientHello exceeded first read buffer
-            val cut = 2.coerceAtMost(len - 1)
             out.write(buf, 0, cut)
             out.flush()
+            runCatching { Thread.sleep(TCP_SPLIT_GAP_MS) }
             out.write(buf, cut, len - cut)
             out.flush()
             return
@@ -261,7 +264,8 @@ object LocalBypassProxy {
         lines: List<String>
     ) {
         val uri = runCatching { URI(rawTarget) }.getOrNull()
-        val hostHeader = lines.drop(1).firstOrNull { it.startsWith("Host:", ignoreCase = true) }
+        val hostHeader = lines.drop(1)
+            .firstOrNull { it.startsWith("Host:", ignoreCase = true) }
             ?.substringAfter(":")?.trim()
         val hostPortStr = when {
             !uri?.host.isNullOrBlank() -> if (uri!!.port > 0) "${uri.host}:${uri.port}" else uri.host
@@ -277,20 +281,32 @@ object LocalBypassProxy {
             }
         }
 
-        val resolvedIp = resolveHostViaDoh(host)
-        val remote = Socket()
+        val candidateIps = resolveHostViaDoh(host)
+        var remote: Socket? = null
         try {
+            remote = connectFirstReachable(candidateIps, host, port) ?: return
+            client.soTimeout = 0
+            remote.soTimeout = 30_000
             remote.tcpNoDelay = true
-            remote.soTimeout = READ_TIMEOUT_MS
-            remote.connect(InetSocketAddress(resolvedIp, port), CONNECT_TIMEOUT_MS)
 
+            var contentLength = 0L
+            var isChunked = false
             val sb = StringBuilder()
             sb.append("$method $path $httpVer\r\n")
             var hasHost = false
             for (line in lines.drop(1)) {
                 if (line.isBlank()) continue
                 if (line.startsWith("Proxy-Connection:", ignoreCase = true)) continue
+                if (line.startsWith("Connection:", ignoreCase = true)) continue
                 if (line.startsWith("Host:", ignoreCase = true)) hasHost = true
+                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                    contentLength = line.substringAfter(":").trim().toLongOrNull() ?: 0L
+                }
+                if (line.startsWith("Transfer-Encoding:", ignoreCase = true) &&
+                    line.contains("chunked", ignoreCase = true)
+                ) {
+                    isChunked = true
+                }
                 sb.append(line).append("\r\n")
             }
             if (!hasHost) {
@@ -298,84 +314,152 @@ object LocalBypassProxy {
             }
             sb.append("Connection: close\r\n\r\n")
 
+            val reqBytes = sb.toString().toByteArray(StandardCharsets.ISO_8859_1)
             val remoteOut = remote.getOutputStream()
             val remoteIn = remote.getInputStream()
-            remoteOut.write(sb.toString().toByteArray(StandardCharsets.ISO_8859_1))
-            remoteOut.flush()
 
-            val pool = workerPool ?: return
-            val upTask = runCatching {
-                pool.submit {
-                    relayStream(clientIn, remoteOut)
-                    runCatching { remote.shutdownOutput() }
+            // Split plain HTTP header right inside Host value to bypass port-80 DPI
+            val hostIdx = indexOfSubarrayIgnoreCase(
+                reqBytes,
+                0,
+                reqBytes.size,
+                host.toByteArray(StandardCharsets.US_ASCII)
+            )
+            if (hostIdx > 0 && host.length > 2) {
+                val cut = (hostIdx + host.length / 2).coerceIn(1, reqBytes.size - 1)
+                remoteOut.write(reqBytes, 0, cut)
+                remoteOut.flush()
+                runCatching { Thread.sleep(2L) }
+                remoteOut.write(reqBytes, cut, reqBytes.size - cut)
+                remoteOut.flush()
+            } else {
+                remoteOut.write(reqBytes)
+                remoteOut.flush()
+            }
+
+            if (contentLength > 0L) {
+                copyBounded(clientIn, remoteOut, contentLength)
+            } else if (isChunked) {
+                val pool = workerPool
+                val upTask = pool?.let {
+                    runCatching {
+                        it.submit {
+                            relayStream(clientIn, remoteOut)
+                            runCatching { remote.shutdownOutput() }
+                        }
+                    }.getOrNull()
                 }
-            }.getOrNull() ?: return
+                relayStream(remoteIn, clientOut)
+                runCatching { client.shutdownOutput() }
+                runCatching { upTask?.cancel(true) }
+                return
+            }
+
             relayStream(remoteIn, clientOut)
             runCatching { client.shutdownOutput() }
-            runCatching { upTask.cancel(true) }
         } finally {
-            runCatching { remote.close() }
+            runCatching { remote?.close() }
         }
     }
 
+    private fun connectFirstReachable(ips: List<String>, fallbackHost: String, port: Int): Socket? {
+        val targets = if (ips.isNotEmpty()) ips else listOf(fallbackHost)
+        for (ip in targets.take(3)) {
+            val s = Socket()
+            try {
+                s.tcpNoDelay = true
+                s.connect(InetSocketAddress(ip, port), CONNECT_TIMEOUT_MS)
+                return s
+            } catch (_: Exception) {
+                runCatching { s.close() }
+            }
+        }
+        // Final fallback to system resolution if DoH IP couldn't connect (e.g. IPv6-only carrier)
+        if (!targets.contains(fallbackHost)) {
+            val s = Socket()
+            try {
+                s.tcpNoDelay = true
+                s.connect(InetSocketAddress(fallbackHost, port), CONNECT_TIMEOUT_MS)
+                return s
+            } catch (_: Exception) {
+                runCatching { s.close() }
+            }
+        }
+        return null
+    }
+
     /**
-     * Resolves hostname via Cloudflare (1.1.1.1 / 1.0.0.1) or Google (8.8.8.8) DoH directly by IP
-     * so poisoned ISP DNS resolvers are completely bypassed.
+     * Sticky multi-provider DoH resolver: remembers the fastest healthy DoH endpoint so
+     * subsequent YouTube/Google subdomains resolve in ~40-100ms instead of timing out.
      */
-    fun resolveHostViaDoh(host: String): String {
-        val clean = host.trim().lowercase()
+    fun resolveHostViaDoh(host: String): List<String> {
+        val clean = host.trim().lowercase(Locale.US)
         if (clean.isEmpty() || clean == "localhost" || ipv4Regex.matches(clean) || clean.contains(":")) {
-            return clean
+            return listOf(clean)
         }
 
         val now = System.currentTimeMillis()
         dnsCache[clean]?.let { cached ->
-            if (cached.expiresAtMs > now) return cached.ip
+            if (cached.expiresAtMs > now && cached.ips.isNotEmpty()) return cached.ips
         }
 
         val encoded = URLEncoder.encode(clean, "UTF-8")
-        val endpoints = listOf(
-            "https://1.1.1.1/dns-query?name=$encoded&type=A",
-            "https://1.0.0.1/dns-query?name=$encoded&type=A",
-            "https://8.8.8.8/resolve?name=$encoded&type=A"
-        )
-
-        for (ep in endpoints) {
-            val ip = queryDohEndpoint(ep)
-            if (!ip.isNullOrBlank()) {
-                dnsCache[clean] = DnsCacheEntry(ip, now + DNS_TTL_MS)
-                return ip
+        val startIdx = preferredDohIdx.coerceIn(0, dohProviders.lastIndex)
+        for (offset in dohProviders.indices) {
+            val idx = (startIdx + offset) % dohProviders.size
+            val ips = queryDohEndpoint(dohProviders[idx](encoded))
+            if (ips.isNotEmpty()) {
+                preferredDohIdx = idx
+                dnsCache[clean] = DnsCacheEntry(ips, now + DNS_TTL_MS)
+                return ips
             }
         }
 
-        // Last-resort fallback to system DNS if DoH unreachable
-        return runCatching { InetAddress.getByName(clean).hostAddress ?: clean }.getOrDefault(clean)
+        // Last-resort fallback to system DNS if all DoH endpoints are unreachable
+        val sysIps = runCatching {
+            InetAddress.getAllByName(clean)
+                .mapNotNull { it.hostAddress }
+                .filter { !isPoisonedSinkholeIp(it) }
+                .distinct()
+        }.getOrDefault(emptyList())
+        return if (sysIps.isNotEmpty()) sysIps else listOf(clean)
     }
 
-    private fun queryDohEndpoint(urlStr: String): String? {
+    private fun isPoisonedSinkholeIp(ip: String): Boolean {
+        return ip == "0.0.0.0" ||
+            ip.startsWith("127.") ||
+            ip.startsWith("180.131.146.") ||
+            ip == "36.86.63.185" ||
+            ip.startsWith("114.127.208.")
+    }
+
+    private fun queryDohEndpoint(urlStr: String): List<String> {
         var conn: HttpsURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection(Proxy.NO_PROXY) as HttpsURLConnection).apply {
-                connectTimeout = 3500
-                readTimeout = 3500
+                connectTimeout = DOH_TIMEOUT_MS
+                readTimeout = DOH_TIMEOUT_MS
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/dns-json")
-                setRequestProperty("User-Agent", "UraiNada-DoH/1.2")
+                setRequestProperty("User-Agent", "UraiNada-DoH/1.3")
             }
-            if (conn.responseCode != 200) return null
+            if (conn.responseCode != 200) return emptyList()
             val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
             val json = JSONObject(body)
-            val answers = json.optJSONArray("Answer") ?: return null
+            val answers = json.optJSONArray("Answer") ?: return emptyList()
+            val ips = ArrayList<String>(4)
             for (i in 0 until answers.length()) {
                 val ans = answers.optJSONObject(i) ?: continue
                 if (ans.optInt("type", -1) == 1) {
                     val ip = ans.optString("data").trim()
-                    if (ipv4Regex.matches(ip)) return ip
+                    if (ipv4Regex.matches(ip) && !isPoisonedSinkholeIp(ip) && !ips.contains(ip)) {
+                        ips.add(ip)
+                    }
                 }
             }
-            null
+            ips
         } catch (_: Exception) {
-            null
+            emptyList()
         } finally {
             runCatching { conn?.disconnect() }
         }
@@ -397,6 +481,19 @@ object LocalBypassProxy {
             }
         }
         return null
+    }
+
+    private fun copyBounded(input: InputStream, output: OutputStream, totalBytes: Long) {
+        val buf = ByteArray(16 * 1024)
+        var remaining = totalBytes
+        while (remaining > 0L) {
+            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+            val n = input.read(buf, 0, toRead)
+            if (n <= 0) break
+            output.write(buf, 0, n)
+            remaining -= n
+        }
+        output.flush()
     }
 
     private fun relayStream(input: InputStream, output: OutputStream) {
@@ -433,12 +530,14 @@ object LocalBypassProxy {
         }
     }
 
-    private fun indexOfSubarray(data: ByteArray, start: Int, end: Int, needle: ByteArray): Int {
-        if (needle.isEmpty() || end - start < needle.size) return -1
-        val limit = end - needle.size
+    private fun indexOfSubarrayIgnoreCase(data: ByteArray, start: Int, end: Int, needleLower: ByteArray): Int {
+        if (needleLower.isEmpty() || end - start < needleLower.size) return -1
+        val limit = end - needleLower.size
         outer@ for (i in start..limit) {
-            for (j in needle.indices) {
-                if (data[i + j] != needle[j]) continue@outer
+            for (j in needleLower.indices) {
+                val b = data[i + j].toInt() and 0xFF
+                val lower = if (b in 'A'.code..'Z'.code) (b + 32).toByte() else b.toByte()
+                if (lower != needleLower[j]) continue@outer
             }
             return i
         }
