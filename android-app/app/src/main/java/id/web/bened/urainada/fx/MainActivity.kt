@@ -1119,10 +1119,73 @@ class MainActivity : AppCompatActivity() {
                 pageUrl = currentUrl,
                 interceptedStreams = capturedPageStreams.values.toList()
             )
-            if (scan.directMedia.isNotEmpty()) {
-                showDirectMediaPicker(scan)
-            } else {
+            val deduped = deduplicateDirectMedia(scan.directMedia)
+            if (deduped.isEmpty()) {
                 startAnalyzeAndShowSheet(currentUrl, scan)
+                return@evaluateJavascript
+            }
+
+            // Auto-select without any popup when:
+            // 1) A specific video/audio element is currently playing, OR
+            // 2) Only 1 unique media stream exists on the page (after collapsing HLS master + variant playlists).
+            val autoChosen: DetectedDirectMedia? = when {
+                scan.playingUrl.isNotBlank() -> {
+                    deduped.firstOrNull { it.url == scan.playingUrl }
+                        ?: deduped.firstOrNull { it.url.substringBefore('?') == scan.playingUrl.substringBefore('?') }
+                        ?: deduped.first()
+                }
+                deduped.size == 1 -> deduped.first()
+                scan.hasPlayingElement && deduped.all { it.url.lowercase(Locale.US).contains(".m3u8") } -> deduped.first()
+                else -> null
+            }
+
+            if (autoChosen != null) {
+                dispatchChosenDirectMedia(autoChosen, scan)
+            } else {
+                showDirectMediaPicker(scan.copy(directMedia = deduped))
+            }
+        }
+    }
+
+    /**
+     * Collapses duplicate HLS playlists (e.g., master.m3u8 + index-v1-a1.m3u8 from the same video folder)
+     * into a single best entry so single-video pages never prompt the user with duplicate "Stream HLS" rows.
+     */
+    private fun deduplicateDirectMedia(raw: List<DetectedDirectMedia>): List<DetectedDirectMedia> {
+        if (raw.size <= 1) return raw
+        val byKey = LinkedHashMap<String, DetectedDirectMedia>()
+        fun hlsPriority(u: String): Int {
+            val low = u.lowercase(Locale.US).substringBefore('?')
+            return when {
+                low.contains("master") || low.contains("playlist") || low.contains("manifest") -> 3
+                low.contains("1080") || low.contains("720") -> 2
+                else -> 1
+            }
+        }
+        for (item in raw) {
+            val clean = item.url.substringBefore('?').substringBefore('#')
+            val isHls = clean.lowercase(Locale.US).endsWith(".m3u8")
+            val key = if (isHls) {
+                // Group master + variant playlists in the same directory as one video
+                "hls:" + clean.substringBeforeLast('/')
+            } else {
+                clean
+            }
+            val prev = byKey[key]
+            if (prev == null || (isHls && hlsPriority(item.url) > hlsPriority(prev.url))) {
+                byKey[key] = item
+            }
+        }
+        return byKey.values.toList()
+    }
+
+    private fun dispatchChosenDirectMedia(chosen: DetectedDirectMedia, scan: PageScanResult) {
+        prepareDownloadRequestContext(scan.pageUrl, scan.pageTitle, chosen.url)
+        if (chosen.url.lowercase(Locale.US).contains(".m3u8")) {
+            startAnalyzeAndShowSheet(chosen.url, scan)
+        } else {
+            runWithStoragePermission {
+                startDirectMediaDownload(chosen, scan.pageTitle, scan.pageUrl)
             }
         }
     }
@@ -1131,24 +1194,15 @@ class MainActivity : AppCompatActivity() {
         val list = scan.directMedia
         if (list.isEmpty()) return
         val labels = list.mapIndexed { idx, m ->
-            "${idx + 1}. ${m.label} (${m.ext.uppercase(Locale.US)})"
+            val tail = m.url.substringBefore('?').substringAfterLast('/').take(26)
+            val suffix = if (tail.isNotBlank()) " · $tail" else ""
+            "${idx + 1}. ${m.label} (${m.ext.uppercase(Locale.US)})$suffix"
         }.toTypedArray()
 
         AlertDialog.Builder(this)
-            .setTitle("Stream Video / Audio Terdeteksi")
+            .setTitle("Pilih Video / Audio di Halaman Ini")
             .setItems(labels) { _, which ->
-                val chosen = list[which]
-                prepareDownloadRequestContext(scan.pageUrl, scan.pageTitle, chosen.url)
-                if (chosen.url.lowercase(Locale.US).contains(".m3u8")) {
-                    startAnalyzeAndShowSheet(chosen.url, scan)
-                } else {
-                    runWithStoragePermission {
-                        startDirectMediaDownload(chosen, scan.pageTitle, scan.pageUrl)
-                    }
-                }
-            }
-            .setNeutralButton("Coba yt-dlp") { _, _ ->
-                startAnalyzeAndShowSheet(scan.pageUrl, scan)
+                dispatchChosenDirectMedia(list[which], scan)
             }
             .setNegativeButton("Batal", null)
             .show()
