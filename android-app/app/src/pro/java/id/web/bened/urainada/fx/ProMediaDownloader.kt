@@ -35,6 +35,52 @@ object ProMediaDownloader : MediaDownloaderBackend {
     private val cancelledJobs = ConcurrentHashMap.newKeySet<String>()
     private val analysisCache = ConcurrentHashMap<String, Pair<Long, MediaAnalysis>>()
 
+    @Volatile private var reqReferer: String? = null
+    @Volatile private var reqCookie: String? = null
+    @Volatile private var reqUserAgent: String? = null
+    @Volatile private var reqPageTitle: String? = null
+
+    override fun setRequestContext(referer: String?, cookie: String?, userAgent: String?, pageTitle: String?) {
+        reqReferer = referer?.trim()?.takeIf { it.isNotEmpty() }
+        reqCookie = cookie?.trim()?.takeIf { it.isNotEmpty() }
+        reqUserAgent = userAgent?.trim()?.takeIf { it.isNotEmpty() }
+        reqPageTitle = pageTitle?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun isHlsUrl(url: String): Boolean =
+        url.lowercase(Locale.US).substringBefore('#').contains(".m3u8")
+
+    private fun refererOrigin(): String? {
+        val ref = reqReferer ?: return null
+        return runCatching {
+            val u = java.net.URI(ref)
+            "${u.scheme}://${u.authority}"
+        }.getOrNull()
+    }
+
+    private fun buildHlsFallbackAnalysis(url: String): MediaAnalysis {
+        val host = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
+        val videoOpt = FormatOption(
+            id = "video_hls_best",
+            kind = DownloadMediaKind.VIDEO,
+            container = "mp4",
+            qualityLabel = "Terbaik (HLS)",
+            detailLabel = "Stream langsung · ukuran menyesuaikan",
+            selector = "best",
+            estimatedBytes = 0L,
+            videoHeight = 720
+        )
+        return MediaAnalysis(
+            url = url,
+            title = reqPageTitle ?: "Stream HLS ${host}".trim(),
+            uploader = host.ifBlank { "Web Media" },
+            durationSec = 0,
+            extractor = "HLS Langsung",
+            audioOptions = buildAudioOptions(0, 0L),
+            videoOptions = listOf(videoOpt)
+        )
+    }
+
     private const val ANALYSIS_CACHE_TTL_MS = 15L * 60L * 1000L
     private const val ANALYSIS_CACHE_MAX = 24
 
@@ -79,6 +125,13 @@ object ProMediaDownloader : MediaDownloaderBackend {
             if (!playerClient.isNullOrBlank()) {
                 req.addOption("--extractor-args", "youtube:player_client=$playerClient")
             }
+        }
+        if (!isYouTubeUrl(url)) {
+            // Non-YouTube sites (HLS .m3u8 / generic players) reject requests without the browser session context
+            reqUserAgent?.let { req.addOption("--user-agent", it) }
+            reqReferer?.let { req.addOption("--referer", it) }
+            refererOrigin()?.let { req.addOption("--add-header", "Origin:$it") }
+            reqCookie?.let { req.addOption("--add-header", "Cookie:$it") }
         }
         NetworkBypassManager.getActiveProxyUrl()?.let { proxyUrl ->
             req.addOption("--proxy", proxyUrl)
@@ -168,6 +221,9 @@ object ProMediaDownloader : MediaDownloaderBackend {
         val info = try {
             YoutubeDL.getInstance().getInfo(buildInfoReq(null))
         } catch (err1: Throwable) {
+            if (!isYouTubeUrl(cleanUrl) && isHlsUrl(cleanUrl)) {
+                return buildHlsFallbackAnalysis(cleanUrl)
+            }
             if (!isYouTubeUrl(cleanUrl) || !isRetryableYouTube403(err1)) {
                 throw err1
             }
@@ -514,8 +570,24 @@ object ProMediaDownloader : MediaDownloaderBackend {
                 }
             }
 
-            // Stage 1: Default QuickJS EJS + IPv4
-            try {
+            val directHls = !isYouTubeUrl(dlUrl) && isHlsUrl(dlUrl)
+            if (directHls) {
+                // HLS (.m3u8) on non-YouTube sites: FFmpeg with the browser Referer/Cookie/User-Agent (fixes index-v1-a1 404)
+                onProgress(-1, "Mengunduh stream HLS...", option.qualityLabel)
+                try {
+                    runFfmpegHlsCapture(
+                        context = appCtx,
+                        jobId = jobId,
+                        url = dlUrl,
+                        outputFile = File(workDir, "source.mp4"),
+                        audioOnly = option.kind == DownloadMediaKind.AUDIO
+                    ) { detail -> onProgress(-1, "Mengunduh stream HLS...", detail) }
+                } catch (hlsErr: Throwable) {
+                    if (cancelledJobs.contains(jobId)) throw hlsErr
+                    onProgress(-1, "Mencoba jalur yt-dlp...", option.qualityLabel)
+                    executeAttempt(jobId, buildDlReq(option.selector, null))
+                }
+            } else try {
                 executeAttempt(jobId, buildDlReq(option.selector, null))
             } catch (err1: Throwable) {
                 if (cancelledJobs.contains(jobId) || !isYouTubeUrl(dlUrl) || !isRetryableYouTube403(err1)) {
@@ -732,6 +804,82 @@ object ProMediaDownloader : MediaDownloaderBackend {
         }
 
         return filters.joinToString(",")
+    }
+
+    private fun runFfmpegHlsCapture(
+        context: Context,
+        jobId: String,
+        url: String,
+        outputFile: File,
+        audioOnly: Boolean,
+        onDetail: (String) -> Unit
+    ) {
+        val binDir = File(context.applicationInfo.nativeLibraryDir)
+        val ffmpegBin = File(binDir, "libffmpeg.so")
+        val baseDir = File(context.noBackupFilesDir, YoutubeDL.baseName)
+        val packagesDir = File(baseDir, "packages")
+        val ldLibPath = listOf(
+            File(packagesDir, "ffmpeg/usr/lib").absolutePath,
+            File(packagesDir, "python/usr/lib").absolutePath
+        ).joinToString(":")
+
+        val headerBlock = StringBuilder()
+        reqReferer?.let { headerBlock.append("Referer: $it\r\n") }
+        refererOrigin()?.let { headerBlock.append("Origin: $it\r\n") }
+        reqCookie?.let { headerBlock.append("Cookie: $it\r\n") }
+        val timeRegex = Regex("time=(\\d+):(\\d+):(\\d+)")
+
+        fun attempt(withAdtsFix: Boolean): Pair<Int, String> {
+            if (outputFile.exists()) outputFile.delete()
+            val cmd = ArrayList<String>()
+            cmd.add(ffmpegBin.absolutePath)
+            cmd.addAll(listOf("-y", "-protocol_whitelist", "file,http,https,tcp,tls,crypto,data"))
+            reqUserAgent?.let { cmd.addAll(listOf("-user_agent", it)) }
+            if (headerBlock.isNotEmpty()) cmd.addAll(listOf("-headers", headerBlock.toString()))
+            cmd.addAll(listOf("-i", url))
+            if (audioOnly) cmd.add("-vn")
+            cmd.addAll(listOf("-c", "copy"))
+            if (withAdtsFix) cmd.addAll(listOf("-bsf:a", "aac_adtstoasc"))
+            if (!audioOnly) cmd.addAll(listOf("-movflags", "+faststart"))
+            cmd.add(outputFile.absolutePath)
+
+            val pb = ProcessBuilder(cmd)
+            pb.redirectErrorStream(true)
+            pb.environment().apply {
+                this["LD_LIBRARY_PATH"] = ldLibPath
+                this["TMPDIR"] = context.cacheDir.absolutePath
+            }
+            val proc = pb.start()
+            activeFfmpegProcesses[jobId] = proc
+            val tail = StringBuilder()
+            BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                var line: String? = reader.readLine()
+                while (line != null) {
+                    if (tail.length > 2000) tail.delete(0, 1000)
+                    tail.append(line).append('\n')
+                    timeRegex.find(line)?.let { m ->
+                        val h = m.groupValues[1].toInt()
+                        val mi = m.groupValues[2].toInt()
+                        val s = m.groupValues[3].toInt()
+                        onDetail(String.format(Locale.US, "%02d:%02d:%02d diunduh", h, mi, s))
+                    }
+                    line = reader.readLine()
+                }
+            }
+            val code = proc.waitFor()
+            activeFfmpegProcesses.remove(jobId)
+            return Pair(code, tail.toString())
+        }
+
+        var result = attempt(withAdtsFix = true)
+        if (cancelledJobs.contains(jobId)) throw InterruptedException("Unduhan dibatalkan.")
+        if (result.first != 0 || !outputFile.exists() || outputFile.length() == 0L) {
+            result = attempt(withAdtsFix = false)
+        }
+        if (cancelledJobs.contains(jobId)) throw InterruptedException("Unduhan dibatalkan.")
+        if (result.first != 0 || !outputFile.exists() || outputFile.length() == 0L) {
+            throw IllegalStateException("Stream HLS gagal (kode ${result.first}): ${result.second.takeLast(220).trim()}")
+        }
     }
 
     private fun runFfmpegPipeline(

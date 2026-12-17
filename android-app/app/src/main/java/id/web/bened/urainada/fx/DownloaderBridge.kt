@@ -56,6 +56,9 @@ interface MediaDownloaderBackend {
 
     fun peekCachedAnalysis(url: String): MediaAnalysis? = null
 
+    /** Browser session context (Referer / Cookie / User-Agent / page title) so non-YouTube sites accept the request. */
+    fun setRequestContext(referer: String?, cookie: String?, userAgent: String?, pageTitle: String?) = Unit
+
     fun analyzeUrl(context: Context, url: String): MediaAnalysis
 
     fun downloadMedia(

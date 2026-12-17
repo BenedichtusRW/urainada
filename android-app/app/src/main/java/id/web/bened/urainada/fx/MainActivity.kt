@@ -801,14 +801,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnDlAnalyze.setOnClickListener {
-            startAnalyzeAndShowSheet(etDownloadUrl.text?.toString().orEmpty(), null)
+            analyzeFromDownloadTab()
         }
 
         etDownloadUrl.setOnEditorActionListener { _, actionId, event ->
             if (actionId == EditorInfo.IME_ACTION_GO ||
                 (event != null && event.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN)
             ) {
-                startAnalyzeAndShowSheet(etDownloadUrl.text?.toString().orEmpty(), null)
+                analyzeFromDownloadTab()
                 true
             } else {
                 false
@@ -1085,6 +1085,17 @@ class MainActivity : AppCompatActivity() {
     private fun currentWebViewUserAgent(): String =
         if (FxRepository.getState().desktopMode) UA_DESKTOP else UA_MOBILE_CLEAN
 
+    private fun prepareDownloadRequestContext(pageUrl: String, pageTitle: String?, mediaUrl: String) {
+        val cookie = currentWebViewCookie(mediaUrl) ?: currentWebViewCookie(pageUrl)
+        downloader.setRequestContext(pageUrl, cookie, currentWebViewUserAgent(), pageTitle)
+    }
+
+    private fun analyzeFromDownloadTab() {
+        // Manual paste: no browser session context, so clear any stale Referer/Cookie from a previous page
+        downloader.setRequestContext(null, null, null, null)
+        startAnalyzeAndShowSheet(etDownloadUrl.text?.toString().orEmpty(), null)
+    }
+
     private fun handleAdaptiveBrowserDownload() {
         if (!downloader.isAvailable) return
         val currentUrl = webView.url?.takeIf { it.startsWith("http") }
@@ -1094,6 +1105,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         etDownloadUrl.setText(currentUrl)
+        prepareDownloadRequestContext(currentUrl, webView.title, currentUrl)
 
         if (WebPageMediaScanner.isKnownVideoPlatform(currentUrl)) {
             startAnalyzeAndShowSheet(currentUrl, null)
@@ -1126,6 +1138,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Stream Video / Audio Terdeteksi")
             .setItems(labels) { _, which ->
                 val chosen = list[which]
+                prepareDownloadRequestContext(scan.pageUrl, scan.pageTitle, chosen.url)
                 if (chosen.url.lowercase(Locale.US).contains(".m3u8")) {
                     startAnalyzeAndShowSheet(chosen.url, scan)
                 } else {
@@ -1265,7 +1278,11 @@ class MainActivity : AppCompatActivity() {
                     AlertDialog.Builder(this)
                         .setTitle("Gagal Menganalisa Tautan")
                         .setMessage(
-                            "$cleanErr\n\nJika YouTube baru saja mengganti sistem enkripsinya, ketuk Perbarui Mesin Unduh di bawah lalu coba lagi."
+                            if (WebPageMediaScanner.isKnownVideoPlatform(extracted) && extracted.contains("youtu", true)) {
+                                "$cleanErr\n\nJika YouTube baru saja mengganti sistem enkripsinya, ketuk Perbarui Mesin Unduh di bawah lalu coba lagi."
+                            } else {
+                                "$cleanErr\n\nSitus ini mungkin butuh sesi login atau tautan stream sudah kedaluwarsa. Buka halaman videonya di Browser UraiNada lalu ketuk tombol Unduh bulat lagi."
+                            }
                         )
                         .setPositiveButton("Perbarui Mesin Unduh") { _, _ ->
                             triggerEngineUpdate(nightly = true)
