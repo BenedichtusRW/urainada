@@ -121,6 +121,7 @@ class MainActivity : AppCompatActivity() {
     private val browserTabs = ArrayList<BrowserTab>()
     private val pendingPopupTabs = LinkedHashMap<String, BrowserTab>()
     private var activeBrowserTabIndex = 0
+    private var isRestoringSession = false
     @Volatile
     private var mediaOwnerTabId: String? = null
     private val activeBrowserTab: BrowserTab
@@ -437,6 +438,7 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         BrowserMediaBridge.setAppForeground(false)
+        persistBrowserSession(syncCommit = false)
         val bg = FxRepository.getState().backgroundPlay
         for (tab in browserTabs) {
             tab.webView.allowBackgroundPlayback = bg
@@ -453,6 +455,7 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         BrowserMediaBridge.setAppForeground(false)
+        persistBrowserSession(syncCommit = true)
         if (FxRepository.getState().backgroundPlay && browserLoadedOnce) {
             FloatingFxService.startAudioKeepAlive(this)
             nudgeWebViewBackgroundKeepAlive()
@@ -460,6 +463,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        persistBrowserSession(syncCommit = true)
         exitWebFullscreen()
         BrowserMediaBridge.setAppForeground(false)
         BrowserMediaBridge.setCommandHandler(null)
@@ -976,7 +980,7 @@ class MainActivity : AppCompatActivity() {
             intent.removeExtra(EXTRA_SEARCH_SITE)
             intent.removeExtra(EXTRA_AUTO_PLAY_TOP)
             intent.removeExtra(EXTRA_OPEN_BROWSER)
-            selectTab(0)
+            selectTab(0, loadIfNeeded = false)
             if (siteName != null) {
                 performContextualSearch(searchQuery, ActiveSiteKind.fromName(siteName), autoPlayTop)
             } else {
@@ -999,7 +1003,7 @@ class MainActivity : AppCompatActivity() {
         if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             val url = DownloadFormatUtils.extractFirstHttpUrl(sharedText) ?: return
-            selectTab(0)
+            selectTab(0, loadIfNeeded = false)
             loadUrlInBrowser(url)
             if (downloader.isAvailable) {
                 etDownloadUrl.setText(url)
@@ -1804,7 +1808,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun selectTab(index: Int, animate: Boolean = true) {
+    private fun selectTab(index: Int, animate: Boolean = true, loadIfNeeded: Boolean = true) {
         val safeIndex = if (index == 2 && !downloader.isAvailable) 0 else index
         val previousTab = activeTab
         val tabChanged = safeIndex != previousTab
@@ -1847,8 +1851,11 @@ class MainActivity : AppCompatActivity() {
             targetPanel.translationY = 0f
         }
 
-        if (safeIndex == 0 && !browserLoadedOnce) {
-            loadUrlInBrowser(URL_YT_MUSIC)
+        if (safeIndex == 0 && loadIfNeeded && browserTabs.isNotEmpty() && !activeBrowserTab.hasLoaded) {
+            val targetUrl = activeBrowserTab.url.takeIf {
+                it.startsWith("http://", true) || it.startsWith("https://", true)
+            } ?: URL_YT_MUSIC
+            loadUrlInTab(activeBrowserTab, targetUrl)
         }
         if (safeIndex == 2 && downloader.isAvailable) {
             renderDownloadHistory()
@@ -2011,6 +2018,12 @@ class MainActivity : AppCompatActivity() {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         if (urlChangedOnTab && tab != null) {
                             recordTabHistory(tab, pageUrl)
+                            if (!FxRepository.getState().adBlockEnabled ||
+                                !AdBlockEngine.shouldBlockNavigation(Uri.parse(pageUrl), tab.url)
+                            ) {
+                                BrowserSessionStore.recordVisit(this@MainActivity, pageUrl, tab.title)
+                            }
+                            persistBrowserSession()
                             if (browserTabs.isNotEmpty() && tab.id == activeBrowserTab.id) {
                                 currentBrowserUrl = pageUrl
                                 BrowserMediaBridge.updateBrowserUrl(pageUrl)
@@ -2418,12 +2431,53 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun persistBrowserSession(syncCommit: Boolean = false) {
+        if (isRestoringSession) return
+        val snapshot = synchronized(browserTabs) {
+            browserTabs.filter { !it.isPendingPopup }.map { t ->
+                SavedTabItem(
+                    id = t.id,
+                    url = t.url,
+                    title = t.title,
+                    parentTabId = t.parentTabId,
+                    urlHistory = t.urlHistory.toList()
+                )
+            }
+        }
+        if (snapshot.isEmpty()) return
+        BrowserSessionStore.saveSession(this, snapshot, activeBrowserTabIndex, syncCommit)
+    }
+
     private fun initBrowserTabs() {
+        val saved = BrowserSessionStore.loadSession(this)
+        if (saved != null && saved.tabs.isNotEmpty()) {
+            isRestoringSession = true
+            try {
+                for (item in saved.tabs) {
+                    createBrowserTab(
+                        initialUrl = item.url,
+                        parentTabId = item.parentTabId,
+                        isPendingPopup = false,
+                        makeActive = false,
+                        restoredId = item.id,
+                        initialTitle = item.title,
+                        initialHistory = item.urlHistory
+                    )
+                }
+                switchToBrowserTab(saved.activeIndex, loadIfNeeded = false)
+            } finally {
+                isRestoringSession = false
+            }
+            renderTabsBadge(FxRepository.getState().palette)
+            return
+        }
+
         val firstTab = createBrowserTab(
             initialUrl = URL_YT_MUSIC,
             parentTabId = null,
             isPendingPopup = false,
-            makeActive = true
+            makeActive = true,
+            initialTitle = "YT Music"
         )
         firstTab.title = "YT Music"
         renderTabsBadge(FxRepository.getState().palette)
@@ -2433,7 +2487,10 @@ class MainActivity : AppCompatActivity() {
         initialUrl: String,
         parentTabId: String? = null,
         isPendingPopup: Boolean = false,
-        makeActive: Boolean = false
+        makeActive: Boolean = false,
+        restoredId: String? = null,
+        initialTitle: String? = null,
+        initialHistory: List<String> = emptyList()
     ): BrowserTab {
         val wv = BackgroundWebView(this).apply {
             allowBackgroundPlayback = FxRepository.getState().backgroundPlay
@@ -2446,13 +2503,22 @@ class MainActivity : AppCompatActivity() {
         }
         webViewHost.addView(wv)
 
+        val defaultTitle = initialTitle?.takeIf { it.isNotBlank() } ?: when (initialUrl) {
+            URL_GOOGLE -> "Google"
+            URL_YT_MUSIC -> "YT Music"
+            else -> hostOfUrl(initialUrl).ifBlank { "Tab Baru" }
+        }
         val tab = BrowserTab(
+            id = restoredId?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString().take(8),
             webView = wv,
             url = initialUrl,
-            title = if (initialUrl == URL_GOOGLE) "Google" else if (initialUrl == URL_YT_MUSIC) "YT Music" else "Tab Baru",
+            title = defaultTitle,
             parentTabId = parentTabId,
             isPendingPopup = isPendingPopup
         )
+        if (initialHistory.isNotEmpty()) {
+            tab.urlHistory.addAll(initialHistory)
+        }
         configureTabWebView(tab)
 
         if (isPendingPopup) {
@@ -2471,9 +2537,10 @@ class MainActivity : AppCompatActivity() {
                 browserTabs.add(tab)
             }
             if (makeActive) {
-                switchToBrowserTab(browserTabs.lastIndex)
+                switchToBrowserTab(browserTabs.lastIndex, loadIfNeeded = false)
             } else {
                 renderTabsBadge(FxRepository.getState().palette)
+                persistBrowserSession()
             }
         }
         return tab
@@ -2487,6 +2554,7 @@ class MainActivity : AppCompatActivity() {
         if (victimIdx >= 0) {
             val victim = browserTabs.removeAt(victimIdx)
             if (victimIdx < activeBrowserTabIndex) activeBrowserTabIndex--
+            BrowserSessionStore.recordClosedTab(this, victim.url, victim.title)
             if (victim.id == mediaOwnerTabId) {
                 mediaOwnerTabId = null
                 BrowserMediaBridge.clearWebMedia()
@@ -2514,10 +2582,11 @@ class MainActivity : AppCompatActivity() {
             }
             browserTabs.add(popupTab)
         }
-        switchToBrowserTab(browserTabs.lastIndex)
+        switchToBrowserTab(browserTabs.lastIndex, loadIfNeeded = false)
+        persistBrowserSession()
     }
 
-    private fun switchToBrowserTab(index: Int) {
+    private fun switchToBrowserTab(index: Int, loadIfNeeded: Boolean = true) {
         if (browserTabs.isEmpty()) return
         val safeIdx = index.coerceIn(0, browserTabs.lastIndex)
         activeBrowserTabIndex = safeIdx
@@ -2538,12 +2607,21 @@ class MainActivity : AppCompatActivity() {
         val pal = FxRepository.getState().palette
         renderActiveBookmark(selected.url, pal)
         renderTabsBadge(pal)
+        if (loadIfNeeded && !selected.hasLoaded &&
+            (selected.url.startsWith("http://", true) || selected.url.startsWith("https://", true))
+        ) {
+            loadUrlInTab(selected, selected.url)
+        }
+        persistBrowserSession()
     }
 
     private fun closeBrowserTab(tabId: String) {
         val idx = browserTabs.indexOfFirst { it.id == tabId }
         if (idx < 0) return
         val target = browserTabs[idx]
+        if (target.url != URL_YT_MUSIC) {
+            BrowserSessionStore.recordClosedTab(this, target.url, target.title)
+        }
 
         // If closing the only tab, cleanly reset it to a fresh YT Music tab
         if (browserTabs.size == 1) {
@@ -2555,6 +2633,7 @@ class MainActivity : AppCompatActivity() {
             target.title = "YT Music"
             loadUrlInTab(target, URL_YT_MUSIC)
             renderTabsBadge(FxRepository.getState().palette)
+            persistBrowserSession()
             return
         }
 
@@ -2578,6 +2657,7 @@ class MainActivity : AppCompatActivity() {
         }.coerceIn(0, browserTabs.lastIndex)
 
         switchToBrowserTab(nextIdx)
+        persistBrowserSession()
     }
 
     private fun renderTabsBadge(pal: PaletteTheme) {
@@ -2691,14 +2771,17 @@ class MainActivity : AppCompatActivity() {
         val dm = resources.displayMetrics
         val isLand = isCurrentScreenLandscape()
         val bgSurface = Color.parseColor("#16181F")
+        val bgSubtle = Color.parseColor("#1E2128")
         val dividerColor = Color.parseColor("#222630")
         val textMain = Color.parseColor("#F4F5F7")
         val textSub = Color.parseColor("#9CA3AF")
+        val textFaint = Color.parseColor("#6B7280")
         val borderStroke = Color.parseColor("#2A303C")
         val emerald = Color.parseColor("#10B981")
 
         val dialog = Dialog(this)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        var showingHistory = false
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2760,145 +2843,355 @@ class MainActivity : AppCompatActivity() {
         header.addView(btnCloseDlg)
         root.addView(header)
 
+        // Clean 2-tab switcher: Tab Aktif | Riwayat (persistent across app restarts)
+        val segWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            background = makePillBg(Color.parseColor("#0E0F12"), dividerColor, 10)
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(14)
+                marginEnd = dp(14)
+                bottomMargin = dp(10)
+            }
+        }
+        val segTabs = TextView(this).apply {
+            text = "Tab Aktif (${browserTabs.size})"
+            gravity = Gravity.CENTER
+            textSize = 11.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(dp(8), dp(7), dp(8), dp(7))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val segHistory = TextView(this).apply {
+            text = "Riwayat"
+            gravity = Gravity.CENTER
+            textSize = 11.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(dp(8), dp(7), dp(8), dp(7))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        segWrap.addView(segTabs)
+        segWrap.addView(segHistory)
+        root.addView(segWrap)
+
         root.addView(View(this).apply {
             setBackgroundColor(dividerColor)
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
         })
 
+        val maxScrollH = (dm.heightPixels * if (isLand) 0.46f else 0.50f).toInt().coerceAtLeast(dp(160))
         val scroll = ScrollView(this).apply {
-            val maxH = (dm.heightPixels * 0.52f).toInt().coerceAtLeast(dp(160))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                if (isLand) maxH else ViewGroup.LayoutParams.WRAP_CONTENT
+                if (isLand) maxScrollH else ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
         val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        scroll.addView(listCol)
+        root.addView(scroll)
 
-        fun populateRows() {
+        val footerDivider = View(this).apply {
+            setBackgroundColor(dividerColor)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+        }
+        root.addView(footerDivider)
+
+        val ftr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(12), 0)
+        }
+        root.addView(ftr)
+
+        val timeFmt = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault())
+
+        fun openUrlAsTabOrCurrent(url: String, title: String, newTab: Boolean) {
+            if (newTab && browserTabs.size < MAX_BROWSER_TABS) {
+                val t = createBrowserTab(
+                    initialUrl = url,
+                    parentTabId = null,
+                    isPendingPopup = false,
+                    makeActive = true,
+                    initialTitle = title
+                )
+                loadUrlInTab(t, url)
+            } else {
+                loadUrlInTab(activeBrowserTab, url)
+            }
+            dialog.dismiss()
+        }
+
+        fun renderModalContent() {
             listCol.removeAllViews()
+            ftr.removeAllViews()
             tvTitle.text = "Tab Browser (${browserTabs.size}/$MAX_BROWSER_TABS)"
-            browserTabs.forEachIndexed { idx, tab ->
-                val isSelected = idx == activeBrowserTabIndex
-                val isPlayingHere = tab.id == mediaOwnerTabId && BrowserMediaBridge.webMedia.isPlaying
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    if (isSelected) setBackgroundColor(Color.parseColor("#1D202A"))
-                    setPadding(dp(16), dp(11), dp(10), dp(11))
-                    setOnClickListener {
-                        switchToBrowserTab(idx)
-                        dialog.dismiss()
-                    }
-                }
+            segTabs.text = "Tab Aktif (${browserTabs.size})"
+            val historyItems = BrowserSessionStore.getHistory(this)
+            segHistory.text = if (historyItems.isEmpty()) "Riwayat" else "Riwayat (${historyItems.size})"
+            val useBoundedHeight = isLand || (showingHistory && historyItems.size > 5)
+            scroll.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                if (useBoundedHeight) maxScrollH else ViewGroup.LayoutParams.WRAP_CONTENT
+            )
 
-                val dot = View(this).apply {
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(
-                            when {
-                                isPlayingHere -> emerald
-                                isSelected -> pal.accentColor
-                                else -> Color.parseColor("#4B5563")
-                            }
-                        )
-                    }
-                    layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(12) }
-                }
-                row.addView(dot)
+            if (!showingHistory) {
+                segTabs.background = makePillBg(pal.accentSoftColor, pal.accentColor, 8)
+                segTabs.setTextColor(pal.accentTextColor)
+                segHistory.background = null
+                segHistory.setTextColor(textSub)
+            } else {
+                segHistory.background = makePillBg(pal.accentSoftColor, pal.accentColor, 8)
+                segHistory.setTextColor(pal.accentTextColor)
+                segTabs.background = null
+                segTabs.setTextColor(textSub)
+            }
 
-                val col = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                        marginEnd = dp(8)
-                    }
-                }
-                val displayTitle = tab.title.ifBlank { hostOfUrl(tab.url).ifBlank { "Tab ${idx + 1}" } }
-                val playingSuffix = if (isPlayingHere) " · Memutar" else ""
-                col.addView(TextView(this).apply {
-                    text = "$displayTitle$playingSuffix"
-                    setTextColor(if (isSelected) pal.accentTextColor else textMain)
-                    textSize = 13f
-                    setTypeface(null, android.graphics.Typeface.BOLD)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                })
-                col.addView(TextView(this).apply {
-                    text = tab.url.removePrefix("https://").removePrefix("http://")
-                    setTextColor(textSub)
-                    textSize = 10.5f
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = dp(2) }
-                })
-                row.addView(col)
-
-                val btnCloseTab = ImageView(this).apply {
-                    setImageResource(R.drawable.ic_clear)
-                    imageTintList = ColorStateList.valueOf(textSub)
-                    contentDescription = "Tutup Tab"
-                    setPadding(dp(7), dp(7), dp(7), dp(7))
-                    layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
-                    setOnClickListener {
-                        closeBrowserTab(tab.id)
-                        if (browserTabs.size <= 1) {
+            if (!showingHistory) {
+                browserTabs.forEachIndexed { idx, tab ->
+                    val isSelected = idx == activeBrowserTabIndex
+                    val isPlayingHere = tab.id == mediaOwnerTabId && BrowserMediaBridge.webMedia.isPlaying
+                    val row = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        if (isSelected) setBackgroundColor(Color.parseColor("#1D202A"))
+                        setPadding(dp(16), dp(11), dp(10), dp(11))
+                        setOnClickListener {
+                            switchToBrowserTab(idx)
                             dialog.dismiss()
-                        } else {
-                            populateRows()
+                        }
+                    }
+
+                    val dot = View(this).apply {
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(
+                                when {
+                                    isPlayingHere -> emerald
+                                    isSelected -> pal.accentColor
+                                    else -> Color.parseColor("#4B5563")
+                                }
+                            )
+                        }
+                        layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(12) }
+                    }
+                    row.addView(dot)
+
+                    val col = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginEnd = dp(8)
+                        }
+                    }
+                    val displayTitle = tab.title.ifBlank { hostOfUrl(tab.url).ifBlank { "Tab ${idx + 1}" } }
+                    val playingSuffix = if (isPlayingHere) " · Memutar" else ""
+                    col.addView(TextView(this).apply {
+                        text = "$displayTitle$playingSuffix"
+                        setTextColor(if (isSelected) pal.accentTextColor else textMain)
+                        textSize = 13f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                    })
+                    col.addView(TextView(this).apply {
+                        text = tab.url.removePrefix("https://").removePrefix("http://")
+                        setTextColor(textSub)
+                        textSize = 10.5f
+                        maxLines = 1
+                        ellipsize = TextUtils.TruncateAt.END
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = dp(2) }
+                    })
+                    row.addView(col)
+
+                    val btnCloseTab = ImageView(this).apply {
+                        setImageResource(R.drawable.ic_clear)
+                        imageTintList = ColorStateList.valueOf(textSub)
+                        contentDescription = "Tutup Tab"
+                        setPadding(dp(7), dp(7), dp(7), dp(7))
+                        layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                        setOnClickListener {
+                            closeBrowserTab(tab.id)
+                            renderModalContent()
+                        }
+                    }
+                    row.addView(btnCloseTab)
+                    listCol.addView(row)
+
+                    if (idx < browserTabs.lastIndex) {
+                        listCol.addView(View(this).apply {
+                            setBackgroundColor(dividerColor)
+                            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                                marginStart = dp(36)
+                            }
+                        })
+                    }
+                }
+
+                val closedList = BrowserSessionStore.getClosedTabs(this)
+                val showFooter = closedList.isNotEmpty() || browserTabs.size > 1
+                footerDivider.visibility = if (showFooter) View.VISIBLE else View.GONE
+                ftr.visibility = if (showFooter) View.VISIBLE else View.GONE
+                if (closedList.isNotEmpty()) {
+                    ftr.addView(TextView(this).apply {
+                        text = "Buka Tab Ditutup"
+                        setTextColor(pal.accentTextColor)
+                        textSize = 11.5f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        setPadding(dp(8), dp(7), dp(8), dp(7))
+                        setOnClickListener {
+                            val last = BrowserSessionStore.popLatestClosedTab(this@MainActivity) ?: return@setOnClickListener
+                            openUrlAsTabOrCurrent(last.url, last.title, newTab = browserTabs.size < MAX_BROWSER_TABS)
+                        }
+                    })
+                }
+                ftr.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+                if (browserTabs.size > 1) {
+                    ftr.addView(TextView(this).apply {
+                        text = "Tutup Lainnya"
+                        setTextColor(Color.parseColor("#F87171"))
+                        textSize = 11.5f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        setPadding(dp(8), dp(7), dp(8), dp(7))
+                        setOnClickListener {
+                            val keepId = activeBrowserTab.id
+                            val others = browserTabs.filter { it.id != keepId }.map { it.id }
+                            for (oid in others) closeBrowserTab(oid)
+                            renderModalContent()
+                        }
+                    })
+                }
+            } else {
+                if (historyItems.isEmpty()) {
+                    listCol.addView(TextView(this).apply {
+                        text = "Belum ada riwayat halaman tersimpan."
+                        setTextColor(textFaint)
+                        textSize = 12f
+                        gravity = Gravity.CENTER
+                        setPadding(dp(20), dp(34), dp(20), dp(34))
+                    })
+                } else {
+                    historyItems.forEachIndexed { idx, entry ->
+                        val row = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER_VERTICAL
+                            setPadding(dp(16), dp(10), dp(8), dp(10))
+                            setOnClickListener {
+                                openUrlAsTabOrCurrent(entry.url, entry.title, newTab = false)
+                            }
+                        }
+
+                        val col = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                marginEnd = dp(6)
+                            }
+                        }
+                        col.addView(TextView(this).apply {
+                            text = entry.title.ifBlank { hostOfUrl(entry.url).ifBlank { entry.url } }
+                            setTextColor(textMain)
+                            textSize = 12.5f
+                            setTypeface(null, android.graphics.Typeface.BOLD)
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                        })
+                        val timeStr = if (entry.timestampMs > 0L) " · ${timeFmt.format(Date(entry.timestampMs))}" else ""
+                        col.addView(TextView(this).apply {
+                            text = "${entry.url.removePrefix("https://").removePrefix("http://")}$timeStr"
+                            setTextColor(textSub)
+                            textSize = 10f
+                            maxLines = 1
+                            ellipsize = TextUtils.TruncateAt.END
+                            layoutParams = LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            ).apply { topMargin = dp(2) }
+                        })
+                        row.addView(col)
+
+                        if (browserTabs.size < MAX_BROWSER_TABS) {
+                            row.addView(TextView(this).apply {
+                                text = "+"
+                                setTextColor(pal.accentTextColor)
+                                textSize = 14f
+                                setTypeface(null, android.graphics.Typeface.BOLD)
+                                gravity = Gravity.CENTER
+                                background = makePillBg(bgSubtle, borderStroke, 7)
+                                layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(4) }
+                                setOnClickListener {
+                                    openUrlAsTabOrCurrent(entry.url, entry.title, newTab = true)
+                                }
+                            })
+                        }
+
+                        row.addView(ImageView(this).apply {
+                            setImageResource(R.drawable.ic_clear)
+                            imageTintList = ColorStateList.valueOf(textFaint)
+                            contentDescription = "Hapus dari Riwayat"
+                            setPadding(dp(7), dp(7), dp(7), dp(7))
+                            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+                            setOnClickListener {
+                                BrowserSessionStore.removeHistoryItem(this@MainActivity, entry.url)
+                                renderModalContent()
+                            }
+                        })
+                        listCol.addView(row)
+
+                        if (idx < historyItems.lastIndex) {
+                            listCol.addView(View(this).apply {
+                                setBackgroundColor(dividerColor)
+                                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                                    marginStart = dp(16)
+                                }
+                            })
                         }
                     }
                 }
-                row.addView(btnCloseTab)
-                listCol.addView(row)
 
-                if (idx < browserTabs.lastIndex) {
-                    listCol.addView(View(this).apply {
-                        setBackgroundColor(dividerColor)
-                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
-                            marginStart = dp(36)
+                val hasHist = historyItems.isNotEmpty()
+                footerDivider.visibility = if (hasHist) View.VISIBLE else View.GONE
+                ftr.visibility = if (hasHist) View.VISIBLE else View.GONE
+                if (hasHist) {
+                    ftr.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+                    ftr.addView(TextView(this).apply {
+                        text = "Hapus Semua Riwayat"
+                        setTextColor(Color.parseColor("#F87171"))
+                        textSize = 11.5f
+                        setTypeface(null, android.graphics.Typeface.BOLD)
+                        setPadding(dp(10), dp(7), dp(10), dp(7))
+                        setOnClickListener {
+                            BrowserSessionStore.clearHistory(this@MainActivity)
+                            BrowserSessionStore.clearClosedTabs(this@MainActivity)
+                            renderModalContent()
                         }
                     })
                 }
             }
         }
 
-        populateRows()
-        scroll.addView(listCol)
-        root.addView(scroll)
-
-        if (browserTabs.size > 1) {
-            root.addView(View(this).apply {
-                setBackgroundColor(dividerColor)
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
-            })
-            val ftr = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(8), dp(14), 0)
+        segTabs.setOnClickListener {
+            if (showingHistory) {
+                showingHistory = false
+                renderModalContent()
             }
-            ftr.addView(TextView(this).apply {
-                text = "Tutup Tab Lainnya"
-                setTextColor(Color.parseColor("#F87171"))
-                textSize = 12f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                setPadding(dp(10), dp(7), dp(10), dp(7))
-                setOnClickListener {
-                    val keepId = activeBrowserTab.id
-                    val others = browserTabs.filter { it.id != keepId }.map { it.id }
-                    for (oid in others) closeBrowserTab(oid)
-                    dialog.dismiss()
-                }
-            })
-            root.addView(ftr)
+        }
+        segHistory.setOnClickListener {
+            if (!showingHistory) {
+                showingHistory = true
+                renderModalContent()
+            }
         }
 
+        renderModalContent()
         dialog.setContentView(root)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            val maxW = if (isLand) dp(370) else dp(326)
-            val w = (dm.widthPixels * 0.86f).toInt().coerceAtMost(maxW)
+            val maxW = if (isLand) dp(390) else dp(336)
+            val w = (dm.widthPixels * 0.88f).toInt().coerceAtMost(maxW)
             setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         dialog.show()
@@ -3039,6 +3332,7 @@ class MainActivity : AppCompatActivity() {
                     tab.hasLoaded = true
                     browserLoadedOnce = true
                     recordTabHistory(tab, url)
+                    persistBrowserSession()
                     if (isActiveTab) {
                         currentBrowserUrl = url
                         BrowserMediaBridge.updateBrowserUrl(url)
@@ -3073,6 +3367,14 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 view?.title?.trim()?.takeIf { it.isNotEmpty() }?.let { tab.title = it }
+                if (!url.isNullOrBlank() && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
+                    if (!FxRepository.getState().adBlockEnabled ||
+                        !AdBlockEngine.shouldBlockNavigation(Uri.parse(url), tab.url)
+                    ) {
+                        BrowserSessionStore.recordVisit(this@MainActivity, url, tab.title)
+                    }
+                }
+                persistBrowserSession()
                 val curState = FxRepository.getState()
                 if (curState.desktopMode) {
                     injectDesktopViewportOverride(wv)
@@ -3115,6 +3417,10 @@ class MainActivity : AppCompatActivity() {
                 val clean = title?.trim().orEmpty()
                 if (clean.isNotEmpty()) {
                     tab.title = clean
+                    if (tab.url.startsWith("http://", true) || tab.url.startsWith("https://", true)) {
+                        BrowserSessionStore.recordVisit(this@MainActivity, tab.url, clean)
+                    }
+                    persistBrowserSession()
                 }
             }
 
@@ -3386,6 +3692,7 @@ class MainActivity : AppCompatActivity() {
             tab.webView.resumeTimers()
         }
         tab.webView.loadUrl(normalized)
+        persistBrowserSession()
         if (st.backgroundPlay || (st.enabled && st.hasAnyFx())) {
             FloatingFxService.startAudioKeepAlive(this)
         }
