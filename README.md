@@ -38,6 +38,9 @@
 **Tautan Resmi:**
 [**Aplikasi Utama**](https://urainada.bened.web.id) · [**Pemisah Vokal & Instrumen AI**](https://urainada.bened.web.id/pemisah-vokal) · [**Pemutar Playlist Slowed + Reverb**](https://urainada.bened.web.id/slowed-reverb) · [**Tentang & Filosofi UraiNada**](https://urainada.bened.web.id/tentang)
 
+**Panduan Pemakaian:**
+[**Indeks Panduan**](./docs/PANDUAN.md) · [**Website & PWA**](./docs/PANDUAN-WEBSITE.md) · [**Ekstensi Browser (UraiNada FX)**](./docs/PANDUAN-EKSTENSI.md) · [**APK Android (Lite & Pro)**](./docs/PANDUAN-ANDROID.md)
+
 ---
 
 ## Filosofi Logo & Sistem Warna
