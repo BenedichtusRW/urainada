@@ -158,12 +158,21 @@ object ProMediaDownloader : MediaDownloaderBackend {
         ensureInitialized(appCtx)
 
         val cleanUrl = normalizeTargetUrl(url)
-        val request = YoutubeDLRequest(cleanUrl).apply {
-            addOption("--no-warnings")
-            addOption("--no-write-subs")
-            applyCommonOptions(appCtx, this, cleanUrl)
+        fun buildInfoReq(playerClient: String?): YoutubeDLRequest {
+            return YoutubeDLRequest(cleanUrl).apply {
+                addOption("--no-warnings")
+                addOption("--no-write-subs")
+                applyCommonOptions(appCtx, this, cleanUrl, playerClient)
+            }
         }
-        val info = YoutubeDL.getInstance().getInfo(request)
+        val info = try {
+            YoutubeDL.getInstance().getInfo(buildInfoReq(null))
+        } catch (err1: Throwable) {
+            if (!isYouTubeUrl(cleanUrl) || !isRetryableYouTube403(err1)) {
+                throw err1
+            }
+            YoutubeDL.getInstance().getInfo(buildInfoReq("android_vr,tv,web_embedded,mweb"))
+        }
         val duration = info.duration.coerceAtLeast(0)
         val title = info.title?.trim()?.takeIf { it.isNotEmpty() }
             ?: info.fulltitle?.trim()?.takeIf { it.isNotEmpty() }
@@ -794,6 +803,7 @@ object ProMediaDownloader : MediaDownloaderBackend {
                 }
                 val tempoChanged = applyFx && abs(tempoFactor - 1.0) > 0.005
 
+                val inputExtLow = inputFile.extension.lowercase(Locale.US)
                 if (tempoChanged) {
                     cmd.add("-vf")
                     cmd.add(String.format(Locale.US, "setpts=PTS/%.4f", tempoFactor))
@@ -809,13 +819,15 @@ object ProMediaDownloader : MediaDownloaderBackend {
                         cmd.addAll(listOf("-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"))
                     }
                 } else {
-                    // Fast zero-loss video stream copy when video speed is unchanged
-                    if (targetExt == "webm" && !inputFile.extension.equals("webm", ignoreCase = true)) {
+                    // Fast zero-loss video stream copy when video speed is unchanged (re-encode on container fallback)
+                    if (targetExt == "webm" && inputExtLow != "webm") {
                         if (useFallbackCodecs) {
                             cmd.addAll(listOf("-c:v", "libvpx-vp9", "-b:v", "1500k", "-deadline", "realtime", "-cpu-used", "8"))
                         } else {
                             cmd.addAll(listOf("-c:v", "libvpx", "-b:v", "1500k", "-deadline", "realtime", "-cpu-used", "6"))
                         }
+                    } else if (useFallbackCodecs && (targetExt == "mp4" || targetExt == "mov")) {
+                        cmd.addAll(listOf("-c:v", "mpeg4", "-q:v", "4", "-pix_fmt", "yuv420p"))
                     } else {
                         cmd.addAll(listOf("-c:v", "copy"))
                     }
@@ -836,6 +848,14 @@ object ProMediaDownloader : MediaDownloaderBackend {
                 } else {
                     when (targetExt) {
                         "mov" -> cmd.addAll(listOf("-c:a", "aac", "-b:a", "192k"))
+                        "mp4" -> {
+                            // Transcode WebM/MKV audio (e.g. Opus) to AAC so stock Android players never mute MP4
+                            if (useFallbackCodecs || inputExtLow == "webm" || inputExtLow == "mkv") {
+                                cmd.addAll(listOf("-c:a", "aac", "-b:a", "192k"))
+                            } else {
+                                cmd.addAll(listOf("-c:a", "copy"))
+                            }
+                        }
                         "webm" -> {
                             if (useFallbackCodecs) {
                                 cmd.addAll(listOf("-c:a", "libopus", "-b:a", "160k"))
@@ -904,10 +924,13 @@ object ProMediaDownloader : MediaDownloaderBackend {
         if (cancelledJobs.contains(jobId)) {
             throw InterruptedException("Unduhan dibatalkan.")
         }
-        // Auto-retry with universal built-in codecs if primary encoder (e.g. libx264/libvorbis/libvpx) is unavailable
+        // Auto-retry with universal built-in codecs if primary encoder or container stream-copy fails
         if (exitCode != 0 && (
                 fullLog.contains("Unknown encoder", ignoreCase = true) ||
-                fullLog.contains("Encoder", ignoreCase = true)
+                fullLog.contains("Encoder", ignoreCase = true) ||
+                fullLog.contains("Could not write header", ignoreCase = true) ||
+                fullLog.contains("not currently supported", ignoreCase = true) ||
+                fullLog.contains("Invalid data", ignoreCase = true)
             )
         ) {
             val retry = executeOnce(buildCmd(useFallbackCodecs = true))

@@ -219,7 +219,7 @@ object FxRepository {
     fun init(context: Context) {
         if (initialized) return
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        currentState = FxState(
+        val loaded = FxState(
             enabled = prefs.getBoolean("enabled", false),
             bypassed = false,
             speed = prefs.getFloat("speed", 1.0f).coerceIn(0.5f, 1.5f),
@@ -243,6 +243,11 @@ object FxRepository {
             networkMode = NetworkBypassMode.fromId(prefs.getString("networkMode", "off")),
             customProxyUrl = prefs.getString("customProxyUrl", "") ?: ""
         )
+        currentState = if (loaded.enabled && !loaded.hasAnyFx()) {
+            loaded.copy(enabled = false, bypassed = false)
+        } else {
+            loaded
+        }
         initialized = true
     }
 

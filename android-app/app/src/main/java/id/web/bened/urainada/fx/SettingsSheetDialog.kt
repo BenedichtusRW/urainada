@@ -34,7 +34,7 @@ object SettingsSheetDialog {
     fun show(
         context: Context,
         isPro: Boolean,
-        engineVersionText: String,
+        engineVersionProvider: () -> String,
         onToggleDesktopLandscape: (Boolean) -> Unit,
         onToggleBackgroundPlay: (Boolean) -> Unit,
         onToggleQuickSearchNotif: (Boolean) -> Unit,
@@ -143,6 +143,7 @@ object SettingsSheetDialog {
         lateinit var swAdBlock: SwitchCompat
         lateinit var tvNetValue: TextView
         var tvDownloadLocValue: TextView? = null
+        var tvEngineVersionSub: TextView? = null
         var syncing = false
 
         fun addCategoryHeader(title: String, topDp: Int = 14) {
@@ -348,6 +349,7 @@ object SettingsSheetDialog {
             tvNetValue.visibility = View.VISIBLE
 
             tvDownloadLocValue?.text = DownloadHistoryStore.displayLocationLabel(st.downloadLocation)
+            tvEngineVersionSub?.text = engineVersionProvider()
             syncing = false
         }
 
@@ -545,7 +547,15 @@ object SettingsSheetDialog {
                 textSize = 12f
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                setOnClickListener { DownloadHistoryStore.openDownloadFolder(context) }
+                setOnClickListener {
+                    val previewLoc = when (selectedIdx) {
+                        0 -> DownloadHistoryStore.DEFAULT_LOCATION
+                        1 -> DownloadHistoryStore.LOCATION_DOWNLOAD_ROOT
+                        2 -> DownloadHistoryStore.LOCATION_AUTO
+                        else -> DownloadHistoryStore.sanitizeLocation("Download/${etSubfolder.text}")
+                    }
+                    DownloadHistoryStore.openDownloadFolder(context, previewLoc)
+                }
             })
             ftr.addView(View(context).apply {
                 layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
@@ -856,14 +866,15 @@ object SettingsSheetDialog {
             tvDownloadLocValue = locPair.second
             addDivider(groupStorage)
 
-            addChevronRow(
+            val enginePair = addChevronRow(
                 groupStorage,
                 R.drawable.ic_reload,
                 "Perbarui Mesin Unduh",
-                engineVersionText
+                engineVersionProvider()
             ) {
                 openEngineUpdatePicker()
             }
+            tvEngineVersionSub = enginePair.second
             addDivider(groupStorage)
         }
 

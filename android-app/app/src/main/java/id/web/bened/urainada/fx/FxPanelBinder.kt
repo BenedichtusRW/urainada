@@ -201,7 +201,9 @@ class FxPanelBinder(
         }
 
         btnCompare.setOnClickListener {
-            FxRepository.update(context) { cur -> cur.copy(bypassed = !cur.bypassed) }
+            FxRepository.update(context) { cur ->
+                if (!cur.enabled || !cur.hasAnyFx()) cur else cur.copy(bypassed = !cur.bypassed)
+            }
         }
 
         btnLimiter.setOnClickListener {
@@ -225,12 +227,12 @@ class FxPanelBinder(
             }
             FxRepository.update(context) { cur ->
                 val nextPreserve = !cur.preservesPitch
-                cur.copy(
-                    enabled = true,
+                val next = cur.copy(
                     bypassed = false,
                     preservesPitch = nextPreserve,
                     pitch = if (nextPreserve) 0f else cur.pitch
                 )
+                next.copy(enabled = next.hasAnyFx())
             }
         }
 
@@ -279,6 +281,7 @@ class FxPanelBinder(
             }
         }
         sbSpeed.onUserChange { p ->
+            if (!tempoAvailable) return@onUserChange
             val sp = (50 + p) / 100f
             FxRepository.update(context) { cur ->
                 val next = cur.copy(bypassed = false, speed = sp)
@@ -286,6 +289,7 @@ class FxPanelBinder(
             }
         }
         sbPitch.onUserChange { p ->
+            if (!tempoAvailable) return@onUserChange
             val st = (p - 12) * 0.5f
             FxRepository.update(context) { cur ->
                 val next = cur.copy(

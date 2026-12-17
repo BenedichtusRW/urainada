@@ -415,12 +415,16 @@ object NetworkBypassManager {
                     ).show()
                     return@setOnClickListener
                 }
+                val changed = selectedMode != current.networkMode ||
+                    (selectedMode == NetworkBypassMode.CUSTOM_PROXY && proxyInput != current.customProxyUrl)
                 FxRepository.update(context) {
                     it.copy(networkMode = selectedMode, customProxyUrl = proxyInput)
                 }
                 val updated = FxRepository.getState()
                 dialog.dismiss()
-                onChanged(updated)
+                if (changed) {
+                    onChanged(updated)
+                }
             }
         })
         root.addView(footer)

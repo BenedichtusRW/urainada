@@ -95,10 +95,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val downloader: MediaDownloaderBackend = DownloaderBackendFactory.get()
-    private val analysisExecutor = Executors.newSingleThreadExecutor()
+    private val analysisExecutor = Executors.newFixedThreadPool(2)
     private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val engineExecutor = Executors.newSingleThreadExecutor()
     private val capturedPageStreams = ConcurrentHashMap<String, DetectedDirectMedia>()
+    private var lastPushedWebStateSig: String? = null
 
     // Top App Bar
     private lateinit var topHeaderBar: View
@@ -255,11 +256,12 @@ class MainActivity : AppCompatActivity() {
 
     private val stateListener: (FxState) -> Unit = { state ->
         runOnUiThread {
-            if (state.enabled && !FloatingFxService.isServiceRunning) {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (state.enabled && state.hasAnyFx() && !FloatingFxService.isServiceRunning) {
                 FloatingFxService.startAudioKeepAlive(this)
             }
             renderState(state)
-            pushStateToWebView(state)
+            pushStateToWebView(state, force = false)
         }
     }
 
@@ -319,6 +321,10 @@ class MainActivity : AppCompatActivity() {
         applyResponsiveLayout(initial.landscapeMode || isCurrentScreenLandscape())
         renderState(initial)
 
+        val launchHasTarget = !intent?.getStringExtra(EXTRA_SEARCH_QUERY).isNullOrBlank() ||
+            (intent?.action == Intent.ACTION_SEND && intent?.type == "text/plain" &&
+                DownloadFormatUtils.extractFirstHttpUrl(intent?.getStringExtra(Intent.EXTRA_TEXT)) != null)
+
         if (initial.networkMode != NetworkBypassMode.OFF) {
             NetworkBypassManager.applyFromState(this, initial) {
                 runOnUiThread {
@@ -329,13 +335,13 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            selectTab(0, animate = false)
+            if (!launchHasTarget) selectTab(0, animate = false)
         } else {
             NetworkBypassManager.applyFromState(this, initial)
-            selectTab(0, animate = false)
+            if (!launchHasTarget) selectTab(0, animate = false)
         }
 
-        if (initial.enabled || initial.backgroundPlay) {
+        if ((initial.enabled && initial.hasAnyFx()) || initial.backgroundPlay) {
             FloatingFxService.startAudioKeepAlive(this)
         }
 
@@ -414,6 +420,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        exitWebFullscreen()
         BrowserMediaBridge.setAppForeground(false)
         BrowserMediaBridge.setCommandHandler(null)
         BrowserMediaBridge.clearWebMedia()
@@ -853,7 +860,7 @@ class MainActivity : AppCompatActivity() {
         SettingsSheetDialog.show(
             context = this,
             isPro = downloader.isAvailable,
-            engineVersionText = latestEngineVersionLabel,
+            engineVersionProvider = { latestEngineVersionLabel },
             onToggleDesktopLandscape = { next ->
                 setDesktopLandscapeMode(next)
             },
@@ -1012,7 +1019,9 @@ class MainActivity : AppCompatActivity() {
             latestEngineVersionLabel = if (ok) "Versi yt-dlp: $ver · Siap" else "Versi yt-dlp: $ver"
             runOnUiThread {
                 isUpdatingEngine = false
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
@@ -1262,6 +1271,7 @@ class MainActivity : AppCompatActivity() {
                     isCancelled = { activeCustomCancelFlag.get() }
                 ) { pct, stage, detail ->
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         pbActiveDl.progress = pct.coerceIn(0, 100)
                         tvActiveDlStage.text = stage
                         tvActiveDlDetail.text = "$pct% · $detail"
@@ -1269,6 +1279,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 runOnUiThread {
                     activeDownloadJobId = null
+                    if (isFinishing || isDestroyed) return@runOnUiThread
                     cardActiveDownload.visibility = View.GONE
                     renderDownloadHistory()
                     Toast.makeText(
@@ -1281,8 +1292,9 @@ class MainActivity : AppCompatActivity() {
                 val cancelled = e is InterruptedException || activeCustomCancelFlag.get()
                 val msg = if (cancelled) "Unduhan dibatalkan." else "Gagal mengunduh stream: ${formatThrowableDetail(e, 140)}"
                 runOnUiThread {
-                    pbActiveDl.isIndeterminate = false
                     activeDownloadJobId = null
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    pbActiveDl.isIndeterminate = false
                     cardActiveDownload.visibility = View.GONE
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
@@ -1334,6 +1346,7 @@ class MainActivity : AppCompatActivity() {
                     jobId = jobId
                 ) { pct, stage, detail ->
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         if (pct < 0) {
                             pbActiveDl.isIndeterminate = true
                             tvActiveDlStage.text = stage
@@ -1347,8 +1360,9 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 runOnUiThread {
-                    pbActiveDl.isIndeterminate = false
                     activeDownloadJobId = null
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    pbActiveDl.isIndeterminate = false
                     cardActiveDownload.visibility = View.GONE
                     renderDownloadHistory()
                     Toast.makeText(
@@ -1365,8 +1379,9 @@ class MainActivity : AppCompatActivity() {
                     "Unduhan gagal: ${formatThrowableDetail(e, 160)}"
                 }
                 runOnUiThread {
-                    pbActiveDl.isIndeterminate = false
                     activeDownloadJobId = null
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    pbActiveDl.isIndeterminate = false
                     cardActiveDownload.visibility = View.GONE
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                 }
@@ -2054,13 +2069,25 @@ class MainActivity : AppCompatActivity() {
         val js = when (cmd) {
             is WebMediaCommand.Play -> """
                 (function(){
+                  window.__URAINADA_USER_PAUSED__ = false;
+                  window.__URAINADA_FORCE_UNMUTE_UNTIL__ = Date.now() + 4500;
                   var el = window.__URAINADA_ACTIVE_EL__ || document.querySelector('video, audio');
-                  if (el) { el.__urainadaShouldPlay = true; el.play().catch(function(){}); }
+                  if (el) {
+                    el.__urainadaShouldPlay = true;
+                    if (el.ended) { try { el.currentTime = 0; } catch(e){} }
+                    if (el.muted) el.muted = false;
+                    if (el.volume < 0.05) el.volume = 1.0;
+                    el.play().catch(function(){});
+                  }
+                  var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                  if (p && typeof p.playVideo === 'function') { try { p.playVideo(); } catch(e){} }
                   if (window.__URAINADA_REPORT_MEDIA__) window.__URAINADA_REPORT_MEDIA__(true);
                 })();
             """.trimIndent()
             is WebMediaCommand.Pause -> """
                 (function(){
+                  window.__URAINADA_USER_PAUSED__ = true;
+                  window.__URAINADA_AUTONEXT_UNTIL__ = 0;
                   var el = window.__URAINADA_ACTIVE_EL__ || document.querySelector('video, audio');
                   if (el) { el.__urainadaShouldPlay = false; el.pause(); }
                   if (window.__URAINADA_REPORT_MEDIA__) window.__URAINADA_REPORT_MEDIA__(true);
@@ -2070,8 +2097,20 @@ class MainActivity : AppCompatActivity() {
                 (function(){
                   var el = window.__URAINADA_ACTIVE_EL__ || document.querySelector('video, audio');
                   if (el) {
-                    if (el.paused) { el.__urainadaShouldPlay = true; el.play().catch(function(){}); }
-                    else { el.__urainadaShouldPlay = false; el.pause(); }
+                    if (el.paused || el.ended) {
+                      window.__URAINADA_USER_PAUSED__ = false;
+                      window.__URAINADA_FORCE_UNMUTE_UNTIL__ = Date.now() + 4500;
+                      el.__urainadaShouldPlay = true;
+                      if (el.ended) { try { el.currentTime = 0; } catch(e){} }
+                      if (el.muted) el.muted = false;
+                      if (el.volume < 0.05) el.volume = 1.0;
+                      el.play().catch(function(){});
+                    } else {
+                      window.__URAINADA_USER_PAUSED__ = true;
+                      window.__URAINADA_AUTONEXT_UNTIL__ = 0;
+                      el.__urainadaShouldPlay = false;
+                      el.pause();
+                    }
                   }
                   if (window.__URAINADA_REPORT_MEDIA__) window.__URAINADA_REPORT_MEDIA__(true);
                 })();
@@ -2096,11 +2135,16 @@ class MainActivity : AppCompatActivity() {
             """.trimIndent()
             is WebMediaCommand.Next -> """
                 (function(){
-                  var sels = ['.next-button', 'tp-yt-paper-icon-button.next-button', '.ytp-next-button', 'button[aria-label*="Next"]', 'button[aria-label*="Berikutnya"]', '[data-testid="control-button-skip-forward"]', '.skipControl__next'];
+                  window.__URAINADA_USER_PAUSED__ = false;
+                  window.__URAINADA_AUTONEXT_UNTIL__ = Date.now() + 18000;
+                  window.__URAINADA_FORCE_UNMUTE_UNTIL__ = Date.now() + 7000;
+                  var sels = ['.next-button', 'tp-yt-paper-icon-button.next-button', '.ytp-next-button', '.ytp-autonav-endscreen-upnext-play-button', 'button[aria-label*="Next"]', 'button[aria-label*="Berikutnya"]', '[data-testid="control-button-skip-forward"]', '.skipControl__next'];
                   for (var i = 0; i < sels.length; i++) {
                     var b = document.querySelector(sels[i]);
                     if (b && !b.disabled) { b.click(); return; }
                   }
+                  var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                  if (p && typeof p.nextVideo === 'function') { try { p.nextVideo(); return; } catch(e){} }
                   var el = window.__URAINADA_ACTIVE_EL__ || document.querySelector('video, audio');
                   if (el && isFinite(el.duration) && el.duration > 5) { el.currentTime = Math.max(0, el.duration - 0.5); }
                 })();
@@ -2108,6 +2152,9 @@ class MainActivity : AppCompatActivity() {
             is WebMediaCommand.SearchInSite -> ""
             is WebMediaCommand.Previous -> """
                 (function(){
+                  window.__URAINADA_USER_PAUSED__ = false;
+                  window.__URAINADA_AUTONEXT_UNTIL__ = Date.now() + 18000;
+                  window.__URAINADA_FORCE_UNMUTE_UNTIL__ = Date.now() + 7000;
                   var el = window.__URAINADA_ACTIVE_EL__ || document.querySelector('video, audio');
                   if (el && el.currentTime > 4) { el.currentTime = 0; if (window.__URAINADA_REPORT_MEDIA__) window.__URAINADA_REPORT_MEDIA__(true); return; }
                   var sels = ['.previous-button', 'tp-yt-paper-icon-button.previous-button', '.ytp-prev-button', 'button[aria-label*="Previous"]', 'button[aria-label*="Sebelumnya"]', '[data-testid="control-button-skip-back"]', '.skipControl__previous'];
@@ -2115,6 +2162,8 @@ class MainActivity : AppCompatActivity() {
                     var b = document.querySelector(sels[i]);
                     if (b && !b.disabled) { b.click(); return; }
                   }
+                  var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                  if (p && typeof p.previousVideo === 'function') { try { p.previousVideo(); return; } catch(e){} }
                   if (el) { el.currentTime = 0; }
                 })();
             """.trimIndent()
@@ -2178,11 +2227,14 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     return true
                 }
-                // Auto-switch User-Agent to Desktop Web whenever navigating into TikTok so videos play without app
+                // Auto-switch User-Agent to Desktop Web whenever navigating into TikTok so videos play without app,
+                // and cleanly restore Mobile UA when leaving TikTok back to regular mobile sites.
                 if (isTikTokUrl(urlStr) && !usingTikTokDesktopUa && !FxRepository.getState().desktopMode) {
                     syncWebViewUaForUrl(urlStr)
                     view?.loadUrl(urlStr.replace("://m.tiktok.com", "://www.tiktok.com"))
                     return true
+                } else if (!isTikTokUrl(urlStr) && usingTikTokDesktopUa && !FxRepository.getState().desktopMode) {
+                    syncWebViewUaForUrl(urlStr)
                 }
                 return false
             }
@@ -2209,6 +2261,7 @@ class MainActivity : AppCompatActivity() {
                 super.onPageStarted(view, url, favicon)
                 capturedPageStreams.clear()
                 if (!url.isNullOrBlank() && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
+                    syncWebViewUaForUrl(url)
                     currentBrowserUrl = url
                     BrowserMediaBridge.updateBrowserUrl(url)
                     if (!etUrlBar.hasFocus()) {
@@ -2220,7 +2273,7 @@ class MainActivity : AppCompatActivity() {
                 if (st.adBlockEnabled) {
                     webView.evaluateJavascript(AdBlockEngine.ADBLOCK_INJECT_JS, null)
                 }
-                pushStateToWebView(st)
+                pushStateToWebView(st, force = true)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -2240,8 +2293,17 @@ class MainActivity : AppCompatActivity() {
                 if (curState.adBlockEnabled) {
                     webView.evaluateJavascript(AdBlockEngine.ADBLOCK_INJECT_JS, null)
                 }
-                pushStateToWebView(curState)
+                pushStateToWebView(curState, force = true)
                 maybeTriggerAutoPlayTop(url)
+                // Clear stale Lock Screen card if user navigated to a page with no audio/video (e.g., Google.com)
+                webView.postDelayed({
+                    if (!isFinishing && !isDestroyed && BrowserMediaBridge.webMedia.hasMedia) {
+                        webView.evaluateJavascript(
+                            "(function(){ if (window.__URAINADA_CHECK_EMPTY__) window.__URAINADA_CHECK_EMPTY__(); })();",
+                            null
+                        )
+                    }
+                }, 2200L)
             }
         }
 
@@ -2489,8 +2551,11 @@ class MainActivity : AppCompatActivity() {
             (function() {
               var c = window.__URAINADA_APK_CFG__;
               if (!c || !c.bgKeep) return;
-              window.__URAINADA_BG_UNTIL__ = Date.now() + 4000;
+              if (window.__URAINADA_USER_PAUSED__) return;
+              window.__URAINADA_BG_UNTIL__ = Date.now() + 5000;
+              window.__URAINADA_FORCE_UNMUTE_UNTIL__ = Date.now() + 3500;
               function kick() {
+                if (window.__URAINADA_USER_PAUSED__) return;
                 var nodes = document.querySelectorAll('video, audio');
                 for (var i = 0; i < nodes.length; i++) {
                   var el = nodes[i];
@@ -2498,10 +2563,11 @@ class MainActivity : AppCompatActivity() {
                     el.play().catch(function(){});
                   }
                 }
+                if (window.__URAINADA_REAPPLY_FX__) window.__URAINADA_REAPPLY_FX__();
               }
               setTimeout(kick, 80);
               setTimeout(kick, 320);
-              setTimeout(kick, 900);
+              setTimeout(kick, 950);
             })();
         """.trimIndent()
         if (js.isNotEmpty()) {
@@ -2509,13 +2575,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun pushStateToWebView(state: FxState) {
+    private fun pushStateToWebView(state: FxState, force: Boolean = true) {
         webView.allowBackgroundPlayback = state.backgroundPlay
         if (!browserLoadedOnce) return
-        val active = state.enabled && !state.bypassed
+        val active = state.enabled && !state.bypassed && state.hasAnyFx()
         val rate = if (active) state.effectiveRate() else 1.0f
         val preserve = if (active) state.preservesPitch else true
         val bgKeep = state.backgroundPlay
+        val sig = "$active|$rate|$preserve|$bgKeep"
+        if (!force && sig == lastPushedWebStateSig) return
+        lastPushedWebStateSig = sig
 
         val js = """
             (function() {
@@ -2571,32 +2640,136 @@ class MainActivity : AppCompatActivity() {
                 } catch (e) {}
               }
 
+              function isAdShowing() {
+                var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                return !!(p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting')));
+              }
+
+              function tryAutoAdvanceEnded(el) {
+                try {
+                  var c = window.__URAINADA_APK_CFG__;
+                  if (!c || !c.bgKeep || window.__URAINADA_USER_PAUSED__) return;
+                  if (window.__URAINADA_LOOP_ONE__) {
+                    el.loop = true;
+                    el.currentTime = 0;
+                    el.play().catch(function(){});
+                    return;
+                  }
+                  if (isAdShowing()) return;
+                  var now = Date.now();
+                  var endedAt = window.__URAINADA_ENDED_AT__ || 0;
+                  if (!endedAt || (now - endedAt) < 2600 || now > (window.__URAINADA_AUTONEXT_UNTIL__ || 0)) return;
+                  var key = (el.currentSrc || el.src || '') + '|' + location.href;
+                  if (window.__URAINADA_AUTONEXT_KICKED__ === key) return;
+                  window.__URAINADA_AUTONEXT_KICKED__ = key;
+                  window.__URAINADA_FORCE_UNMUTE_UNTIL__ = now + 7000;
+
+                  // Prefer YouTube up-next endscreen / playlist next button so background Mix never stalls
+                  var nextSels = [
+                    '.ytp-autonav-endscreen-upnext-play-button',
+                    'ytmusic-player-bar .next-button',
+                    '.next-button',
+                    'tp-yt-paper-icon-button.next-button',
+                    '.ytp-next-button',
+                    'button[aria-label*="Next"]',
+                    'button[aria-label*="Berikutnya"]'
+                  ];
+                  for (var i = 0; i < nextSels.length; i++) {
+                    var btn = document.querySelector(nextSels[i]);
+                    if (btn && !btn.disabled && typeof btn.click === 'function') {
+                      btn.click();
+                      return;
+                    }
+                  }
+                  var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                  if (p && typeof p.nextVideo === 'function') {
+                    p.nextVideo();
+                  }
+                } catch (e) {}
+              }
+
+              function maybeResumeAutoNext(el) {
+                try {
+                  var c = window.__URAINADA_APK_CFG__;
+                  if (!el || !c || !c.bgKeep || window.__URAINADA_USER_PAUSED__) return;
+                  var now = Date.now();
+                  var inWindow = now < (window.__URAINADA_AUTONEXT_UNTIL__ || 0) || now < (window.__URAINADA_BG_UNTIL__ || 0);
+                  if (inWindow && el.paused && !el.ended && el.readyState >= 1) {
+                    el.__urainadaShouldPlay = true;
+                    el.play().catch(function(){});
+                    var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                    if (p && typeof p.playVideo === 'function' && !isAdShowing()) {
+                      try { p.playVideo(); } catch (e) {}
+                    }
+                  }
+                } catch (e) {}
+              }
+
               function hookEl(el) {
                 if (!el || el.__urainadaHooked) return;
                 el.__urainadaHooked = true;
                 if (!el.paused && !el.ended) el.__urainadaShouldPlay = true;
 
                 var reapply = function() {
-                  el.__urainadaShouldPlay = true;
+                  if (!isAdShowing()) {
+                    window.__URAINADA_USER_PAUSED__ = false;
+                    window.__URAINADA_ENDED_AT__ = 0;
+                    window.__URAINADA_AUTONEXT_KICKED__ = '';
+                    el.__urainadaShouldPlay = true;
+                  }
                   applyToEl(el);
                 };
                 el.addEventListener('play', reapply);
                 el.addEventListener('playing', reapply);
-                el.addEventListener('loadedmetadata', function() { applyToEl(el); });
-                el.addEventListener('durationchange', function() { applyToEl(el); });
-                el.addEventListener('ended', function() { el.__urainadaShouldPlay = false; });
+                var onTrackReady = function() {
+                  applyToEl(el);
+                  maybeResumeAutoNext(el);
+                };
+                el.addEventListener('loadedmetadata', onTrackReady);
+                el.addEventListener('loadeddata', onTrackReady);
+                el.addEventListener('canplay', onTrackReady);
+                el.addEventListener('durationchange', onTrackReady);
+
+                el.addEventListener('ended', function() {
+                  var c = window.__URAINADA_APK_CFG__;
+                  if (window.__URAINADA_LOOP_ONE__ && !isAdShowing()) {
+                    el.loop = true;
+                    el.__urainadaShouldPlay = true;
+                    try { el.currentTime = 0; } catch (e) {}
+                    el.play().catch(function(){});
+                    return;
+                  }
+                  if (c && c.bgKeep && !window.__URAINADA_USER_PAUSED__) {
+                    // Keep background auto-next alive for 20s so Mix/Playlist transitions smoothly when screen is off
+                    el.__urainadaShouldPlay = true;
+                    window.__URAINADA_AUTONEXT_UNTIL__ = Date.now() + 20000;
+                    window.__URAINADA_ENDED_AT__ = Date.now();
+                    setTimeout(function() {
+                      if (el.ended) tryAutoAdvanceEnded(el);
+                      else maybeResumeAutoNext(el);
+                    }, 2800);
+                  } else {
+                    el.__urainadaShouldPlay = false;
+                  }
+                });
 
                 el.addEventListener('pause', function() {
                   var c = window.__URAINADA_APK_CFG__;
                   var now = Date.now();
                   var userInitiated = (now - (window.__URAINADA_LAST_TAP__ || 0)) < 900;
-                  if (userInitiated || el.ended || !c || !c.bgKeep) {
+                  if (userInitiated) {
+                    window.__URAINADA_USER_PAUSED__ = true;
+                    window.__URAINADA_AUTONEXT_UNTIL__ = 0;
                     el.__urainadaShouldPlay = false;
                     return;
                   }
-                  if (el.__urainadaShouldPlay && now < (window.__URAINADA_BG_UNTIL__ || 0)) {
+                  if (el.ended || !c || !c.bgKeep || window.__URAINADA_USER_PAUSED__) {
+                    return;
+                  }
+                  var keepWindow = now < (window.__URAINADA_BG_UNTIL__ || 0) || now < (window.__URAINADA_AUTONEXT_UNTIL__ || 0);
+                  if (el.__urainadaShouldPlay && keepWindow) {
                     setTimeout(function() {
-                      if (el.__urainadaShouldPlay && el.paused && !el.ended) {
+                      if (el.__urainadaShouldPlay && !window.__URAINADA_USER_PAUSED__ && el.paused && !el.ended) {
                         el.play().catch(function(){});
                       }
                     }, 90);
@@ -2605,7 +2778,7 @@ class MainActivity : AppCompatActivity() {
 
                 el.addEventListener('ratechange', function() {
                   var c = window.__URAINADA_APK_CFG__;
-                  if (c && c.active && Math.abs(el.playbackRate - c.rate) > 0.01) {
+                  if (c && c.active && !isAdShowing() && Math.abs(el.playbackRate - c.rate) > 0.01) {
                     applyToEl(el);
                   }
                 });
@@ -2613,13 +2786,16 @@ class MainActivity : AppCompatActivity() {
 
               function pickActiveMediaEl() {
                 var nodes = document.querySelectorAll('video, audio');
-                var playing = null, loaded = null;
+                var playingAudible = null, playingAny = null, loaded = null;
                 for (var i = 0; i < nodes.length; i++) {
                   var n = nodes[i];
-                  if (!n.paused && !n.ended && n.readyState >= 1) { playing = n; break; }
+                  if (!n.paused && !n.ended && n.readyState >= 1) {
+                    if (!n.muted && n.volume > 0) { playingAudible = n; break; }
+                    if (!playingAny) playingAny = n;
+                  }
                   if (!loaded && (n.currentSrc || n.src) && (n.duration > 0 || n.readyState >= 1)) { loaded = n; }
                 }
-                var chosen = playing || window.__URAINADA_ACTIVE_EL__ || loaded;
+                var chosen = playingAudible || playingAny || window.__URAINADA_ACTIVE_EL__ || loaded;
                 if (chosen && document.contains(chosen)) { window.__URAINADA_ACTIVE_EL__ = chosen; return chosen; }
                 return loaded || null;
               }
@@ -2869,6 +3045,7 @@ class MainActivity : AppCompatActivity() {
 
               window.__URAINADA_REPORT_MEDIA__ = function(force) {
                 if (!window.UraiNadaBridge || !window.UraiNadaBridge.onMediaUpdate) return;
+                if (isAdShowing()) return;
                 var now = Date.now();
                 if (!force && (now - (window.__URAINADA_LAST_REP__ || 0)) < 1100) return;
                 window.__URAINADA_LAST_REP__ = now;
@@ -2901,6 +3078,16 @@ class MainActivity : AppCompatActivity() {
                     pageUrl: location.href
                   }));
                 } catch (e) {}
+              };
+
+              window.__URAINADA_CHECK_EMPTY__ = function() {
+                if (!window.UraiNadaBridge || !window.UraiNadaBridge.onMediaUpdate) return;
+                if (isAdShowing()) return;
+                var el = pickActiveMediaEl();
+                if (!el) {
+                  window.__URAINADA_HAD_MEDIA__ = false;
+                  window.UraiNadaBridge.onMediaUpdate(JSON.stringify({ hasMedia: false, isPlaying: false }));
+                }
               };
 
               function dismissYouTubeAutoMute() {
@@ -2950,20 +3137,28 @@ class MainActivity : AppCompatActivity() {
                   }
                   hookEl(el);
                   applyToEl(el);
+                  if (el.ended) tryAutoAdvanceEnded(el);
+                  else maybeResumeAutoNext(el);
                 }
                 dismissYouTubeAutoMute();
                 window.__URAINADA_REPORT_MEDIA__(false);
               }
+              window.__URAINADA_REAPPLY_FX__ = scanAll;
 
               if (!window.__URAINADA_OBS__) {
                 window.__URAINADA_OBS__ = true;
                 var obs = new MutationObserver(scanAll);
                 obs.observe(document.documentElement, { childList: true, subtree: true });
-                window.addEventListener('yt-navigate-finish', function() { setTimeout(function(){ scanAll(); window.__URAINADA_REPORT_MEDIA__(true); }, 300); });
+                window.addEventListener('yt-navigate-finish', function() {
+                  setTimeout(function(){
+                    scanAll();
+                    window.__URAINADA_REPORT_MEDIA__(true);
+                  }, 300);
+                });
                 setInterval(function() {
                   var c = window.__URAINADA_APK_CFG__;
                   dismissYouTubeAutoMute();
-                  if (c && c.active) scanAll();
+                  if (c && (c.active || c.bgKeep)) scanAll();
                   else if (window.__URAINADA_HAD_MEDIA__) window.__URAINADA_REPORT_MEDIA__(false);
                 }, 650);
               }
@@ -3063,10 +3258,11 @@ class MainActivity : AppCompatActivity() {
         val bgSubtle = Color.parseColor("#1E2128")
         val textMain = Color.parseColor("#F4F5F7")
 
+        val fxActive = state.enabled && state.hasAnyFx()
         tvMainStatus.text = when {
-            bubbleOn && state.enabled -> "Panel Mengambang ON · $target"
+            bubbleOn && fxActive -> "Panel Mengambang ON · $target"
             bubbleOn -> "Panel Mengambang ON · Pilih preset di bawah"
-            state.enabled -> target
+            fxActive -> target
             else -> "DSP Global siap · Pilih preset atau geser EQ"
         }
 

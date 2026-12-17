@@ -116,10 +116,11 @@ class FloatingFxService : Service() {
         }
 
         fun stopAll(context: Context) {
+            if (!isServiceRunning) return
             val intent = Intent(context, FloatingFxService::class.java).apply {
                 action = ACTION_STOP_ALL
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
         }
     }
 
@@ -154,6 +155,7 @@ class FloatingFxService : Service() {
     @Volatile
     private var artworkVersion: Int = 0
 
+    private var lastMetadataSignature: String? = null
     private var lastMediaNotifSignature: String? = null
     private var lastQuickSearchSignature: String? = null
 
@@ -161,6 +163,15 @@ class FloatingFxService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var receiverRegistered = false
     private var wakeLock: PowerManager.WakeLock? = null
+    private val releaseWakeLockRunnable = Runnable {
+        if (!stopping) {
+            val curMedia = BrowserMediaBridge.webMedia
+            val curState = FxRepository.getState()
+            if (!curMedia.isPlaying && !(curState.enabled && curState.hasAnyFx())) {
+                releaseWakeLock()
+            }
+        }
+    }
 
     @Volatile
     private var stopping = false
@@ -172,7 +183,7 @@ class FloatingFxService : Service() {
     private val stateListener: (FxState) -> Unit = { state ->
         if (!stopping) {
             AudioDspManager.applyState(state)
-            syncWakeLock(state)
+            syncWakeLock(state, BrowserMediaBridge.webMedia)
             mainHandler.post {
                 if (!stopping) {
                     val rawBmp = cachedRawArtworkBitmap
@@ -191,6 +202,7 @@ class FloatingFxService : Service() {
     private val mediaListener: (ActiveWebMedia) -> Unit = { media ->
         if (!stopping) {
             maybeLoadArtwork(media.artworkUrl)
+            syncWakeLock(FxRepository.getState(), media)
             mainHandler.post {
                 if (!stopping) {
                     val st = FxRepository.getState()
@@ -226,7 +238,7 @@ class FloatingFxService : Service() {
         }
 
         AudioDspManager.start(FxRepository.getState())
-        syncWakeLock(FxRepository.getState())
+        syncWakeLock(FxRepository.getState(), BrowserMediaBridge.webMedia)
         FxRepository.addListener(stateListener)
         BrowserMediaBridge.addListener(mediaListener)
         maybeLoadArtwork(BrowserMediaBridge.webMedia.artworkUrl)
@@ -294,9 +306,26 @@ class FloatingFxService : Service() {
         return START_STICKY
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        val st = FxRepository.getState()
+        val keepAliveForExternal = isBubbleVisible || (st.enabled && st.hasAnyFx())
+        if (!keepAliveForExternal) {
+            stopping = true
+            removeOverlayViews()
+            cancelQuickSearchNotification()
+            mediaSession?.isActive = false
+            releaseWakeLock()
+            AudioDspManager.stopAll()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
     override fun onDestroy() {
         stopping = true
         mainHandler.removeCallbacks(fadeBubbleRunnable)
+        mainHandler.removeCallbacks(releaseWakeLockRunnable)
         FxRepository.removeListener(stateListener)
         BrowserMediaBridge.removeListener(mediaListener)
         if (receiverRegistered) {
@@ -327,6 +356,10 @@ class FloatingFxService : Service() {
             }
 
             override fun onPause() {
+                BrowserMediaBridge.dispatchCommand(WebMediaCommand.Pause)
+            }
+
+            override fun onStop() {
                 BrowserMediaBridge.dispatchCommand(WebMediaCommand.Pause)
             }
 
@@ -492,9 +525,18 @@ class FloatingFxService : Service() {
 
     private fun screenMetrics(): DisplayMetrics = resources.displayMetrics
 
-    private fun syncWakeLock(state: FxState) {
-        if (state.backgroundPlay) {
+    private fun syncWakeLock(state: FxState, media: ActiveWebMedia = BrowserMediaBridge.webMedia) {
+        mainHandler.removeCallbacks(releaseWakeLockRunnable)
+        val activelyNeeded = state.backgroundPlay && (
+            media.isPlaying ||
+                (state.enabled && state.hasAnyFx())
+            )
+        if (activelyNeeded) {
             acquireWakeLock()
+        } else if (state.backgroundPlay && media.hasMedia) {
+            // Keep CPU awake briefly (25s) during track transition / auto-next, then release cleanly to save battery
+            acquireWakeLock()
+            mainHandler.postDelayed(releaseWakeLockRunnable, 25_000L)
         } else {
             releaseWakeLock()
         }
@@ -561,6 +603,7 @@ class FloatingFxService : Service() {
     private fun updateMediaSessionState(state: FxState, media: ActiveWebMedia) {
         val session = mediaSession ?: return
         if (!media.hasMedia) {
+            lastMetadataSignature = null
             session.isActive = false
             return
         }
@@ -568,17 +611,22 @@ class FloatingFxService : Service() {
         val appName = getString(R.string.app_name)
         val title = media.title.ifBlank { appName }
         val artist = media.artist.ifBlank { appName }
-        val metaBuilder = MediaMetadataCompat.Builder()
-            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
-        if (media.durationMs > 0L) {
-            metaBuilder.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, media.durationMs)
+        // Only send MediaMetadataCompat (including 480x480 cover bitmap) over Binder when track or artwork changes!
+        val metaSig = "$title|$artist|${media.durationMs}|$artworkVersion"
+        if (metaSig != lastMetadataSignature) {
+            lastMetadataSignature = metaSig
+            val metaBuilder = MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+            if (media.durationMs > 0L) {
+                metaBuilder.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, media.durationMs)
+            }
+            cachedArtworkBitmap?.let { bmp ->
+                metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bmp)
+                metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, bmp)
+            }
+            session.setMetadata(metaBuilder.build())
         }
-        cachedArtworkBitmap?.let { bmp ->
-            metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bmp)
-            metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, bmp)
-        }
-        session.setMetadata(metaBuilder.build())
 
         val pbState = if (media.isPlaying) {
             PlaybackStateCompat.STATE_PLAYING
@@ -704,7 +752,8 @@ class FloatingFxService : Service() {
     }
 
     private fun mediaNotifSignature(state: FxState, media: ActiveWebMedia): String {
-        return "${media.hasMedia}|${media.isPlaying}|${media.title}|${media.artist}|$artworkVersion|${media.loopOne}|${state.enabled}|$isBubbleVisible"
+        val fxOn = state.enabled && state.hasAnyFx()
+        return "${media.hasMedia}|${media.isPlaying}|${media.title}|${media.artist}|$artworkVersion|${media.loopOne}|$fxOn|$isBubbleVisible"
     }
 
     private fun syncNotifications(state: FxState, media: ActiveWebMedia, forceMediaNotif: Boolean = false) {
