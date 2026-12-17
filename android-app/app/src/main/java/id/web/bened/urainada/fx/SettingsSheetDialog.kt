@@ -142,7 +142,6 @@ object SettingsSheetDialog {
         lateinit var swAdBlock: SwitchCompat
         lateinit var tvNetValue: TextView
         var tvDownloadLocValue: TextView? = null
-        var tvEngineSubRef: TextView? = null
         var syncing = false
 
         fun addCategoryHeader(title: String, topDp: Int = 14) {
@@ -571,7 +570,7 @@ object SettingsSheetDialog {
             tvDownloadLocValue = locPair.second
             addDivider(groupStorage)
 
-            val engPair = addChevronRow(
+            addChevronRow(
                 groupStorage,
                 R.drawable.ic_reload,
                 "Perbarui Mesin Unduh",
@@ -591,7 +590,6 @@ object SettingsSheetDialog {
                     .setNegativeButton("Batal", null)
                     .show()
             }
-            tvEngineSubRef = engPair.second
             addDivider(groupStorage)
         }
 

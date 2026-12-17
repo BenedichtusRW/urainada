@@ -251,7 +251,7 @@ object DownloadHistoryStore {
             }
         } else {
             @Suppress("DEPRECATION")
-            val (baseDir, sub, label) = when {
+            val legacyTarget = when {
                 prefLoc == LOCATION_AUTO && isAudio -> Triple(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
                     "UraiNada",
@@ -276,6 +276,7 @@ object DownloadHistoryStore {
                     )
                 }
             }
+            val (baseDir, sub, label) = legacyTarget
             val targetDir = if (sub.isEmpty()) baseDir else File(baseDir, sub)
             if (!targetDir.exists()) targetDir.mkdirs()
 

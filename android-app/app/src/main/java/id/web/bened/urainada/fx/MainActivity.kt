@@ -2026,7 +2026,7 @@ class MainActivity : AppCompatActivity() {
                   if (el && isFinite(el.duration) && el.duration > 5) { el.currentTime = Math.max(0, el.duration - 0.5); }
                 })();
             """.trimIndent()
-            is WebMediaCommand.SearchInSite -> return
+            is WebMediaCommand.SearchInSite -> ""
             is WebMediaCommand.Previous -> """
                 (function(){
                   var el = window.__URAINADA_ACTIVE_EL__ || document.querySelector('video, audio');
@@ -2040,7 +2040,9 @@ class MainActivity : AppCompatActivity() {
                 })();
             """.trimIndent()
         }
-        webView.evaluateJavascript(js, null)
+        if (js.isNotEmpty()) {
+            webView.evaluateJavascript(js, null)
+        }
     }
 
     private fun isTikTokUrl(url: String?): Boolean {
@@ -2288,7 +2290,9 @@ class MainActivity : AppCompatActivity() {
               } catch (e) {}
             })();
         """.trimIndent()
-        webView.evaluateJavascript(js, null)
+        if (js.isNotEmpty()) {
+            webView.evaluateJavascript(js, null)
+        }
     }
 
     private fun buildContextSearchUrl(query: String, state: FxState): String {
@@ -2399,7 +2403,9 @@ class MainActivity : AppCompatActivity() {
               setTimeout(kick, 900);
             })();
         """.trimIndent()
-        webView.evaluateJavascript(js, null)
+        if (js.isNotEmpty()) {
+            webView.evaluateJavascript(js, null)
+        }
     }
 
     private fun pushStateToWebView(state: FxState) {
@@ -2831,7 +2837,9 @@ class MainActivity : AppCompatActivity() {
             })();
         """.trimIndent()
 
-        webView.evaluateJavascript(js, null)
+        if (js.isNotEmpty()) {
+            webView.evaluateJavascript(js, null)
+        }
     }
 
     private fun renderState(state: FxState) {
