@@ -1,10 +1,30 @@
 package id.web.bened.urainada.fx
 
+import java.net.URI
+import java.util.Locale
+
 /**
- * Thread-safe bridge connecting MainActivity's WebView media playback state & controls
- * with FloatingFxService (Lock Screen MediaSession, 5-button Media Card, and auto-detect
- * disabled/enabled tempo controls in the Floating Overlay Panel).
+ * Thread-safe bridge connecting MainActivity's WebView media playback state,
+ * active site context, and background controls with FloatingFxService & QuickSearchActivity.
  */
+enum class ActiveSiteKind(
+    val label: String,
+    val notifHint: String,
+    val supportsAutoPlay: Boolean
+) {
+    YT_MUSIC("YT Music", "Cari lagu di YT Music...", true),
+    YOUTUBE("YouTube", "Cari di YouTube...", true),
+    SOUNDCLOUD("SoundCloud", "Cari di SoundCloud...", true),
+    TIKTOK("TikTok", "Cari di TikTok...", false),
+    INSTAGRAM("Instagram", "Cari di Instagram...", false),
+    WEB("Google / Web", "Cari di Google atau situs...", false);
+
+    companion object {
+        fun fromName(raw: String?): ActiveSiteKind =
+            entries.firstOrNull { it.name == raw } ?: WEB
+    }
+}
+
 data class ActiveWebMedia(
     val hasMedia: Boolean = false,
     val isPlaying: Boolean = false,
@@ -26,12 +46,21 @@ sealed class WebMediaCommand {
     object Previous : WebMediaCommand()
     object ToggleLoopOne : WebMediaCommand()
     data class SeekTo(val positionMs: Long) : WebMediaCommand()
+    data class SearchInSite(
+        val query: String,
+        val site: ActiveSiteKind,
+        val autoPlayTop: Boolean
+    ) : WebMediaCommand()
 }
 
 object BrowserMediaBridge {
 
     @Volatile
     var webMedia: ActiveWebMedia = ActiveWebMedia()
+        private set
+
+    @Volatile
+    var currentBrowserUrl: String = ""
         private set
 
     @Volatile
@@ -58,8 +87,12 @@ object BrowserMediaBridge {
         commandHandler = handler
     }
 
-    fun dispatchCommand(cmd: WebMediaCommand) {
-        commandHandler?.invoke(cmd)
+    fun hasCommandHandler(): Boolean = commandHandler != null
+
+    fun dispatchCommand(cmd: WebMediaCommand): Boolean {
+        val h = commandHandler ?: return false
+        h.invoke(cmd)
+        return true
     }
 
     fun setAppForeground(foreground: Boolean) {
@@ -68,8 +101,37 @@ object BrowserMediaBridge {
         notifyListeners()
     }
 
+    fun updateBrowserUrl(url: String) {
+        val clean = url.trim()
+        if (clean.isEmpty() || clean == currentBrowserUrl) return
+        val prevSite = detectActiveSite()
+        currentBrowserUrl = clean
+        val nextSite = detectActiveSite()
+        if (prevSite != nextSite) {
+            notifyListeners()
+        }
+    }
+
+    fun detectActiveSite(explicitUrl: String? = null): ActiveSiteKind {
+        val candidate = explicitUrl?.takeIf { it.isNotBlank() }
+            ?: currentBrowserUrl.takeIf { it.isNotBlank() }
+            ?: webMedia.pageUrl
+        val host = runCatching { URI(candidate).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+        return when {
+            host == "music.youtube.com" -> ActiveSiteKind.YT_MUSIC
+            host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" -> ActiveSiteKind.YOUTUBE
+            host == "soundcloud.com" || host.endsWith(".soundcloud.com") -> ActiveSiteKind.SOUNDCLOUD
+            host == "tiktok.com" || host.endsWith(".tiktok.com") -> ActiveSiteKind.TIKTOK
+            host == "instagram.com" || host.endsWith(".instagram.com") -> ActiveSiteKind.INSTAGRAM
+            else -> ActiveSiteKind.WEB
+        }
+    }
+
     fun updateWebMedia(next: ActiveWebMedia) {
         webMedia = next
+        if (next.pageUrl.isNotBlank() && currentBrowserUrl.isBlank()) {
+            currentBrowserUrl = next.pageUrl
+        }
         notifyListeners()
     }
 

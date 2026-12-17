@@ -2,6 +2,7 @@ package id.web.bened.urainada.fx
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Dialog
 import android.app.DownloadManager
 import android.content.ClipboardManager
 import android.content.Context
@@ -12,6 +13,7 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -25,6 +27,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
@@ -40,8 +43,10 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -72,6 +77,8 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_OPEN_BROWSER = "id.web.bened.urainada.OPEN_BROWSER"
         const val EXTRA_FOCUS_SEARCH = "id.web.bened.urainada.FOCUS_SEARCH"
         const val EXTRA_SEARCH_QUERY = "id.web.bened.urainada.SEARCH_QUERY"
+        const val EXTRA_SEARCH_SITE = "id.web.bened.urainada.SEARCH_SITE"
+        const val EXTRA_AUTO_PLAY_TOP = "id.web.bened.urainada.AUTO_PLAY_TOP"
 
         @Volatile
         private var introPlayedThisProcess = false
@@ -79,7 +86,7 @@ class MainActivity : AppCompatActivity() {
         private const val URL_YT_MUSIC = "https://music.youtube.com/"
         private const val URL_YOUTUBE = "https://m.youtube.com/"
         private const val URL_SOUNDCLOUD = "https://m.soundcloud.com/"
-        private const val URL_URAINADA = "https://urainada.bened.web.id/"
+        private const val URL_GOOGLE = "https://www.google.com/"
 
         private const val UA_MOBILE_CLEAN =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -131,6 +138,7 @@ class MainActivity : AppCompatActivity() {
 
     // Browser Screen Controls
     private lateinit var brandIntroOverlay: BrandIntroOverlayView
+    private lateinit var fullscreenWebContainer: FrameLayout
     private lateinit var browserChromeContainer: View
     private lateinit var btnToggleBrowserBars: ImageView
     private lateinit var btnRestoreBrowserBars: TextView
@@ -141,7 +149,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bmYtMusic: TextView
     private lateinit var bmYouTube: TextView
     private lateinit var bmSoundCloud: TextView
-    private lateinit var bmUraiNadaWeb: TextView
+    private lateinit var bmGoogle: TextView
     private lateinit var badgeNetworkActive: TextView
     private lateinit var etUrlBar: EditText
     private lateinit var webProgress: ProgressBar
@@ -156,7 +164,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var downloadsColLeft: LinearLayout
     private lateinit var downloadsColRight: LinearLayout
     private lateinit var etDownloadUrl: EditText
-    private lateinit var btnDlPasteClipboard: TextView
+    private lateinit var btnDlPasteClipboard: ImageView
     private lateinit var btnDlAnalyze: TextView
     private lateinit var cardActiveDownload: View
     private lateinit var tvActiveDlTitle: TextView
@@ -165,7 +173,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvActiveDlStage: TextView
     private lateinit var tvActiveDlDetail: TextView
     private lateinit var tvHistoryCount: TextView
-    private lateinit var btnClearDlHistory: TextView
+    private lateinit var tvHistoryFolderPath: TextView
+    private lateinit var btnOpenDlFolder: ImageView
+    private lateinit var btnClearDlHistory: ImageView
     private lateinit var tvHistoryEmpty: TextView
     private lateinit var downloadHistoryContainer: LinearLayout
 
@@ -177,6 +187,10 @@ class MainActivity : AppCompatActivity() {
     private var pendingQuickSearchAfterNotifPerm = false
     private var notifPermRequestedOnce = false
     private var usingTikTokDesktopUa = false
+    private var pendingAutoPlayTopSite: ActiveSiteKind? = null
+    private var pendingAutoPlayDeadlineMs: Long = 0L
+    private var customFullscreenView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
 
     @Volatile
@@ -549,6 +563,7 @@ class MainActivity : AppCompatActivity() {
         brandIntroOverlay = findViewById(R.id.brandIntroOverlay)
         browserChromeContainer = findViewById(R.id.browserChromeContainer)
         btnToggleBrowserBars = findViewById(R.id.btnToggleBrowserBars)
+        fullscreenWebContainer = findViewById(R.id.fullscreenWebContainer)
         btnRestoreBrowserBars = findViewById(R.id.btnRestoreBrowserBars)
         fabBrowserDownload = findViewById(R.id.fabBrowserDownload)
         btnSearchScope = findViewById(R.id.btnSearchScope)
@@ -557,7 +572,7 @@ class MainActivity : AppCompatActivity() {
         bmYtMusic = findViewById(R.id.bmYtMusic)
         bmYouTube = findViewById(R.id.bmYouTube)
         bmSoundCloud = findViewById(R.id.bmSoundCloud)
-        bmUraiNadaWeb = findViewById(R.id.bmUraiNadaWeb)
+        bmGoogle = findViewById(R.id.bmGoogle)
         badgeNetworkActive = findViewById(R.id.badgeNetworkActive)
         etUrlBar = findViewById(R.id.etUrlBar)
         webProgress = findViewById(R.id.webProgress)
@@ -579,6 +594,8 @@ class MainActivity : AppCompatActivity() {
         tvActiveDlStage = findViewById(R.id.tvActiveDlStage)
         tvActiveDlDetail = findViewById(R.id.tvActiveDlDetail)
         tvHistoryCount = findViewById(R.id.tvHistoryCount)
+        tvHistoryFolderPath = findViewById(R.id.tvHistoryFolderPath)
+        btnOpenDlFolder = findViewById(R.id.btnOpenDlFolder)
         btnClearDlHistory = findViewById(R.id.btnClearDlHistory)
         tvHistoryEmpty = findViewById(R.id.tvHistoryEmpty)
         downloadHistoryContainer = findViewById(R.id.downloadHistoryContainer)
@@ -699,9 +716,15 @@ class MainActivity : AppCompatActivity() {
             val scUrl = if (FxRepository.getState().desktopMode) "https://soundcloud.com/" else URL_SOUNDCLOUD
             loadUrlInBrowser(scUrl)
         }
-        bmUraiNadaWeb.setOnClickListener { loadUrlInBrowser(URL_URAINADA) }
+        bmGoogle.setOnClickListener { loadUrlInBrowser(URL_GOOGLE) }
 
         // Pro Unduhan Tab Controls
+        btnOpenDlFolder.setOnClickListener {
+            DownloadHistoryStore.openDownloadFolder(this)
+        }
+        tvHistoryFolderPath.setOnClickListener {
+            DownloadHistoryStore.openDownloadFolder(this)
+        }
         btnDlPasteClipboard.setOnClickListener {
             val clipText = readClipboardText()
             if (clipText.isNullOrBlank()) {
@@ -735,10 +758,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnClearDlHistory.setOnClickListener {
+            val loc = DownloadHistoryStore.displayLocationLabel(FxRepository.getState().downloadLocation)
             AlertDialog.Builder(this)
-                .setTitle("Hapus Daftar Riwayat?")
-                .setMessage("File yang sudah tersimpan di folder Download/UraiNada tetap aman di HP.")
-                .setPositiveButton("Hapus Daftar") { _, _ ->
+                .setTitle("Bersihkan Daftar Riwayat?")
+                .setMessage("File yang sudah tersimpan di $loc tetap aman di HP.")
+                .setPositiveButton("Bersihkan") { _, _ ->
                     DownloadHistoryStore.clearHistory(this)
                     renderDownloadHistory()
                 }
@@ -828,8 +852,22 @@ class MainActivity : AppCompatActivity() {
             onToggleQuickSearchNotif = { next ->
                 handleToggleQuickSearchNotif(next)
             },
+            onToggleAdBlock = { next ->
+                FxRepository.update(this) { it.copy(adBlockEnabled = next) }
+                if (browserLoadedOnce) {
+                    webView.reload()
+                }
+                Toast.makeText(
+                    this,
+                    if (next) "Blokir Iklan (AdBlock) aktif." else "Blokir Iklan dimatikan.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
             onOpenNetworkSettings = {
                 openNetworkBypassDialog()
+            },
+            onDownloadLocationChanged = { _ ->
+                if (downloader.isAvailable) renderDownloadHistory()
             },
             onUpdateEngine = { nightly ->
                 triggerEngineUpdate(nightly = nightly)
@@ -857,10 +895,18 @@ class MainActivity : AppCompatActivity() {
         val searchQuery = intent.getStringExtra(EXTRA_SEARCH_QUERY)?.trim().orEmpty()
         val focusSearch = intent.getBooleanExtra(EXTRA_FOCUS_SEARCH, false)
         if (searchQuery.isNotEmpty()) {
+            val siteName = intent.getStringExtra(EXTRA_SEARCH_SITE)
+            val autoPlayTop = intent.getBooleanExtra(EXTRA_AUTO_PLAY_TOP, false)
             intent.removeExtra(EXTRA_SEARCH_QUERY)
+            intent.removeExtra(EXTRA_SEARCH_SITE)
+            intent.removeExtra(EXTRA_AUTO_PLAY_TOP)
             intent.removeExtra(EXTRA_OPEN_BROWSER)
             selectTab(0)
-            navigateFromInput(searchQuery)
+            if (siteName != null) {
+                performContextualSearch(searchQuery, ActiveSiteKind.fromName(siteName), autoPlayTop)
+            } else {
+                navigateFromInput(searchQuery)
+            }
             return
         }
         if (focusSearch) {
@@ -1018,6 +1064,91 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun openDownloadOptionsSheet(analysis: MediaAnalysis) {
+        if (isFinishing || isDestroyed) return
+        DownloadSheetDialog(
+            context = this,
+            analysis = analysis,
+            currentFxState = FxRepository.getState()
+        ) { option, videoContainer, applyFx, fxState, fxLabel ->
+            runWithStoragePermission {
+                startDownloadJob(
+                    analysis = analysis,
+                    option = option,
+                    videoContainer = videoContainer,
+                    applyFx = applyFx,
+                    fxState = fxState,
+                    fxLabel = fxLabel
+                )
+            }
+        }.show()
+    }
+
+    private fun buildFluteLoadingDialog(onCancel: () -> Unit): Dialog {
+        val d = resources.displayMetrics.density
+        fun dp(v: Int): Int = (v * d).toInt()
+        val pal = FxRepository.getState().palette
+
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setCancelable(true)
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnCancelListener { onCancel() }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(Color.parseColor("#16181D"))
+                setStroke(dp(1), Color.parseColor("#2A2F3A"))
+            }
+            setPadding(dp(24), dp(20), dp(24), dp(16))
+        }
+
+        val fluteView = FluteLoadingView(this).apply {
+            setAccentColor(pal.accentTextColor)
+            layoutParams = LinearLayout.LayoutParams(dp(186), dp(82))
+        }
+        card.addView(fluteView)
+
+        card.addView(TextView(this).apply {
+            text = "Tunggu sebentar..."
+            setTextColor(Color.parseColor("#F4F5F7"))
+            textSize = 13.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        })
+
+        card.addView(TextView(this).apply {
+            text = "Batal"
+            setTextColor(Color.parseColor("#9CA3AF"))
+            textSize = 11.5f
+            setPadding(dp(18), dp(6), dp(18), dp(6))
+            background = makePillBg(Color.parseColor("#1E2128"), Color.parseColor("#2E3440"), 10)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(14) }
+            setOnClickListener {
+                onCancel()
+                dialog.dismiss()
+            }
+        })
+
+        dialog.setContentView(card)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(dp(260), ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        return dialog
+    }
+
     private fun startAnalyzeAndShowSheet(rawUrl: String, pageScan: PageScanResult?) {
         if (!downloader.isAvailable) return
         val extracted = DownloadFormatUtils.extractFirstHttpUrl(rawUrl)
@@ -1030,11 +1161,14 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val loadingDialog = AlertDialog.Builder(this)
-            .setTitle("Menganalisa Tautan")
-            .setMessage("Mengambil daftar format Audio & Video beserta perkiraan ukuran MB...")
-            .setCancelable(false)
-            .create()
+        // Instant 0ms open if this exact URL was already analyzed recently
+        downloader.peekCachedAnalysis(extracted)?.let { cached ->
+            openDownloadOptionsSheet(cached)
+            return
+        }
+
+        val cancelled = AtomicBoolean(false)
+        val loadingDialog = buildFluteLoadingDialog { cancelled.set(true) }
         loadingDialog.show()
 
         analysisExecutor.execute {
@@ -1042,29 +1176,14 @@ class MainActivity : AppCompatActivity() {
                 val analysis = downloader.analyzeUrl(applicationContext, extracted)
                 runOnUiThread {
                     if (loadingDialog.isShowing) loadingDialog.dismiss()
-                    if (isFinishing || isDestroyed) return@runOnUiThread
-                    DownloadSheetDialog(
-                        context = this,
-                        analysis = analysis,
-                        currentFxState = FxRepository.getState()
-                    ) { option, videoContainer, applyFx, fxState, fxLabel ->
-                        runWithStoragePermission {
-                            startDownloadJob(
-                                analysis = analysis,
-                                option = option,
-                                videoContainer = videoContainer,
-                                applyFx = applyFx,
-                                fxState = fxState,
-                                fxLabel = fxLabel
-                            )
-                        }
-                    }.show()
+                    if (cancelled.get() || isFinishing || isDestroyed) return@runOnUiThread
+                    openDownloadOptionsSheet(analysis)
                 }
             } catch (e: Throwable) {
                 val cleanErr = formatThrowableDetail(e, 220)
                 runOnUiThread {
                     if (loadingDialog.isShowing) loadingDialog.dismiss()
-                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (cancelled.get() || isFinishing || isDestroyed) return@runOnUiThread
 
                     AlertDialog.Builder(this)
                         .setTitle("Gagal Menganalisa Tautan")
@@ -1107,6 +1226,7 @@ class MainActivity : AppCompatActivity() {
 
         cardActiveDownload.visibility = View.VISIBLE
         tvActiveDlTitle.text = pageTitle
+        pbActiveDl.isIndeterminate = false
         pbActiveDl.progress = 3
         tvActiveDlStage.text = "Menghubungkan stream media..."
         tvActiveDlDetail.text = "3%"
@@ -1146,6 +1266,7 @@ class MainActivity : AppCompatActivity() {
                 val cancelled = e is InterruptedException || activeCustomCancelFlag.get()
                 val msg = if (cancelled) "Unduhan dibatalkan." else "Gagal mengunduh stream: ${formatThrowableDetail(e, 140)}"
                 runOnUiThread {
+                    pbActiveDl.isIndeterminate = false
                     activeDownloadJobId = null
                     cardActiveDownload.visibility = View.GONE
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -1179,9 +1300,9 @@ class MainActivity : AppCompatActivity() {
 
         cardActiveDownload.visibility = View.VISIBLE
         tvActiveDlTitle.text = analysis.title
-        pbActiveDl.progress = 2
-        tvActiveDlStage.text = "Menyiapkan unduhan..."
-        tvActiveDlDetail.text = "2%"
+        pbActiveDl.isIndeterminate = true
+        tvActiveDlStage.text = "Menyiapkan stream media..."
+        tvActiveDlDetail.text = option.qualityLabel
 
         FloatingFxService.startAudioKeepAlive(this)
 
@@ -1198,12 +1319,20 @@ class MainActivity : AppCompatActivity() {
                     jobId = jobId
                 ) { pct, stage, detail ->
                     runOnUiThread {
-                        pbActiveDl.progress = pct.coerceIn(0, 100)
-                        tvActiveDlStage.text = stage
-                        tvActiveDlDetail.text = if (detail.isNotBlank()) "$pct% · $detail" else "$pct%"
+                        if (pct < 0) {
+                            pbActiveDl.isIndeterminate = true
+                            tvActiveDlStage.text = stage
+                            tvActiveDlDetail.text = detail.ifBlank { "Menyiapkan..." }
+                        } else {
+                            pbActiveDl.isIndeterminate = false
+                            pbActiveDl.progress = pct.coerceIn(0, 100)
+                            tvActiveDlStage.text = stage
+                            tvActiveDlDetail.text = if (detail.isNotBlank()) "$pct% · $detail" else "$pct%"
+                        }
                     }
                 }
                 runOnUiThread {
+                    pbActiveDl.isIndeterminate = false
                     activeDownloadJobId = null
                     cardActiveDownload.visibility = View.GONE
                     renderDownloadHistory()
@@ -1221,6 +1350,7 @@ class MainActivity : AppCompatActivity() {
                     "Unduhan gagal: ${formatThrowableDetail(e, 160)}"
                 }
                 runOnUiThread {
+                    pbActiveDl.isIndeterminate = false
                     activeDownloadJobId = null
                     cardActiveDownload.visibility = View.GONE
                     Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -1231,9 +1361,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderDownloadHistory() {
         if (!downloader.isAvailable) return
-        val pal = FxRepository.getState().palette
+        val state = FxRepository.getState()
+        val pal = state.palette
         val records = DownloadHistoryStore.getAll(this)
-        tvHistoryCount.text = "Riwayat (${records.size}) · Download/UraiNada"
+        tvHistoryCount.text = "Unduhan (${records.size})"
+        tvHistoryFolderPath.text = DownloadHistoryStore.displayLocationLabel(state.downloadLocation)
+        btnOpenDlFolder.imageTintList = ColorStateList.valueOf(pal.accentTextColor)
+        btnClearDlHistory.imageTintList = ColorStateList.valueOf(Color.parseColor("#F87171"))
+        btnDlPasteClipboard.imageTintList = ColorStateList.valueOf(Color.parseColor("#9CA3AF"))
+
         val dlTabLabel = if (records.isEmpty()) "Unduhan" else "Unduh (${records.size})"
         tvNavDownloads.text = dlTabLabel
         landTabDownloads.text = dlTabLabel
@@ -1241,142 +1377,122 @@ class MainActivity : AppCompatActivity() {
         tvHistoryEmpty.visibility = if (records.isEmpty()) View.VISIBLE else View.GONE
 
         downloadHistoryContainer.removeAllViews()
-        val dateFmt = SimpleDateFormat("dd MMM HH:mm", Locale.getDefault())
-        val border = Color.parseColor("#252932")
-        val cardBg = Color.parseColor("#0E0F12")
-        val subtle = Color.parseColor("#1E2128")
+        val dateFmt = SimpleDateFormat("dd MMM", Locale.getDefault())
         val textMain = Color.parseColor("#F4F5F7")
         val textMuted = Color.parseColor("#9CA3AF")
+        val dividerColor = Color.parseColor("#1D212A")
 
-        for (rec in records) {
-            val item = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = makePillBg(cardBg, border, 10)
-                setPadding(dp(10), dp(9), dp(10), dp(9))
+        records.forEachIndexed { idx, rec ->
+            val isVideo = rec.mimeType.startsWith("video/", ignoreCase = true)
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(2), dp(11), dp(2), dp(11))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(7)
-                }
+                )
+                setOnClickListener { openDownloadedRecord(rec) }
             }
 
-            val tvTitle = TextView(this).apply {
+            // Left: Clean 42dp rounded media-type thumbnail icon
+            val iconFill = if (isVideo) Color.parseColor("#2410B981") else pal.accentSoftColor
+            val iconTint = if (isVideo) Color.parseColor("#10B981") else pal.accentTextColor
+            val ivType = ImageView(this).apply {
+                setImageResource(if (isVideo) R.drawable.ic_video_file else R.drawable.ic_music_note)
+                imageTintList = ColorStateList.valueOf(iconTint)
+                background = makePillBg(iconFill, Color.TRANSPARENT, 11)
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                layoutParams = LinearLayout.LayoutParams(dp(42), dp(42)).apply {
+                    marginEnd = dp(12)
+                }
+            }
+            row.addView(ivType)
+
+            // Center: Clean 2-line title + compact single metadata line
+            val infoCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(6)
+                }
+            }
+            infoCol.addView(TextView(this).apply {
                 text = rec.title
                 setTextColor(textMain)
-                textSize = 11.5f
+                textSize = 13f
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
-            }
-            item.addView(tvTitle)
+            })
 
-            val metaRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = dp(4)
-                }
-            }
+            val parts = ArrayList<String>()
+            if (rec.formatBadge.isNotBlank()) parts.add(rec.formatBadge)
+            if (rec.fxSummary.isNotBlank() && rec.fxSummary != "Asli") parts.add(rec.fxSummary)
+            parts.add(DownloadFormatUtils.formatExactBytes(rec.sizeBytes))
+            if (rec.timestampMs > 0L) parts.add(dateFmt.format(Date(rec.timestampMs)))
 
-            val badgeFmt = TextView(this).apply {
-                text = rec.formatBadge
-                setTextColor(pal.accentTextColor)
-                textSize = 9.5f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                background = makePillBg(pal.accentSoftColor, pal.accentColor, 6)
-                setPadding(dp(6), dp(2), dp(6), dp(2))
-            }
-            metaRow.addView(badgeFmt)
-
-            val badgeFx = TextView(this).apply {
-                text = rec.fxSummary
-                setTextColor(if (rec.fxSummary == "Asli") textMuted else Color.parseColor("#10B981"))
-                textSize = 9.5f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                background = makePillBg(subtle, border, 6)
-                setPadding(dp(6), dp(2), dp(6), dp(2))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginStart = dp(5)
-                }
-            }
-            metaRow.addView(badgeFx)
-
-            val tvSizeDate = TextView(this).apply {
-                val dateLabel = if (rec.timestampMs > 0L) dateFmt.format(Date(rec.timestampMs)) else ""
-                text = "${DownloadFormatUtils.formatExactBytes(rec.sizeBytes)} · $dateLabel"
+            infoCol.addView(TextView(this).apply {
+                text = parts.joinToString(" · ")
                 setTextColor(textMuted)
-                textSize = 9.5f
+                textSize = 11f
                 setSingleLine(true)
                 ellipsize = TextUtils.TruncateAt.END
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = dp(6)
-                }
-            }
-            metaRow.addView(tvSizeDate)
-            item.addView(metaRow)
-
-            val tvPath = TextView(this).apply {
-                text = "${rec.savedPathLabel}/${rec.fileName}"
-                setTextColor(Color.parseColor("#6B7280"))
-                textSize = 9f
-                setSingleLine(true)
-                ellipsize = TextUtils.TruncateAt.MIDDLE
-                setPadding(0, dp(3), 0, 0)
-            }
-            item.addView(tvPath)
-
-            val actionRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = dp(7)
+                ).apply { topMargin = dp(3) }
+            })
+            row.addView(infoCol)
+
+            // Right 1: Quick Folder icon (opens exact storage folder on phone)
+            val btnFolder = ImageView(this).apply {
+                setImageResource(R.drawable.ic_folder)
+                imageTintList = ColorStateList.valueOf(textMuted)
+                contentDescription = "Buka Folder"
+                setPadding(dp(7), dp(7), dp(7), dp(7))
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+                setOnClickListener {
+                    DownloadHistoryStore.openDownloadFolder(this@MainActivity, rec.savedPathLabel)
                 }
             }
+            row.addView(btnFolder)
 
-            fun makeActionBtn(label: String, textColor: Int, fill: Int, stroke: Int, onClick: () -> Unit): TextView {
-                return TextView(this).apply {
-                    text = label
-                    setTextColor(textColor)
-                    textSize = 10f
-                    setTypeface(null, android.graphics.Typeface.BOLD)
-                    gravity = Gravity.CENTER
-                    background = makePillBg(fill, stroke, 7)
-                    setPadding(dp(10), dp(5), dp(10), dp(5))
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    setOnClickListener { onClick() }
+            // Right 2: Subtle overflow menu (Putar / Buka Folder / Bagikan / Hapus)
+            val btnMore = ImageView(this).apply {
+                setImageResource(R.drawable.ic_more_vert)
+                imageTintList = ColorStateList.valueOf(textMuted)
+                contentDescription = "Opsi File"
+                setPadding(dp(7), dp(7), dp(7), dp(7))
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+                setOnClickListener { anchor ->
+                    val popup = PopupMenu(this@MainActivity, anchor)
+                    popup.menu.add(0, 1, 0, "Putar / Buka")
+                    popup.menu.add(0, 2, 1, "Buka Folder (${rec.savedPathLabel})")
+                    popup.menu.add(0, 3, 2, "Bagikan")
+                    popup.menu.add(0, 4, 3, "Hapus")
+                    popup.setOnMenuItemClickListener { item ->
+                        when (item.itemId) {
+                            1 -> openDownloadedRecord(rec)
+                            2 -> DownloadHistoryStore.openDownloadFolder(this@MainActivity, rec.savedPathLabel)
+                            3 -> shareDownloadedRecord(rec)
+                            4 -> promptDeleteRecord(rec)
+                        }
+                        true
+                    }
+                    popup.show()
                 }
             }
+            row.addView(btnMore)
 
-            val openLabel = if (rec.mimeType.startsWith("image/")) "Buka" else "Putar"
-            val btnPlay = makeActionBtn(openLabel, Color.WHITE, pal.accentColor, pal.accentColor) {
-                openDownloadedRecord(rec)
+            downloadHistoryContainer.addView(row)
+            if (idx < records.lastIndex) {
+                downloadHistoryContainer.addView(View(this).apply {
+                    setBackgroundColor(dividerColor)
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                        marginStart = dp(54)
+                    }
+                })
             }
-            val btnShare = makeActionBtn("Bagikan", textMain, subtle, border) {
-                shareDownloadedRecord(rec)
-            }.apply {
-                (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
-            }
-            val btnDelete = makeActionBtn("Hapus", Color.parseColor("#F87171"), subtle, border) {
-                promptDeleteRecord(rec)
-            }.apply {
-                (layoutParams as LinearLayout.LayoutParams).marginStart = dp(6)
-            }
-
-            actionRow.addView(btnPlay)
-            actionRow.addView(btnShare)
-            actionRow.addView(btnDelete)
-            item.addView(actionRow)
-
-            downloadHistoryContainer.addView(item)
         }
     }
 
@@ -1426,10 +1542,30 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun exitWebFullscreen() {
+        val view = customFullscreenView ?: return
+        runCatching { fullscreenWebContainer.removeView(view) }
+        fullscreenWebContainer.visibility = View.GONE
+        customFullscreenView = null
+        val cb = customViewCallback
+        customViewCallback = null
+        runCatching { cb?.onCustomViewHidden() }
+
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.show(WindowInsetsCompat.Type.systemBars())
+        requestedOrientation = if (FxRepository.getState().landscapeMode) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (activeTab == 0 && webView.canGoBack()) {
+                if (customFullscreenView != null) {
+                    exitWebFullscreen()
+                } else if (activeTab == 0 && webView.canGoBack()) {
                     webView.goBack()
                 } else if (activeTab != 0) {
                     selectTab(0)
@@ -1686,7 +1822,155 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun performContextualSearch(query: String, site: ActiveSiteKind, autoPlayTop: Boolean) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        val state = FxRepository.getState()
+        val encoded = URLEncoder.encode(trimmed, "UTF-8")
+
+        val extracted = DownloadFormatUtils.extractFirstHttpUrl(trimmed)
+        val looksLikeDomain = !trimmed.contains(' ') &&
+            trimmed.contains('.') &&
+            !trimmed.startsWith('.') &&
+            !trimmed.endsWith('.')
+
+        val rawTarget = if (site == ActiveSiteKind.WEB) {
+            when {
+                extracted != null -> extracted
+                looksLikeDomain -> "https://$trimmed"
+                else -> "https://www.google.com/search?q=$encoded"
+            }
+        } else {
+            when (site) {
+                ActiveSiteKind.YT_MUSIC -> "https://music.youtube.com/search?q=$encoded"
+                ActiveSiteKind.YOUTUBE -> "https://m.youtube.com/results?search_query=$encoded"
+                ActiveSiteKind.SOUNDCLOUD -> "https://m.soundcloud.com/search?q=$encoded"
+                ActiveSiteKind.TIKTOK -> "https://www.tiktok.com/search?q=$encoded"
+                ActiveSiteKind.INSTAGRAM -> "https://www.instagram.com/explore/search/keyword/?q=$encoded"
+                ActiveSiteKind.WEB -> "https://www.google.com/search?q=$encoded"
+            }
+        }
+
+        if (autoPlayTop && site.supportsAutoPlay) {
+            pendingAutoPlayTopSite = site
+            pendingAutoPlayDeadlineMs = System.currentTimeMillis() + 15_000L
+        } else {
+            pendingAutoPlayTopSite = null
+            pendingAutoPlayDeadlineMs = 0L
+        }
+
+        val finalTarget = rewriteUrlForDesktopMode(rawTarget, state.desktopMode)
+        loadUrlInBrowser(finalTarget)
+    }
+
+    private fun maybeTriggerAutoPlayTop(url: String?) {
+        val site = pendingAutoPlayTopSite ?: return
+        if (System.currentTimeMillis() > pendingAutoPlayDeadlineMs) {
+            pendingAutoPlayTopSite = null
+            return
+        }
+        val curUrl = url.orEmpty().lowercase(Locale.US)
+        if (curUrl.contains("/watch?v=") || curUrl.contains("/shorts/")) {
+            pendingAutoPlayTopSite = null
+            val kickJs = """
+                (function() {
+                  var tries = 0;
+                  var timer = setInterval(function() {
+                    tries++;
+                    var el = document.querySelector('video, audio');
+                    if (el) {
+                      el.__urainadaShouldPlay = true;
+                      el.play().catch(function(){});
+                      if (!el.paused) {
+                        clearInterval(timer);
+                        if (window.__URAINADA_REPORT_MEDIA__) window.__URAINADA_REPORT_MEDIA__(true);
+                      }
+                    }
+                    if (tries >= 16) clearInterval(timer);
+                  }, 350);
+                })();
+            """.trimIndent()
+            webView.evaluateJavascript(kickJs, null)
+            return
+        }
+
+        val siteKey = site.name
+        val autoClickJs = """
+            (function() {
+              if (window.__URAINADA_AUTOPLAY_RUNNING__) return;
+              window.__URAINADA_AUTOPLAY_RUNNING__ = true;
+              var siteKey = "$siteKey";
+              var attempts = 0;
+              function isAdContainer(node) {
+                return !!(node && node.closest && node.closest('ytm-promoted-video-renderer, ytm-promoted-sparkles-web-renderer, ytd-ad-slot-renderer, ytd-promoted-sparkles-web-renderer'));
+              }
+              function tryPlayTop() {
+                attempts++;
+                try {
+                  if (siteKey === 'YT_MUSIC') {
+                    var playBtns = document.querySelectorAll(
+                      'ytmusic-card-shelf-renderer ytmusic-play-button-renderer, ytmusic-card-shelf-renderer #play-button, ytmusic-responsive-list-item-renderer ytmusic-play-button-renderer'
+                    );
+                    for (var i = 0; i < playBtns.length; i++) {
+                      var b = playBtns[i];
+                      if (b && b.offsetParent !== null && !isAdContainer(b)) {
+                        b.click();
+                        var inner = b.querySelector('button, tp-yt-paper-icon-button, .icon');
+                        if (inner) inner.click();
+                        window.__URAINADA_AUTOPLAY_RUNNING__ = false;
+                        return true;
+                      }
+                    }
+                    var ymLinks = document.querySelectorAll('a[href*="watch?v="]');
+                    for (var j = 0; j < ymLinks.length; j++) {
+                      if (!isAdContainer(ymLinks[j])) {
+                        ymLinks[j].click();
+                        window.__URAINADA_AUTOPLAY_RUNNING__ = false;
+                        return true;
+                      }
+                    }
+                  } else if (siteKey === 'YOUTUBE') {
+                    var ytLinks = document.querySelectorAll(
+                      'ytm-video-with-context-renderer a[href*="/watch?v="], ytd-video-renderer a#video-title[href*="/watch?v="], a[href*="/watch?v="]'
+                    );
+                    for (var k = 0; k < ytLinks.length; k++) {
+                      var a = ytLinks[k];
+                      if (a && a.href && !isAdContainer(a)) {
+                        window.__URAINADA_AUTOPLAY_RUNNING__ = false;
+                        location.href = a.href;
+                        return true;
+                      }
+                    }
+                  } else if (siteKey === 'SOUNDCLOUD') {
+                    var scBtn = document.querySelector('.sc-button-play, button[aria-label*="Play"], a.soundTitle__title');
+                    if (scBtn) {
+                      scBtn.click();
+                      window.__URAINADA_AUTOPLAY_RUNNING__ = false;
+                      return true;
+                    }
+                  }
+                } catch (e) {}
+                if (attempts >= 24) {
+                  window.__URAINADA_AUTOPLAY_RUNNING__ = false;
+                  return true;
+                }
+                return false;
+              }
+              if (!tryPlayTop()) {
+                var iv = setInterval(function() {
+                  if (tryPlayTop()) clearInterval(iv);
+                }, 400);
+              }
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(autoClickJs, null)
+    }
+
     private fun executeWebMediaCommand(cmd: WebMediaCommand) {
+        if (cmd is WebMediaCommand.SearchInSite) {
+            performContextualSearch(cmd.query, cmd.site, cmd.autoPlayTop)
+            return
+        }
         if (!browserLoadedOnce) return
         val js = when (cmd) {
             is WebMediaCommand.Play -> """
@@ -1742,6 +2026,7 @@ class MainActivity : AppCompatActivity() {
                   if (el && isFinite(el.duration) && el.duration > 5) { el.currentTime = Math.max(0, el.duration - 0.5); }
                 })();
             """.trimIndent()
+            is WebMediaCommand.SearchInSite -> return
             is WebMediaCommand.Previous -> """
                 (function(){
                   var el = window.__URAINADA_ACTIVE_EL__ || document.querySelector('video, audio');
@@ -1825,6 +2110,11 @@ class MainActivity : AppCompatActivity() {
                 view: WebView?,
                 request: WebResourceRequest?
             ): WebResourceResponse? {
+                if (request != null && FxRepository.getState().adBlockEnabled &&
+                    AdBlockEngine.shouldBlockRequest(request.url, request.isForMainFrame)
+                ) {
+                    return AdBlockEngine.emptyBlockedResponse()
+                }
                 if (downloader.isAvailable && request != null && capturedPageStreams.size < 16) {
                     val url = request.url?.toString().orEmpty()
                     WebPageMediaScanner.detectDirectMediaFromUrl(url)?.let { detected ->
@@ -1839,18 +2129,24 @@ class MainActivity : AppCompatActivity() {
                 capturedPageStreams.clear()
                 if (!url.isNullOrBlank() && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
                     currentBrowserUrl = url
+                    BrowserMediaBridge.updateBrowserUrl(url)
                     if (!etUrlBar.hasFocus()) {
                         etUrlBar.setText(url)
                     }
                     renderActiveBookmark(url, FxRepository.getState().palette)
                 }
-                pushStateToWebView(FxRepository.getState())
+                val st = FxRepository.getState()
+                if (st.adBlockEnabled) {
+                    webView.evaluateJavascript(AdBlockEngine.ADBLOCK_INJECT_JS, null)
+                }
+                pushStateToWebView(st)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (!url.isNullOrBlank() && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
                     currentBrowserUrl = url
+                    BrowserMediaBridge.updateBrowserUrl(url)
                     if (!etUrlBar.hasFocus()) {
                         etUrlBar.setText(url)
                     }
@@ -1860,7 +2156,11 @@ class MainActivity : AppCompatActivity() {
                 if (curState.desktopMode) {
                     injectDesktopViewportOverride()
                 }
+                if (curState.adBlockEnabled) {
+                    webView.evaluateJavascript(AdBlockEngine.ADBLOCK_INJECT_JS, null)
+                }
                 pushStateToWebView(curState)
+                maybeTriggerAutoPlayTop(url)
             }
         }
 
@@ -1868,6 +2168,36 @@ class MainActivity : AppCompatActivity() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 webProgress.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
                 webProgress.progress = newProgress
+            }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                if (customFullscreenView != null) {
+                    exitWebFullscreen()
+                }
+                customFullscreenView = view
+                customViewCallback = callback
+                fullscreenWebContainer.removeAllViews()
+                fullscreenWebContainer.addView(
+                    view,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+                fullscreenWebContainer.visibility = View.VISIBLE
+                val controller = WindowInsetsControllerCompat(window, window.decorView)
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
+
+            override fun onHideCustomView() {
+                exitWebFullscreen()
             }
 
             override fun onShowFileChooser(
@@ -2014,6 +2344,7 @@ class MainActivity : AppCompatActivity() {
         syncWebViewUaForUrl(normalized)
         browserLoadedOnce = true
         currentBrowserUrl = normalized
+        BrowserMediaBridge.updateBrowserUrl(normalized)
         etUrlBar.setText(normalized)
         renderActiveBookmark(normalized, FxRepository.getState().palette)
         webView.loadUrl(normalized)
@@ -2028,14 +2359,14 @@ class MainActivity : AppCompatActivity() {
             host == "music.youtube.com" -> R.id.bmYtMusic
             host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" -> R.id.bmYouTube
             host == "soundcloud.com" || host.endsWith(".soundcloud.com") -> R.id.bmSoundCloud
-            host == "urainada.bened.web.id" -> R.id.bmUraiNadaWeb
+            host == "google.com" || host.endsWith(".google.com") || host.endsWith(".google.co.id") -> R.id.bmGoogle
             else -> -1
         }
         val bgSubtle = Color.parseColor("#1E2128")
         val border = Color.parseColor("#252932")
         val textMuted = Color.parseColor("#9CA3AF")
 
-        for (chip in listOf(bmYtMusic, bmYouTube, bmSoundCloud, bmUraiNadaWeb)) {
+        for (chip in listOf(bmYtMusic, bmYouTube, bmSoundCloud, bmGoogle)) {
             val active = chip.id == activeId
             if (active) {
                 chip.background = makePillBg(pal.accentSoftColor, pal.accentColor, 10)
@@ -2118,6 +2449,8 @@ class MainActivity : AppCompatActivity() {
                 var c = window.__URAINADA_APK_CFG__;
                 if (!c) return;
                 try {
+                  var adPlayer = document.querySelector('.html5-video-player.ad-showing, .html5-video-player.ad-interrupting');
+                  if (adPlayer) return;
                   var preserveChanged = (el.__urainadaLastPreserve !== c.preserve);
                   el.__urainadaLastPreserve = c.preserve;
                   el.preservesPitch = c.preserve;
@@ -2185,35 +2518,243 @@ class MainActivity : AppCompatActivity() {
               }
 
               function extractUniversalMetadata(el) {
+                var host = (location.hostname || '').toLowerCase();
                 var title = '', artist = '', artwork = '';
+
+                function cleanText(s) {
+                  return String(s || '').replace(/\s+/g, ' ').trim();
+                }
+                function isGenericTitle(t) {
+                  var low = cleanText(t).toLowerCase();
+                  return !low || /^(youtube|youtube music|spotify|soundcloud|tiktok|instagram|urainada|home|beranda|music|explore|shorts|watch|video)$/.test(low);
+                }
+                function isGenericArtwork(u) {
+                  var low = cleanText(u).toLowerCase();
+                  if (!low || low.indexOf('data:image/svg') === 0) return true;
+                  return /on_platform_logo|yt_music_logo|youtube_logo|favicon|\.svg(\?|$)|\/logo[-_.]|default_avatar|apple-touch-icon|\/branding\//.test(low);
+                }
+                function absUrl(u) {
+                  var s = cleanText(u);
+                  if (!s) return '';
+                  if (s.indexOf('//') === 0) return 'https:' + s;
+                  try { return new URL(s, location.href).href; } catch (e) { return s; }
+                }
+                function upgradeThumb(u) {
+                  var full = absUrl(u);
+                  if (!full) return '';
+                  if (full.indexOf('googleusercontent.com') !== -1 || full.indexOf('ggpht.com') !== -1) {
+                    full = full.replace(/=w\d+-h\d+[^&\s]*/i, '=w544-h544-l90-rj');
+                  }
+                  return full;
+                }
+                function pickText(selectors) {
+                  for (var i = 0; i < selectors.length; i++) {
+                    var node = document.querySelector(selectors[i]);
+                    if (node) {
+                      var txt = cleanText(node.textContent || node.getAttribute('title') || '');
+                      if (txt) return txt;
+                    }
+                  }
+                  return '';
+                }
+                function pickImg(selectors) {
+                  for (var i = 0; i < selectors.length; i++) {
+                    var node = document.querySelector(selectors[i]);
+                    if (!node) continue;
+                    var src = node.currentSrc || node.src || node.getAttribute('src') || '';
+                    if (!src && node.style && node.style.backgroundImage) {
+                      var bgm = node.style.backgroundImage.match(/url\(["']?([^"')]+)["']?\)/i);
+                      if (bgm && bgm[1]) src = bgm[1];
+                    }
+                    src = upgradeThumb(src);
+                    if (src && !isGenericArtwork(src)) return src;
+                  }
+                  return '';
+                }
+
+                // Tier 1: navigator.mediaSession.metadata (only accept real non-generic title & artwork)
                 try {
                   var ms = navigator.mediaSession && navigator.mediaSession.metadata;
                   if (ms) {
-                    title = (ms.title || '').trim();
-                    artist = (ms.artist || ms.album || '').trim();
+                    var msT = cleanText(ms.title);
+                    var msA = cleanText(ms.artist || ms.album);
+                    if (!isGenericTitle(msT)) title = msT;
+                    if (!isGenericTitle(msA)) artist = msA;
                     if (ms.artwork && ms.artwork.length) {
-                      var best = ms.artwork[ms.artwork.length - 1];
-                      for (var i = 0; i < ms.artwork.length; i++) {
-                        if (ms.artwork[i] && ms.artwork[i].src) best = ms.artwork[i];
+                      var bestSrc = '', bestScore = -1;
+                      for (var j = 0; j < ms.artwork.length; j++) {
+                        var item = ms.artwork[j];
+                        if (!item || !item.src) continue;
+                        var cand = upgradeThumb(item.src);
+                        if (isGenericArtwork(cand)) continue;
+                        var sz = String(item.sizes || '').match(/(\d+)/);
+                        var sc = sz ? parseInt(sz[1], 10) : (j + 1);
+                        if (sc >= bestScore) { bestScore = sc; bestSrc = cand; }
                       }
-                      artwork = (best && best.src) ? String(best.src) : '';
+                      if (bestSrc) artwork = bestSrc;
                     }
                   }
                 } catch (e) {}
+
+                // Tier 2: Live Platform Player API & SPA DOM (always fresh when switching songs)
+                try {
+                  if (host.indexOf('youtube.com') !== -1 || host === 'youtu.be') {
+                    // 2A. YouTube Music live player bar DOM (gives crisp square album art + artist)
+                    if (host === 'music.youtube.com') {
+                      if (!title) {
+                        var ymT = pickText([
+                          'ytmusic-player-bar .title.ytmusic-player-bar',
+                          'ytmusic-player-bar yt-formatted-string.title',
+                          '.middle-controls .title',
+                          'ytmusic-player-page .title'
+                        ]);
+                        if (!isGenericTitle(ymT)) title = ymT;
+                      }
+                      if (!artist) {
+                        var ymA = pickText([
+                          'ytmusic-player-bar .byline.ytmusic-player-bar',
+                          'ytmusic-player-bar .subtitle.ytmusic-player-bar',
+                          '.middle-controls .byline',
+                          'ytmusic-player-page .subtitle'
+                        ]);
+                        if (ymA) {
+                          artist = ymA.split('•').slice(0, 2).join(' • ').trim();
+                        }
+                      }
+                      if (!artwork) {
+                        artwork = pickImg([
+                          'ytmusic-player-bar img.image',
+                          'ytmusic-player-bar .thumbnail-image-wrapper img',
+                          '#song-image img',
+                          '.middle-controls img'
+                        ]);
+                      }
+                    }
+
+                    // 2B. YouTube / YT Music HTML5 Player getVideoData() (works on mobile & desktop!)
+                    var player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                    var vd = (player && typeof player.getVideoData === 'function') ? player.getVideoData() : null;
+                    if (vd) {
+                      if (!title && !isGenericTitle(vd.title)) title = cleanText(vd.title);
+                      if (!artist && !isGenericTitle(vd.author)) {
+                        artist = cleanText(vd.author).replace(/\s*-\s*Topic$/i, '').trim();
+                      }
+                    }
+
+                    // 2C. YouTube Mobile / Desktop / Shorts DOM fallback
+                    if (!title) {
+                      var ytT = pickText([
+                        'h2.slim-video-information-title',
+                        'ytm-slim-video-metadata-section-renderer h2',
+                        'h1.ytd-watch-metadata yt-formatted-string',
+                        'h1.ytd-watch-metadata',
+                        'ytm-reel-player-header-renderer h2',
+                        '.reel-player-header-renderer h2'
+                      ]);
+                      if (!isGenericTitle(ytT)) title = ytT;
+                    }
+                    if (!artist) {
+                      var ytA = pickText([
+                        '.slim-owner-channel-name',
+                        'ytm-slim-owner-renderer .slim-owner-channel-name',
+                        'ytd-video-owner-renderer #channel-name a',
+                        '#channel-name yt-formatted-string a',
+                        '.reel-player-header-renderer .channel-name'
+                      ]);
+                      if (!isGenericTitle(ytA)) artist = ytA;
+                    }
+
+                    // 2D. Guaranteed real YouTube thumbnail from video_id (never YT Music logo!)
+                    if (!artwork) {
+                      var vid = (vd && vd.video_id) ? String(vd.video_id) : '';
+                      if (!vid && player && typeof player.getVideoUrl === 'function') {
+                        var vum = String(player.getVideoUrl() || '').match(/[?&]v=([A-Za-z0-9_-]{11})/);
+                        if (vum && vum[1]) vid = vum[1];
+                      }
+                      if (!vid) {
+                        var qp = new URLSearchParams(location.search).get('v');
+                        if (qp) vid = qp;
+                      }
+                      if (!vid) {
+                        var sm = location.pathname.match(/\/shorts\/([A-Za-z0-9_-]{11})/);
+                        if (sm && sm[1]) vid = sm[1];
+                      }
+                      if (vid && /^[A-Za-z0-9_-]{11}$/.test(vid)) {
+                        artwork = 'https://i.ytimg.com/vi/' + vid + '/hqdefault.jpg';
+                      }
+                    }
+                  } else if (host.indexOf('spotify.com') !== -1) {
+                    if (!title) {
+                      var spT = pickText(['[data-testid="context-item-info-title"]', '[data-testid="now-playing-widget"] a[href*="/track/"]']);
+                      if (!isGenericTitle(spT)) title = spT;
+                    }
+                    if (!artist) {
+                      var spA = pickText(['[data-testid="context-item-info-subtitles"]', '[data-testid="now-playing-widget"] a[href*="/artist/"]']);
+                      if (!isGenericTitle(spA)) artist = spA;
+                    }
+                    if (!artwork) {
+                      artwork = pickImg(['[data-testid="cover-art-image"]', '[data-testid="now-playing-widget"] img']);
+                    }
+                  } else if (host.indexOf('soundcloud.com') !== -1) {
+                    if (!title) {
+                      var scT = pickText(['.playbackSoundBadge__titleLink', '.soundTitle__title span', '.fullHero__title span']);
+                      if (!isGenericTitle(scT)) title = scT;
+                    }
+                    if (!artist) {
+                      var scA = pickText(['.playbackSoundBadge__lightLink', '.soundTitle__usernameText']);
+                      if (!isGenericTitle(scA)) artist = scA;
+                    }
+                    if (!artwork) {
+                      artwork = pickImg(['.playbackSoundBadge__avatar span', '.listenArtworkWrapper span', 'img.sc-artwork']);
+                    }
+                  } else if (host.indexOf('tiktok.com') !== -1) {
+                    if (!artist) {
+                      var ttA = pickText(['[data-e2e="video-author-uniqueid"]', '[data-e2e="browse-username"]', '[data-e2e="search-card-user-unique-id"]']);
+                      if (ttA) artist = ttA.charAt(0) === '@' ? ttA : ('@' + ttA);
+                    }
+                    if (!title) {
+                      var ttT = pickText(['[data-e2e="video-desc"]', '[data-e2e="browse-video-desc"]', '[data-e2e="video-music"]']);
+                      if (!isGenericTitle(ttT)) title = ttT;
+                    }
+                    if (!artwork && el) {
+                      var wrap = el.closest('[data-e2e="recommend-list-item-container"], [data-e2e="browse-video"], article, div');
+                      if (wrap) {
+                        var wImg = wrap.querySelector('img[src]');
+                        if (wImg && wImg.src && !isGenericArtwork(wImg.src)) artwork = absUrl(wImg.src);
+                      }
+                    }
+                  } else if (host.indexOf('instagram.com') !== -1) {
+                    if (!artist) {
+                      var igA = pickText(['header a[href^="/"]']);
+                      if (igA) artist = igA.charAt(0) === '@' ? igA : ('@' + igA);
+                    }
+                    if (!title) {
+                      var igT = pickText(['article h1', 'article span[dir="auto"]']);
+                      if (!isGenericTitle(igT)) title = igT;
+                    }
+                  }
+                } catch (e) {}
+
+                // Tier 3: Live document.title BEFORE static og:title (SPAs update document.title, not og:title)
+                if (!title) {
+                  var docT = cleanText(document.title).replace(/\s*[-|•]\s*(YouTube Music|YouTube|TikTok|SoundCloud|Spotify)\s*$/i, '').trim();
+                  if (!isGenericTitle(docT)) title = docT;
+                }
                 if (!title) {
                   var ogT = document.querySelector('meta[property="og:title"]');
-                  title = (ogT && ogT.content ? ogT.content : document.title || '').replace(/\s*-\s*(YouTube|YouTube Music|TikTok|SoundCloud)\s*$/i, '').trim();
+                  var ogVal = ogT && ogT.content ? cleanText(ogT.content).replace(/\s*[-|•]\s*(YouTube Music|YouTube|TikTok|SoundCloud|Spotify)\s*$/i, '').trim() : '';
+                  if (!isGenericTitle(ogVal)) title = ogVal;
                 }
                 if (!artist) {
                   var pathMatch = location.pathname.match(/\/(@[A-Za-z0-9._-]+)/);
                   var metaAuthor = document.querySelector('meta[name="author"], meta[property="og:site_name"]');
-                  artist = (pathMatch && pathMatch[1]) ? pathMatch[1] : ((metaAuthor && metaAuthor.content) ? metaAuthor.content.trim() : location.hostname.replace(/^www\./, ''));
+                  artist = (pathMatch && pathMatch[1]) ? pathMatch[1] : ((metaAuthor && metaAuthor.content) ? cleanText(metaAuthor.content) : host.replace(/^www\./, ''));
                 }
                 if (!artwork) {
-                  if (el && el.poster) artwork = el.poster;
+                  if (el && el.poster && !isGenericArtwork(el.poster)) artwork = absUrl(el.poster);
                   if (!artwork) {
                     var ogImg = document.querySelector('meta[property="og:image"]');
-                    if (ogImg && ogImg.content) artwork = ogImg.content;
+                    if (ogImg && ogImg.content && !isGenericArtwork(ogImg.content)) artwork = absUrl(ogImg.content);
                   }
                 }
                 return { title: title.slice(0, 140), artist: artist.slice(0, 90), artwork: artwork };

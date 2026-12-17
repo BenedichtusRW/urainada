@@ -33,6 +33,10 @@ object ProMediaDownloader : MediaDownloaderBackend {
     private val activeFfmpegProcesses = ConcurrentHashMap<String, Process>()
     private val activeYtdlProcessIds = ConcurrentHashMap<String, String>()
     private val cancelledJobs = ConcurrentHashMap.newKeySet<String>()
+    private val analysisCache = ConcurrentHashMap<String, Pair<Long, MediaAnalysis>>()
+
+    private const val ANALYSIS_CACHE_TTL_MS = 15L * 60L * 1000L
+    private const val ANALYSIS_CACHE_MAX = 24
 
     private fun isYouTubeUrl(url: String): Boolean {
         val low = url.lowercase(Locale.US)
@@ -137,13 +141,26 @@ object ProMediaDownloader : MediaDownloaderBackend {
         }
     }
 
+    override fun peekCachedAnalysis(url: String): MediaAnalysis? {
+        val key = normalizeTargetUrl(url)
+        val entry = analysisCache[key] ?: return null
+        if (System.currentTimeMillis() - entry.first > ANALYSIS_CACHE_TTL_MS) {
+            analysisCache.remove(key)
+            return null
+        }
+        return entry.second
+    }
+
     override fun analyzeUrl(context: Context, url: String): MediaAnalysis {
+        peekCachedAnalysis(url)?.let { return it }
+
         val appCtx = context.applicationContext
         ensureInitialized(appCtx)
 
         val cleanUrl = normalizeTargetUrl(url)
         val request = YoutubeDLRequest(cleanUrl).apply {
             addOption("--no-warnings")
+            addOption("--no-write-subs")
             applyCommonOptions(appCtx, this, cleanUrl)
         }
         val info = YoutubeDL.getInstance().getInfo(request)
@@ -161,7 +178,7 @@ object ProMediaDownloader : MediaDownloaderBackend {
         val audioOptions = buildAudioOptions(duration, bestAudioBytes)
         val videoOptions = buildVideoOptions(info, formats, duration, bestAudioBytes)
 
-        return MediaAnalysis(
+        val result = MediaAnalysis(
             url = normalizeTargetUrl(info.webpageUrl?.takeIf { it.isNotBlank() } ?: cleanUrl),
             title = title,
             uploader = uploader,
@@ -170,6 +187,13 @@ object ProMediaDownloader : MediaDownloaderBackend {
             audioOptions = audioOptions,
             videoOptions = videoOptions
         )
+        val now = System.currentTimeMillis()
+        if (analysisCache.size >= ANALYSIS_CACHE_MAX) {
+            analysisCache.entries.minByOrNull { it.value.first }?.key?.let { analysisCache.remove(it) }
+        }
+        analysisCache[cleanUrl] = Pair(now, result)
+        analysisCache[result.url] = Pair(now, result)
+        return result
     }
 
     private fun estimateFormatBytes(f: VideoFormat, durationSec: Int): Long {
@@ -440,7 +464,7 @@ object ProMediaDownloader : MediaDownloaderBackend {
         workDir.mkdirs()
 
         try {
-            onProgress(2, "Mengunduh sumber media...", option.qualityLabel)
+            onProgress(-1, "Menyiapkan stream media...", option.qualityLabel)
 
             val dlUrl = normalizeTargetUrl(analysis.url)
             val outTemplate = File(workDir, "source.%(ext)s").absolutePath
@@ -456,6 +480,7 @@ object ProMediaDownloader : MediaDownloaderBackend {
                     addOption("-f", selector)
                     addOption("--no-part")
                     addOption("--no-mtime")
+                    addOption("--concurrent-fragments", 4)
                     applyCommonOptions(appCtx, this, dlUrl, playerClient)
                     if (option.kind == DownloadMediaKind.VIDEO) {
                         val mergeFmt = when (targetExt) {
@@ -473,7 +498,7 @@ object ProMediaDownloader : MediaDownloaderBackend {
                 activeYtdlProcessIds[jobId] = procId
                 YoutubeDL.getInstance().execute(req, procId) { progress, etaSec, _ ->
                     if (progress >= 0f) {
-                        val pct = (2 + (progress.coerceIn(0f, 100f) * dlWeight)).toInt().coerceIn(2, 92)
+                        val pct = (3 + (progress.coerceIn(0f, 100f) * dlWeight)).toInt().coerceIn(3, 92)
                         val etaText = if (etaSec > 0) " · sisa ~${etaSec}d" else ""
                         onProgress(pct, "Mengunduh ${progress.toInt()}%$etaText", option.qualityLabel)
                     }
@@ -488,7 +513,7 @@ object ProMediaDownloader : MediaDownloaderBackend {
                     throw err1
                 }
                 // Stage 2: Automatic alternate YouTube client fallback (android_vr / tv / web_embedded / mweb)
-                onProgress(5, "YouTube menolak (403) — mencoba jalur alternatif...", option.qualityLabel)
+                onProgress(-1, "Mencoba jalur alternatif YouTube...", option.qualityLabel)
                 val fallbackSelector = if (option.kind == DownloadMediaKind.AUDIO) {
                     "bestaudio/best"
                 } else {
@@ -505,13 +530,13 @@ object ProMediaDownloader : MediaDownloaderBackend {
                         throw err2
                     }
                     // Stage 3: Self-heal by silently updating yt-dlp to latest Nightly and retrying once
-                    onProgress(8, "Memperbarui mesin unduh YouTube otomatis...", "Mengambil perbaikan terbaru")
+                    onProgress(-1, "Memperbarui mesin unduh YouTube...", "Otomatis")
                     autoUpdatedThisSession = true
                     val (updatedOk, _) = updateEngine(appCtx, nightly = true)
                     if (!updatedOk || cancelledJobs.contains(jobId)) {
                         throw err2
                     }
-                    onProgress(10, "Mengulang unduhan dengan mesin terbaru...", option.qualityLabel)
+                    onProgress(-1, "Mengulang unduhan dengan mesin terbaru...", option.qualityLabel)
                     executeAttempt("${jobId}_upd", buildDlReq(fallbackSelector, null))
                 }
             }
@@ -566,7 +591,8 @@ object ProMediaDownloader : MediaDownloaderBackend {
                 throw InterruptedException("Unduhan dibatalkan.")
             }
 
-            onProgress(96, "Menyimpan ke Download/UraiNada...", finalTempFile.name)
+            val saveLabel = DownloadHistoryStore.displayLocationLabel(FxRepository.getState().downloadLocation)
+            onProgress(96, "Menyimpan ke $saveLabel...", finalTempFile.name)
 
             val cleanTitle = DownloadFormatUtils.sanitizeFileName(analysis.title)
             val tagParts = ArrayList<String>()

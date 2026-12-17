@@ -59,8 +59,9 @@ Tab **Browser** adalah tempat utama untuk memutar musik dan video dengan **100% 
 - Putar lagu di YouTube, YT Music, SoundCloud, atau situs lain -> tekan tombol Home atau matikan layar HP -> audio tetap berjalan normal di latar belakang.
 - Membuka link atau situs **TikTok** di Browser UraiNada otomatis menggunakan tampilan pemutar web dan memblokir lemparan paksa ke Play Store, sehingga video langsung bisa diputar (dan diunduh di versi Pro) tanpa perlu menginstal aplikasi TikTok.
 
-### C. Anti-Blokir & Proxy Kustom
-Ketuk tombol ikon perisai/jaringan di bilah atas Browser untuk membuka 3 pilihan koneksi:
+### C. Blokir Iklan (AdBlock) & Anti-Blokir / Proxy Kustom
+- **Blokir Iklan 3 Lapis (Otomatis Aktif):** menyaring iklan video/banner YouTube, YouTube Music, dan situs umum secara lokal tanpa login (termasuk auto-tutup popup *"Masih menonton?"*). Bisa dinyalakan/dimatikan kapan saja di **Setelan -> Jaringan & Blokir Iklan**.
+- **Anti-Blokir & Proxy:** ketuk tombol ikon perisai/jaringan di bilah atas Browser untuk memilih 3 mode koneksi:
 1. **Normal:** koneksi internet langsung bawaan HP.
 2. **Bawaan Aplikasi (Anti-Blokir):** mengaktifkan DNS-over-HTTPS (DoH) + pemecah SNI lokal di dalam aplikasi untuk menembus pemblokiran situs tanpa install VPN luar.
 3. **Proxy Sendiri:** masukkan alamat `HTTP` atau `SOCKS5` proxy pribadi jika ingin jalur kustom.
@@ -122,7 +123,7 @@ Fitur opsional untuk langsung mencari lagu atau situs dari panel notifikasi (oto
 1. Buka **Setelan** (ikon roda gigi di kanan atas) -> bagian **Pemutaran & Notifikasi**.
 2. Aktifkan saklar **Bar Pencarian Cepat di Notifikasi**.
    - Jika izin notifikasi HP masih nonaktif, aplikasi otomatis menampilkan permintaan izin atau membuka halaman **Notifikasi Aplikasi** di setelan HP; begitu diizinkan dan kembali ke UraiNada, bar pencarian langsung aktif otomatis.
-3. Tarik panel notifikasi -> ketuk kolom **Pencarian Cepat** untuk mengetik langsung (mengikuti mode saklar `Web` / `Situs` yang sedang dipilih), atau ketuk **`×`** di ujung kanan bar untuk menutupnya kapan saja.
+3. Tarik panel notifikasi -> label bar otomatis menyesuaikan situs yang sedang aktif (*"Cari lagu di YT Music..."*, *"Cari di YouTube..."*, atau *"Cari di Google atau situs..."*). Ketuk bar untuk membuka **kotak cari melayang transparan** di atas aplikasi lain: pilih **`Putar Teratas`** untuk langsung mengganti lagu di latar belakang tanpa keluar dari WA/Beranda, **`Lihat Daftar`** untuk membuka hasil di Browser, atau ketuk **`×`** di kanan bar untuk menutupnya.
 
 ---
 

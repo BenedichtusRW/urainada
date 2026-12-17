@@ -67,8 +67,10 @@ data class FxState(
     val landscapeMode: Boolean = false,
     val backgroundPlay: Boolean = true,
     val quickSearchNotif: Boolean = true,
+    val adBlockEnabled: Boolean = true,
     val searchInSiteMode: Boolean = false,
     val floatingHintShown: Boolean = false,
+    val downloadLocation: String = "Download/UraiNada",
     val networkMode: NetworkBypassMode = NetworkBypassMode.OFF,
     val customProxyUrl: String = ""
 ) {
@@ -234,8 +236,10 @@ object FxRepository {
             landscapeMode = prefs.getBoolean("landscapeMode", false),
             backgroundPlay = prefs.getBoolean("backgroundPlay", true),
             quickSearchNotif = prefs.getBoolean("quickSearchNotif", true),
+            adBlockEnabled = prefs.getBoolean("adBlockEnabled", true),
             searchInSiteMode = prefs.getBoolean("searchInSiteMode", false),
             floatingHintShown = prefs.getBoolean("floatingHintShown", false),
+            downloadLocation = prefs.getString("downloadLocation", "Download/UraiNada") ?: "Download/UraiNada",
             networkMode = NetworkBypassMode.fromId(prefs.getString("networkMode", "off")),
             customProxyUrl = prefs.getString("customProxyUrl", "") ?: ""
         )
@@ -286,8 +290,10 @@ object FxRepository {
             .putBoolean("landscapeMode", s.landscapeMode)
             .putBoolean("backgroundPlay", s.backgroundPlay)
             .putBoolean("quickSearchNotif", s.quickSearchNotif)
+            .putBoolean("adBlockEnabled", s.adBlockEnabled)
             .putBoolean("searchInSiteMode", s.searchInSiteMode)
             .putBoolean("floatingHintShown", s.floatingHintShown)
+            .putString("downloadLocation", s.downloadLocation)
             .putString("networkMode", s.networkMode.id)
             .putString("customProxyUrl", s.customProxyUrl)
             .apply()

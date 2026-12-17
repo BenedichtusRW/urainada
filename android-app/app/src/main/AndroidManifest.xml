@@ -41,6 +41,15 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".QuickSearchActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
+            android:theme="@style/Theme.UraiNadaFX.TranslucentSearch"
+            android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
+
         <service
             android:name=".FloatingFxService"
             android:exported="false"

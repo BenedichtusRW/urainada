@@ -2,5 +2,11 @@
 <paths>
     <external-path
         name="urainada_downloads"
-        path="Download/UraiNada/" />
+        path="Download/" />
+    <external-path
+        name="urainada_music"
+        path="Music/" />
+    <external-path
+        name="urainada_movies"
+        path="Movies/" />
 </paths>

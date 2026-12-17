@@ -600,7 +600,8 @@ class DownloadSheetDialog(
             selectedOption.qualityLabel
         }
         val modeSummary = if (applyFx && resolvedFx.hasAnyFx()) resolvedName else "Asli"
-        btnConfirm.text = "Unduh ke Download/UraiNada ($formatSummary · $modeSummary)"
+        val locLabel = DownloadHistoryStore.displayLocationLabel(FxRepository.getState().downloadLocation)
+        btnConfirm.text = "Unduh ($formatSummary · $modeSummary) · $locLabel"
     }
 
     private fun absSpeedChanged(fx: FxState): Boolean {

@@ -78,7 +78,8 @@ object DirectStreamDownloader {
             }
 
             if (tmpFile.length() == 0L) throw IllegalStateException("Stream media kosong.")
-            onProgress(96, "Menyimpan ke Download/UraiNada...", ext.uppercase(Locale.US))
+            val saveLabel = DownloadHistoryStore.displayLocationLabel(FxRepository.getState().downloadLocation)
+            onProgress(96, "Menyimpan ke $saveLabel...", ext.uppercase(Locale.US))
 
             val mime = DownloadFormatUtils.mimeTypeForExt(ext)
             val cleanTitle = DownloadFormatUtils.sanitizeFileName(pageTitle.ifBlank { "Media_Web" }, 64)

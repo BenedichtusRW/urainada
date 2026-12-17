@@ -2,23 +2,31 @@ package id.web.bened.urainada.fx
 
 import android.app.Dialog
 import android.content.Context
-import android.content.res.Configuration
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 /**
- * Dedicated Settings modal triggered from the top-right Gear icon in both UraiNada Lite & Pro.
- * Centralizes Theme, Orientation, Desktop Mode, Panel Mengambang, Background Play,
- * Anti-Blokir / Custom Proxy, yt-dlp Updater (Pro), and Cache Management so main screens stay clean.
+ * Full-screen Native Android Settings page (Material 3 dark grouped lists,
+ * real SwitchCompat toggles, leading monochrome icons, right chevrons,
+ * circular theme swatches, and Download Location selector).
  */
 object SettingsSheetDialog {
 
@@ -29,437 +37,603 @@ object SettingsSheetDialog {
         onToggleDesktopLandscape: (Boolean) -> Unit,
         onToggleBackgroundPlay: (Boolean) -> Unit,
         onToggleQuickSearchNotif: (Boolean) -> Unit,
+        onToggleAdBlock: (Boolean) -> Unit,
         onOpenNetworkSettings: () -> Unit,
+        onDownloadLocationChanged: (String) -> Unit,
         onUpdateEngine: (nightly: Boolean) -> Unit,
         onClearCache: () -> Unit
     ) {
-        val dialog = Dialog(context)
+        val dialog = Dialog(context, R.style.Theme_UraiNadaFX)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
 
         val dm = context.resources.displayMetrics
-        val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
-            dm.widthPixels > dm.heightPixels
-
         fun dp(v: Int): Int = (v * dm.density).toInt()
-        fun pillBg(fill: Int, stroke: Int, radiusDp: Int = 10, strokeDp: Int = 1): GradientDrawable = GradientDrawable().apply {
+
+        val bgMain = Color.parseColor("#0E0F12")
+        val bgGroup = Color.parseColor("#16181F")
+        val dividerColor = Color.parseColor("#222630")
+        val textMain = Color.parseColor("#F4F5F7")
+        val textSub = Color.parseColor("#9CA3AF")
+        val textFaint = Color.parseColor("#6B7280")
+        val iconTintMuted = Color.parseColor("#9CA3AF")
+
+        fun groupBg(): GradientDrawable = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(radiusDp).toFloat()
-            setColor(fill)
-            setStroke(dp(strokeDp), stroke)
+            cornerRadius = dp(14).toFloat()
+            setColor(bgGroup)
+        }
+
+        fun applySwitchTint(sw: SwitchCompat, accent: Int) {
+            val states = arrayOf(
+                intArrayOf(android.R.attr.state_checked),
+                intArrayOf(-android.R.attr.state_checked)
+            )
+            sw.thumbTintList = ColorStateList(
+                states,
+                intArrayOf(Color.WHITE, Color.parseColor("#CBD5E1"))
+            )
+            sw.trackTintList = ColorStateList(
+                states,
+                intArrayOf(accent, Color.parseColor("#2F3542"))
+            )
         }
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = pillBg(Color.parseColor("#16181D"), Color.parseColor("#353B47"), 14)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setBackgroundColor(bgMain)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
 
-        // Header
-        val header = LinearLayout(context).apply {
+        // Standard Android Settings Top App Bar (<- Setelan)
+        val topBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#12141A"))
+            setPadding(dp(8), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
-        val titleCol = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val tvTitle = TextView(context).apply {
-            text = "Setelan · ${context.getString(R.string.app_name)}"
-            setTextColor(Color.parseColor("#F4F5F7"))
-            textSize = 13.5f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-        }
-        val tvSub = TextView(context).apply {
-            text = "v${BuildConfig.VERSION_NAME} · 100% Lokal di HP · Rp 0 Server"
-            setTextColor(Color.parseColor("#9CA3AF"))
-            textSize = 9.5f
-        }
-        titleCol.addView(tvTitle)
-        titleCol.addView(tvSub)
 
-        val btnClose = TextView(context).apply {
-            text = "X"
-            setTextColor(Color.parseColor("#F87171"))
-            textSize = 11f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            background = pillBg(Color.parseColor("#1E2128"), Color.parseColor("#353B47"), 8)
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+        val btnBack = ImageView(context).apply {
+            setImageResource(R.drawable.ic_back)
+            imageTintList = ColorStateList.valueOf(textMain)
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            layoutParams = LinearLayout.LayoutParams(dp(42), dp(42))
             setOnClickListener { dialog.dismiss() }
         }
-        header.addView(titleCol)
-        header.addView(btnClose)
-        root.addView(header)
-
-        // Scrollable Body
-        val scroll = ScrollView(context).apply {
-            val maxH = (dm.heightPixels * if (isLandscape) 0.68f else 0.72f).toInt().coerceAtLeast(dp(220))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH).apply {
-                topMargin = dp(10)
+        val tvHeader = TextView(context).apply {
+            text = "Setelan"
+            setTextColor(textMain)
+            textSize = 18f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
             }
+        }
+        topBar.addView(btnBack)
+        topBar.addView(tvHeader)
+        root.addView(topBar)
+
+        root.addView(View(context).apply {
+            setBackgroundColor(dividerColor)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+        })
+
+        val scroll = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            isFillViewport = true
         }
         val body = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(28))
         }
 
-        val paletteBtns = LinkedHashMap<PaletteTheme, TextView>()
-        lateinit var badgeDesktopLandscape: TextView
-        lateinit var badgeBgPlay: TextView
-        lateinit var badgeQuickSearch: TextView
-        lateinit var tvQuickSearchDesc: TextView
-        lateinit var badgeNetwork: TextView
-        lateinit var tvNetDesc: TextView
-        var btnNightlyRef: TextView? = null
+        val categoryHeaders = ArrayList<TextView>()
+        val swatchContainers = LinkedHashMap<PaletteTheme, Pair<View, TextView>>()
+        lateinit var swDesktop: SwitchCompat
+        lateinit var swBgPlay: SwitchCompat
+        lateinit var swQuickSearch: SwitchCompat
+        lateinit var tvQuickSearchSub: TextView
+        lateinit var swAdBlock: SwitchCompat
+        lateinit var tvNetValue: TextView
+        var tvDownloadLocValue: TextView? = null
+        var tvEngineSubRef: TextView? = null
+        var syncing = false
 
-        fun addSectionTitle(label: String, topMarginDp: Int = 8) {
-            body.addView(TextView(context).apply {
-                text = label.uppercase()
-                setTextColor(Color.parseColor("#9CA3AF"))
-                textSize = 9.5f
+        fun addCategoryHeader(title: String, topDp: Int = 14) {
+            val tv = TextView(context).apply {
+                text = title
+                setTextColor(FxRepository.getState().palette.accentTextColor)
+                textSize = 12f
                 setTypeface(null, android.graphics.Typeface.BOLD)
-                letterSpacing = 0.05f
+                setPadding(dp(6), dp(topDp), dp(6), dp(6))
+            }
+            categoryHeaders.add(tv)
+            body.addView(tv)
+        }
+
+        fun createGroupContainer(): LinearLayout {
+            return LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = groupBg()
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = dp(topMarginDp)
-                    bottomMargin = dp(5)
+                )
+            }
+        }
+
+        fun addDivider(group: LinearLayout) {
+            group.addView(View(context).apply {
+                setBackgroundColor(dividerColor)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                    marginStart = dp(52)
                 }
             })
         }
 
-        fun addToggleRow(
+        fun addLeadingIcon(row: LinearLayout, iconRes: Int, tint: Int = iconTintMuted) {
+            row.addView(ImageView(context).apply {
+                setImageResource(iconRes)
+                imageTintList = ColorStateList.valueOf(tint)
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
+                    marginEnd = dp(16)
+                }
+            })
+        }
+
+        fun addSwitchRow(
+            group: LinearLayout,
+            iconRes: Int,
             title: String,
             subtitle: String,
+            onToggle: (Boolean) -> Unit
+        ): Pair<SwitchCompat, TextView> {
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), dp(13), dp(14), dp(13))
+            }
+            addLeadingIcon(row, iconRes)
+
+            val textCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(12)
+                }
+            }
+            textCol.addView(TextView(context).apply {
+                text = title
+                setTextColor(textMain)
+                textSize = 14f
+            })
+            val tvSub = TextView(context).apply {
+                text = subtitle
+                setTextColor(textSub)
+                textSize = 11.5f
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(2) }
+            }
+            textCol.addView(tvSub)
+            row.addView(textCol)
+
+            val sw = SwitchCompat(context).apply {
+                showText = false
+                setOnCheckedChangeListener { _, isChecked ->
+                    if (!syncing) onToggle(isChecked)
+                }
+            }
+            row.addView(sw)
+            row.setOnClickListener { sw.toggle() }
+            group.addView(row)
+            return Pair(sw, tvSub)
+        }
+
+        fun addChevronRow(
+            group: LinearLayout,
+            iconRes: Int,
+            title: String,
+            subtitle: String,
+            rightValue: String? = null,
+            iconTint: Int = iconTintMuted,
+            titleColor: Int = textMain,
             onClick: () -> Unit
         ): Pair<TextView, TextView> {
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = pillBg(Color.parseColor("#0E0F12"), Color.parseColor("#252932"), 10)
-                setPadding(dp(11), dp(9), dp(11), dp(9))
+                setPadding(dp(16), dp(13), dp(12), dp(13))
+                setOnClickListener { onClick() }
+            }
+            addLeadingIcon(row, iconRes, iconTint)
+
+            val textCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            textCol.addView(TextView(context).apply {
+                text = title
+                setTextColor(titleColor)
+                textSize = 14f
+            })
+            val tvSub = TextView(context).apply {
+                text = subtitle
+                setTextColor(textSub)
+                textSize = 11.5f
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(6)
-                }
-                setOnClickListener { onClick() }
+                ).apply { topMargin = dp(2) }
             }
-            val left = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val t = TextView(context).apply {
-                text = title
-                setTextColor(Color.parseColor("#F4F5F7"))
-                textSize = 11.5f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-            }
-            val s = TextView(context).apply {
-                text = subtitle
-                setTextColor(Color.parseColor("#9CA3AF"))
-                textSize = 9.5f
-                setPadding(0, dp(2), 0, 0)
-            }
-            left.addView(t)
-            left.addView(s)
+            textCol.addView(tvSub)
+            row.addView(textCol)
 
-            val badge = TextView(context).apply {
-                textSize = 9.5f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                setPadding(dp(8), dp(4), dp(8), dp(4))
+            val tvVal = TextView(context).apply {
+                text = rightValue.orEmpty()
+                setTextColor(textSub)
+                textSize = 12f
+                visibility = if (rightValue.isNullOrBlank()) View.GONE else View.VISIBLE
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginStart = dp(8)
-                }
+                ).apply { marginEnd = dp(4) }
             }
-            row.addView(left)
-            row.addView(badge)
-            body.addView(row)
-            return Pair(badge, s)
-        }
+            row.addView(tvVal)
 
-        fun styleBadge(tv: TextView, active: Boolean, labelOn: String, labelOff: String, activeColor: Int) {
-            tv.text = if (active) labelOn else labelOff
-            if (active) {
-                tv.background = pillBg(activeColor, activeColor, 7)
-                tv.setTextColor(Color.WHITE)
-            } else {
-                tv.background = pillBg(Color.parseColor("#1E2128"), Color.parseColor("#252932"), 7)
-                tv.setTextColor(Color.parseColor("#9CA3AF"))
-            }
+            row.addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_chevron_right)
+                imageTintList = ColorStateList.valueOf(textFaint)
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+            })
+
+            group.addView(row)
+            return Pair(tvVal, tvSub)
         }
 
         fun refreshUi() {
             val st = FxRepository.getState()
-            val pal = st.palette
-            val emerald = Color.parseColor("#10B981")
+            val accent = st.palette.accentColor
+            syncing = true
 
-            for ((theme, tv) in paletteBtns) {
-                val active = theme == st.palette
-                if (active) {
-                    tv.background = pillBg(theme.accentColor, Color.WHITE, 9, strokeDp = 2)
-                    tv.setTextColor(Color.WHITE)
-                    tv.alpha = 1.0f
-                } else {
-                    val dimmedBorder = Color.argb(
-                        120,
-                        Color.red(theme.accentColor),
-                        Color.green(theme.accentColor),
-                        Color.blue(theme.accentColor)
-                    )
-                    tv.background = pillBg(theme.accentSoftColor, dimmedBorder, 9, strokeDp = 1)
-                    tv.setTextColor(theme.accentTextColor)
-                    tv.alpha = 0.58f
+            categoryHeaders.forEach { it.setTextColor(st.palette.accentTextColor) }
+
+            swatchContainers.forEach { (theme, pair) ->
+                val (dot, lbl) = pair
+                val active = st.palette == theme
+                dot.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(theme.accentColor)
+                    if (active) {
+                        setStroke(dp(2), Color.WHITE)
+                    } else {
+                        setStroke(dp(1), Color.parseColor("#353B47"))
+                    }
                 }
+                dot.alpha = if (active) 1.0f else 0.52f
+                lbl.setTextColor(if (active) textMain else textFaint)
             }
 
-            styleBadge(badgeDesktopLandscape, st.landscapeMode, "AKTIF", "MATI", pal.accentColor)
-            styleBadge(badgeBgPlay, st.backgroundPlay, "AKTIF", "MATI", pal.accentColor)
+            applySwitchTint(swDesktop, accent)
+            swDesktop.isChecked = st.landscapeMode
+
+            applySwitchTint(swBgPlay, accent)
+            swBgPlay.isChecked = st.backgroundPlay
 
             val notifAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
-            if (!notifAllowed) {
-                styleBadge(badgeQuickSearch, false, "AKTIF", "IZIN MATI", pal.accentColor)
-                tvQuickSearchDesc.text = "Izin notifikasi HP mati · Ketuk untuk membuka Pengaturan Notifikasi"
+            applySwitchTint(swQuickSearch, accent)
+            swQuickSearch.isChecked = notifAllowed && st.quickSearchNotif
+            tvQuickSearchSub.text = if (!notifAllowed) {
+                "Izin notifikasi HP mati · Ketuk untuk mengaktifkan"
             } else {
-                styleBadge(badgeQuickSearch, st.quickSearchNotif, "AKTIF", "MATI", pal.accentColor)
-                tvQuickSearchDesc.text = "Bilah cari cepat di panel notifikasi (tersembunyi di Layar Kunci)"
+                "Bilah cari cepat di panel notifikasi (tersembunyi di Layar Kunci)"
             }
 
-            val netOn = st.networkMode != NetworkBypassMode.OFF
-            val netLabel = when (st.networkMode) {
-                NetworkBypassMode.OFF -> "NORMAL"
-                NetworkBypassMode.ANTI_BLOCK -> "BAWAAN"
-                NetworkBypassMode.CUSTOM_PROXY -> "PROXY"
+            applySwitchTint(swAdBlock, accent)
+            swAdBlock.isChecked = st.adBlockEnabled
+
+            tvNetValue.text = when (st.networkMode) {
+                NetworkBypassMode.OFF -> "Normal"
+                NetworkBypassMode.ANTI_BLOCK -> "Anti-Blokir"
+                NetworkBypassMode.CUSTOM_PROXY -> "Proxy"
             }
-            styleBadge(badgeNetwork, netOn, netLabel, "NORMAL", emerald)
-            tvNetDesc.text = when (st.networkMode) {
-                NetworkBypassMode.OFF -> "Pilih Normal, Bawaan Aplikasi (Anti-Blokir), atau Proxy Sendiri"
-                NetworkBypassMode.ANTI_BLOCK -> "Bawaan Aplikasi aktif (DoH + bypass DPI lokal)"
-                NetworkBypassMode.CUSTOM_PROXY -> "Proxy Sendiri: ${st.customProxyUrl.take(42)}"
-            }
-            btnNightlyRef?.let { btn ->
-                btn.setTextColor(pal.accentTextColor)
-                btn.background = pillBg(pal.accentSoftColor, pal.accentColor, 8)
-            }
+            tvNetValue.visibility = View.VISIBLE
+
+            tvDownloadLocValue?.text = DownloadHistoryStore.displayLocationLabel(st.downloadLocation)
+            syncing = false
         }
 
-        // Section 1: Theme & Display
-        addSectionTitle("Tema & Tampilan", topMarginDp = 0)
+        fun openDownloadLocationPicker() {
+            val curLoc = DownloadHistoryStore.sanitizeLocation(FxRepository.getState().downloadLocation)
+            val labels = arrayOf(
+                "Download/UraiNada (Default)",
+                "Download (Folder Utama)",
+                "Otomatis (Audio ke Music, Video ke Movies)",
+                "Folder Kustom di dalam Download/..."
+            )
+            val checkedIdx = when (curLoc) {
+                DownloadHistoryStore.DEFAULT_LOCATION -> 0
+                DownloadHistoryStore.LOCATION_DOWNLOAD_ROOT -> 1
+                DownloadHistoryStore.LOCATION_AUTO -> 2
+                else -> 3
+            }
+
+            AlertDialog.Builder(context)
+                .setTitle("Lokasi Penyimpanan Unduhan")
+                .setSingleChoiceItems(labels, checkedIdx) { dlg, which ->
+                    when (which) {
+                        0 -> {
+                            FxRepository.update(context) { it.copy(downloadLocation = DownloadHistoryStore.DEFAULT_LOCATION) }
+                            onDownloadLocationChanged(DownloadHistoryStore.DEFAULT_LOCATION)
+                            refreshUi()
+                            dlg.dismiss()
+                        }
+                        1 -> {
+                            FxRepository.update(context) { it.copy(downloadLocation = DownloadHistoryStore.LOCATION_DOWNLOAD_ROOT) }
+                            onDownloadLocationChanged(DownloadHistoryStore.LOCATION_DOWNLOAD_ROOT)
+                            refreshUi()
+                            dlg.dismiss()
+                        }
+                        2 -> {
+                            FxRepository.update(context) { it.copy(downloadLocation = DownloadHistoryStore.LOCATION_AUTO) }
+                            onDownloadLocationChanged(DownloadHistoryStore.LOCATION_AUTO)
+                            refreshUi()
+                            dlg.dismiss()
+                        }
+                        3 -> {
+                            dlg.dismiss()
+                            val currentSub = curLoc.removePrefix("Download/").takeIf {
+                                curLoc.startsWith("Download/")
+                            } ?: "UraiNada"
+                            val input = EditText(context).apply {
+                                inputType = InputType.TYPE_CLASS_TEXT
+                                setText(currentSub)
+                                hint = "Contoh: MusikSaya"
+                                setSelection(text.length)
+                                setPadding(dp(18), dp(14), dp(18), dp(14))
+                            }
+                            AlertDialog.Builder(context)
+                                .setTitle("Nama Subfolder di Download/")
+                                .setMessage("File akan disimpan ke Penyimpanan Internal/Download/<nama folder>.")
+                                .setView(input)
+                                .setPositiveButton("Simpan") { _, _ ->
+                                    val clean = DownloadHistoryStore.sanitizeLocation("Download/${input.text}")
+                                    FxRepository.update(context) { it.copy(downloadLocation = clean) }
+                                    onDownloadLocationChanged(clean)
+                                    refreshUi()
+                                    Toast.makeText(context, "Lokasi disimpan: $clean", Toast.LENGTH_SHORT).show()
+                                }
+                                .setNegativeButton("Batal", null)
+                                .show()
+                        }
+                    }
+                }
+                .setNeutralButton("Buka Folder") { _, _ ->
+                    DownloadHistoryStore.openDownloadFolder(context)
+                }
+                .setNegativeButton("Tutup", null)
+                .show()
+        }
+
+        // ===================== SECTION 1: TAMPILAN =====================
+        addCategoryHeader("Tampilan", topDp = 4)
+        val groupDisplay = createGroupContainer()
+
+        // Row 1: Warna Aksen (Sleek circular theme dots — native settings style)
         val themeRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(7)
-            }
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(13), dp(16), dp(13))
         }
-        val themeEntries = listOf(
+        addLeadingIcon(themeRow, R.drawable.ic_nav_fx)
+        themeRow.addView(TextView(context).apply {
+            text = "Warna Tema"
+            setTextColor(textMain)
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val swatchRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        listOf(
             Pair(PaletteTheme.GOLD, "Emas"),
             Pair(PaletteTheme.INDIGO, "Indigo"),
             Pair(PaletteTheme.TEAL, "Teal")
-        )
-        themeEntries.forEachIndexed { idx, (theme, name) ->
-            val btn = TextView(context).apply {
-                text = name
-                gravity = Gravity.CENTER
-                textSize = 11f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (idx > 0) marginStart = dp(6)
-                }
+        ).forEachIndexed { idx, (theme, name) ->
+            val item = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(6), dp(4), dp(6), dp(4))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { if (idx > 0) marginStart = dp(4) }
                 setOnClickListener {
                     FxRepository.update(context) { it.copy(palette = theme) }
                     refreshUi()
                 }
             }
-            paletteBtns[theme] = btn
-            themeRow.addView(btn)
+            val dot = View(context).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+            }
+            val lbl = TextView(context).apply {
+                text = name
+                textSize = 11.5f
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(5) }
+            }
+            item.addView(dot)
+            item.addView(lbl)
+            swatchRow.addView(item)
+            swatchContainers[theme] = Pair(dot, lbl)
         }
-        body.addView(themeRow)
+        themeRow.addView(swatchRow)
+        groupDisplay.addView(themeRow)
+        addDivider(groupDisplay)
 
-        badgeDesktopLandscape = addToggleRow(
+        // Row 2: Mode Desktop (Landscape)
+        swDesktop = addSwitchRow(
+            groupDisplay,
+            R.drawable.ic_fullscreen,
             "Mode Desktop (Landscape)",
-            "Putar layar horizontal & sesuaikan Browser + Studio ke tampilan layar lebar PC. Ketuk 'Mode HP ×' di bar atas untuk keluar."
-        ) {
-            val next = !FxRepository.getState().landscapeMode
+            "Putar layar mendatar & tampilkan halaman versi PC"
+        ) { next ->
             dialog.dismiss()
             onToggleDesktopLandscape(next)
         }.first
+        body.addView(groupDisplay)
 
-        // Section 2: Playback & Notification
-        addSectionTitle("Pemutaran & Notifikasi")
+        // ===================== SECTION 2: PEMUTARAN & NOTIFIKASI =====================
+        addCategoryHeader("Pemutaran & Notifikasi")
+        val groupPlayback = createGroupContainer()
 
-        badgeBgPlay = addToggleRow(
-            "Putar di Latar Belakang (Layar Mati)",
-            "Musik di tab Browser tetap menyala meski layar HP dikunci atau pindah aplikasi"
-        ) {
-            val next = !FxRepository.getState().backgroundPlay
+        swBgPlay = addSwitchRow(
+            groupPlayback,
+            R.drawable.ic_music_note,
+            "Putar di Latar Belakang",
+            "Musik tetap berjalan saat layar HP mati atau pindah aplikasi"
+        ) { next ->
             onToggleBackgroundPlay(next)
             refreshUi()
         }.first
+        addDivider(groupPlayback)
 
-        val qsPair = addToggleRow(
-            "Bar Pencarian Cepat di Notifikasi",
+        val qsPair = addSwitchRow(
+            groupPlayback,
+            R.drawable.ic_bell,
+            "Bar Pencarian Cepat",
             "Bilah cari cepat di panel notifikasi (tersembunyi di Layar Kunci)"
-        ) {
+        ) { next ->
             val notifAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
-            if (!notifAllowed) {
+            if (!notifAllowed && next) {
                 dialog.dismiss()
                 onToggleQuickSearchNotif(true)
             } else {
-                val next = !FxRepository.getState().quickSearchNotif
                 onToggleQuickSearchNotif(next)
                 refreshUi()
             }
         }
-        badgeQuickSearch = qsPair.first
-        tvQuickSearchDesc = qsPair.second
+        swQuickSearch = qsPair.first
+        tvQuickSearchSub = qsPair.second
+        body.addView(groupPlayback)
 
-        // Section 3: Network & Anti-Blokir
-        addSectionTitle("Jaringan & Anti-Blokir")
-        val netPair = addToggleRow(
+        // ===================== SECTION 3: PRIVASI & JARINGAN =====================
+        addCategoryHeader("Privasi & Jaringan")
+        val groupNetwork = createGroupContainer()
+
+        swAdBlock = addSwitchRow(
+            groupNetwork,
+            R.drawable.ic_shield,
+            "Blokir Iklan (AdBlock)",
+            "Lewati iklan YouTube, YT Music & banner web tanpa login"
+        ) { next ->
+            onToggleAdBlock(next)
+            refreshUi()
+        }.first
+        addDivider(groupNetwork)
+
+        tvNetValue = addChevronRow(
+            groupNetwork,
+            R.drawable.ic_nav_browser,
             "Anti-Blokir & Proxy",
-            "Pilih Normal, Bawaan Aplikasi (Anti-Blokir), atau Proxy Sendiri"
+            "Normal, Bawaan Aplikasi (DoH + SNI), atau Proxy Sendiri",
+            rightValue = "Normal"
         ) {
             dialog.dismiss()
             onOpenNetworkSettings()
-        }
-        badgeNetwork = netPair.first
-        tvNetDesc = netPair.second
+        }.first
+        body.addView(groupNetwork)
 
-        // Section 4: Pro Downloader Update & Temporary Web Cache
-        addSectionTitle(if (isPro) "Mesin Unduh & Cache Web" else "Data Sementara Browser")
+        // ===================== SECTION 4: PENYIMPANAN & UNDUHAN =====================
+        addCategoryHeader(if (isPro) "Unduhan & Penyimpanan" else "Penyimpanan")
+        val groupStorage = createGroupContainer()
 
         if (isPro) {
-            val engCard = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = pillBg(Color.parseColor("#0E0F12"), Color.parseColor("#252932"), 10)
-                setPadding(dp(11), dp(9), dp(11), dp(9))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(6)
-                }
+            val locPair = addChevronRow(
+                groupStorage,
+                R.drawable.ic_folder,
+                "Lokasi Penyimpanan Unduhan",
+                DownloadHistoryStore.displayLocationLabel(FxRepository.getState().downloadLocation)
+            ) {
+                openDownloadLocationPicker()
             }
-            val engInfo = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            tvDownloadLocValue = locPair.second
+            addDivider(groupStorage)
+
+            val engPair = addChevronRow(
+                groupStorage,
+                R.drawable.ic_reload,
+                "Perbarui Mesin Unduh",
+                engineVersionText
+            ) {
+                AlertDialog.Builder(context)
+                    .setTitle("Perbarui Mesin Unduh (yt-dlp)")
+                    .setMessage("Pilih kanal pembaruan jika unduhan YouTube mengalami kendala:")
+                    .setPositiveButton("Nightly (Disarankan)") { _, _ ->
+                        dialog.dismiss()
+                        onUpdateEngine(true)
+                    }
+                    .setNeutralButton("Stable") { _, _ ->
+                        dialog.dismiss()
+                        onUpdateEngine(false)
+                    }
+                    .setNegativeButton("Batal", null)
+                    .show()
             }
-            engInfo.addView(TextView(context).apply {
-                text = "Perbarui Mesin Unduh"
-                setTextColor(Color.parseColor("#F4F5F7"))
-                textSize = 11.5f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-            })
-            engInfo.addView(TextView(context).apply {
-                text = "$engineVersionText · Pakai jika unduhan YouTube error"
-                setTextColor(Color.parseColor("#9CA3AF"))
-                textSize = 9.5f
-                setPadding(0, dp(2), 0, 0)
-            })
-            val btnUpdate = TextView(context).apply {
-                text = "Perbarui"
-                gravity = Gravity.CENTER
-                setTextColor(FxRepository.getState().palette.accentTextColor)
-                textSize = 10f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                background = pillBg(
-                    FxRepository.getState().palette.accentSoftColor,
-                    FxRepository.getState().palette.accentColor,
-                    8
-                )
-                setPadding(dp(11), dp(6), dp(11), dp(6))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginStart = dp(8)
-                }
-                setOnClickListener {
-                    dialog.dismiss()
-                    onUpdateEngine(true)
-                }
-            }
-            btnNightlyRef = btnUpdate
-            engCard.addView(engInfo)
-            engCard.addView(btnUpdate)
-            body.addView(engCard)
+            tvEngineSubRef = engPair.second
+            addDivider(groupStorage)
         }
 
-        val cacheCard = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = pillBg(Color.parseColor("#0E0F12"), Color.parseColor("#252932"), 10)
-            setPadding(dp(11), dp(9), dp(11), dp(9))
+        addChevronRow(
+            groupStorage,
+            R.drawable.ic_trash,
+            "Hapus Cache Halaman Web",
+            if (isPro) "File unduhan di folder penyimpanan tetap aman" else "Kosongkan cache sementara browser",
+            iconTint = Color.parseColor("#F87171"),
+            titleColor = Color.parseColor("#F87171")
+        ) {
+            onClearCache()
+        }
+        body.addView(groupStorage)
+
+        // Subtle Footer Version Info
+        body.addView(TextView(context).apply {
+            val edition = if (isPro) "UraiNada Pro" else "UraiNada Lite"
+            text = "$edition · v${BuildConfig.VERSION_NAME} · 100% Lokal di HP"
+            setTextColor(textFaint)
+            textSize = 11f
+            gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(2)
-            }
-            setOnClickListener {
-                onClearCache()
-                dialog.dismiss()
-            }
-        }
-        val cacheInfo = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        cacheInfo.addView(TextView(context).apply {
-            text = "Hapus Cache Halaman Web"
-            setTextColor(Color.parseColor("#F4F5F7"))
-            textSize = 11.5f
-            setTypeface(null, android.graphics.Typeface.BOLD)
+            ).apply { topMargin = dp(22) }
         })
-        cacheInfo.addView(TextView(context).apply {
-            text = "Hanya hapus cache sementara browser. File MP3/MP4 di Download/UraiNada tetap aman."
-            setTextColor(Color.parseColor("#9CA3AF"))
-            textSize = 9.5f
-            setPadding(0, dp(2), 0, 0)
-        })
-        val btnClearCache = TextView(context).apply {
-            text = "Bersihkan"
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#F87171"))
-            textSize = 10f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            background = pillBg(Color.parseColor("#1E2128"), Color.parseColor("#353B47"), 8)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginStart = dp(8)
-            }
-        }
-        cacheCard.addView(cacheInfo)
-        cacheCard.addView(btnClearCache)
-        body.addView(cacheCard)
 
         scroll.addView(body)
         root.addView(scroll)
-
-        refreshUi()
-
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
         dialog.setContentView(root)
         dialog.window?.apply {
-            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            val w = if (isLandscape) {
-                (dm.widthPixels * 0.72f).toInt().coerceAtMost(dp(520))
-            } else {
-                (dm.widthPixels * 0.93f).toInt()
-            }
-            setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
+            setBackgroundDrawable(ColorDrawable(bgMain))
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
+
+        refreshUi()
         dialog.show()
     }
 }

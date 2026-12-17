@@ -54,6 +54,8 @@ interface MediaDownloaderBackend {
 
     fun updateEngine(context: Context, nightly: Boolean): Pair<Boolean, String>
 
+    fun peekCachedAnalysis(url: String): MediaAnalysis? = null
+
     fun analyzeUrl(context: Context, url: String): MediaAnalysis
 
     fun downloadMedia(

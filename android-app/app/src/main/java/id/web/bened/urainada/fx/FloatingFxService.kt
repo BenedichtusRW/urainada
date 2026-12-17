@@ -37,7 +37,6 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat as MediaNotificationCompat
 import java.util.concurrent.Executors
@@ -48,7 +47,7 @@ import kotlin.math.hypot
  * Foreground mediaPlayback service powering:
  * 1) Native Android global/session Audio DSP (EQ, Bass Boost, Virtualizer 3D, Limiter)
  * 2) Native Lock Screen & Shade 5-button Media Card (Thumbnail, Title, Channel, Seekbar, Efek, Prev/Play/Next, Repeat 1)
- * 3) Optional Quick Search Notification Bar (hidden on Lock Screen via VISIBILITY_SECRET, RemoteInput + 1-tap open)
+ * 3) Optional Quick Search Notification Bar (hidden on Lock Screen via VISIBILITY_SECRET, 1-tap direct open into Search)
  * 4) Modern Floating Bubble & Panel: Tap Outside to Minimize, Drag-to-Trash (x) Dismiss, 3s Auto-Fade, & Auto-Detect Mode
  */
 class FloatingFxService : Service() {
@@ -64,8 +63,6 @@ class FloatingFxService : Service() {
         const val ACTION_MEDIA_NEXT = "id.web.bened.urainada.fx.MEDIA_NEXT"
         const val ACTION_MEDIA_TOGGLE_LOOP = "id.web.bened.urainada.fx.MEDIA_TOGGLE_LOOP"
         const val ACTION_HIDE_QUICK_SEARCH = "id.web.bened.urainada.fx.HIDE_QUICK_SEARCH"
-        const val ACTION_QUICK_SEARCH_REPLY = "id.web.bened.urainada.fx.QUICK_SEARCH_REPLY"
-        const val KEY_QUICK_SEARCH_INPUT = "key_quick_search_query"
 
         private const val CUSTOM_ACTION_TOGGLE_FX = "custom_toggle_fx"
         private const val CUSTOM_ACTION_TOGGLE_LOOP = "custom_toggle_loop"
@@ -142,6 +139,12 @@ class FloatingFxService : Service() {
 
     @Volatile
     private var cachedArtworkBitmap: Bitmap? = null
+
+    @Volatile
+    private var artworkVersion: Int = 0
+
+    private var lastMediaNotifSignature: String? = null
+    private var lastQuickSearchSignature: String? = null
 
     private val sessionReceiver = AudioSessionReceiver()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -260,20 +263,6 @@ class FloatingFxService : Service() {
                 FxRepository.update(this) { it.copy(quickSearchNotif = false) }
                 cancelQuickSearchNotification()
             }
-            ACTION_QUICK_SEARCH_REPLY -> {
-                val replyBundle = RemoteInput.getResultsFromIntent(intent)
-                val query = replyBundle?.getCharSequence(KEY_QUICK_SEARCH_INPUT)?.toString()?.trim().orEmpty()
-                if (query.isNotEmpty()) {
-                    startActivity(
-                        Intent(this, MainActivity::class.java).apply {
-                            this.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                            putExtra(MainActivity.EXTRA_OPEN_BROWSER, true)
-                            putExtra(MainActivity.EXTRA_SEARCH_QUERY, query)
-                        }
-                    )
-                }
-                syncQuickSearchNotification(FxRepository.getState())
-            }
             ACTION_START_AUDIO_ONLY, null -> {
                 // Keep foreground media session & background playback alive
             }
@@ -351,14 +340,30 @@ class FloatingFxService : Service() {
 
     private fun maybeLoadArtwork(url: String) {
         val clean = url.trim()
-        if (clean.isEmpty() || clean == cachedArtworkUrl) return
+        if (clean == cachedArtworkUrl) return
         cachedArtworkUrl = clean
+        if (clean.isEmpty()) {
+            if (cachedArtworkBitmap != null) {
+                cachedArtworkBitmap = null
+                artworkVersion++
+            }
+            return
+        }
+        // Clear old song artwork immediately so previous track thumbnail never lingers on a new song
+        if (cachedArtworkBitmap != null) {
+            cachedArtworkBitmap = null
+            artworkVersion++
+        }
         artworkExecutor.execute {
             val bmp = runCatching {
                 val conn = NetworkBypassManager.openProxiedConnection(
                     urlStr = clean,
                     connectTimeoutMs = 5_000,
                     readTimeoutMs = 6_000
+                )
+                conn.setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
                 )
                 try {
                     if (conn.responseCode !in 200..299) return@runCatching null
@@ -367,7 +372,7 @@ class FloatingFxService : Service() {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
                     var sample = 1
-                    while (bounds.outWidth / sample > 320 || bounds.outHeight / sample > 320) {
+                    while (bounds.outWidth / sample > 480 || bounds.outHeight / sample > 480) {
                         sample *= 2
                     }
                     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
@@ -379,9 +384,10 @@ class FloatingFxService : Service() {
 
             if (bmp != null && clean == cachedArtworkUrl && !stopping) {
                 cachedArtworkBitmap = bmp
+                artworkVersion++
                 mainHandler.post {
                     if (!stopping) {
-                        syncNotifications(FxRepository.getState(), BrowserMediaBridge.webMedia)
+                        syncNotifications(FxRepository.getState(), BrowserMediaBridge.webMedia, forceMediaNotif = true)
                     }
                 }
             }
@@ -474,6 +480,7 @@ class FloatingFxService : Service() {
         }
         cachedArtworkBitmap?.let { bmp ->
             metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bmp)
+            metaBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ART, bmp)
         }
         session.setMetadata(metaBuilder.build())
 
@@ -525,7 +532,6 @@ class FloatingFxService : Service() {
         )
 
         val appName = getString(R.string.app_name)
-        updateMediaSessionState(state, media)
 
         // Rich Lock Screen + Notification Shade 5-Button Media Card when Browser media is active
         if (media.hasMedia && mediaSession != null) {
@@ -589,6 +595,8 @@ class FloatingFxService : Service() {
     }
 
     private fun startAsForeground(state: FxState, media: ActiveWebMedia) {
+        updateMediaSessionState(state, media)
+        lastMediaNotifSignature = mediaNotifSignature(state, media)
         val notif = buildNotification(state, media)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
@@ -597,73 +605,60 @@ class FloatingFxService : Service() {
         }
     }
 
-    private fun syncNotifications(state: FxState, media: ActiveWebMedia) {
-        val mgr = getSystemService(NotificationManager::class.java)
-        mgr?.notify(NOTIF_ID, buildNotification(state, media))
+    private fun mediaNotifSignature(state: FxState, media: ActiveWebMedia): String {
+        return "${media.hasMedia}|${media.isPlaying}|${media.title}|${media.artist}|$artworkVersion|${media.loopOne}|${state.enabled}|$isBubbleVisible"
+    }
+
+    private fun syncNotifications(state: FxState, media: ActiveWebMedia, forceMediaNotif: Boolean = false) {
+        updateMediaSessionState(state, media)
+        val sig = mediaNotifSignature(state, media)
+        if (forceMediaNotif || sig != lastMediaNotifSignature) {
+            lastMediaNotifSignature = sig
+            val mgr = getSystemService(NotificationManager::class.java)
+            mgr?.notify(NOTIF_ID, buildNotification(state, media))
+        }
         syncQuickSearchNotification(state)
     }
 
-    private fun syncQuickSearchNotification(state: FxState) {
+    private fun syncQuickSearchNotification(state: FxState, force: Boolean = false) {
         if (!state.quickSearchNotif || !NotificationManagerCompat.from(this).areNotificationsEnabled()) {
             cancelQuickSearchNotification()
             return
         }
 
+        val activeSite = BrowserMediaBridge.detectActiveSite()
+        val searchSig = "on|${activeSite.name}"
+        if (!force && searchSig == lastQuickSearchSignature) return
+        lastQuickSearchSignature = searchSig
+
+        // Launches lightweight translucent floating search bar over current app (0% SystemUI crash!)
         val openSearchPi = PendingIntent.getActivity(
             this,
             21,
-            Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(MainActivity.EXTRA_OPEN_BROWSER, true)
-                putExtra(MainActivity.EXTRA_FOCUS_SEARCH, true)
+            Intent(this, QuickSearchActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val hidePi = servicePendingIntent(ACTION_HIDE_QUICK_SEARCH, 22)
 
-        val modeHint = if (state.searchInSiteMode) {
-            "Cari di situs aktif (YT / TikTok / IG)..."
-        } else {
-            "Pencarian Cepat UraiNada..."
-        }
-
         val remoteViews = RemoteViews(packageName, R.layout.notif_quick_search).apply {
-            setTextViewText(R.id.notifSearchHint, modeHint)
-            setOnClickPendingIntent(R.id.notifSearchLogo, openSearchPi)
+            setTextViewText(R.id.notifSearchHint, activeSite.notifHint)
+            setOnClickPendingIntent(R.id.notifSearchRoot, openSearchPi)
             setOnClickPendingIntent(R.id.notifSearchBox, openSearchPi)
             setOnClickPendingIntent(R.id.notifSearchClose, hidePi)
         }
 
-        // Direct-Reply RemoteInput allows typing a search directly inside the notification shade
-        val remoteInput = RemoteInput.Builder(KEY_QUICK_SEARCH_INPUT)
-            .setLabel(modeHint)
-            .build()
-        val replyFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-        } else {
-            PendingIntent.FLAG_UPDATE_CURRENT
-        }
-        val replyPi = PendingIntent.getService(
-            this,
-            23,
-            Intent(this, FloatingFxService::class.java).apply { action = ACTION_QUICK_SEARCH_REPLY },
-            replyFlags
-        )
-        val replyAction = NotificationCompat.Action.Builder(
-            R.drawable.ic_search,
-            "Ketik Cari",
-            replyPi
-        ).addRemoteInput(remoteInput).build()
-
+        // Sleek 1-row GoTube-style search bar (no DecoratedCustomViewStyle header, no RemoteInput crash on XOS/Android 14-15)
         val searchNotif = NotificationCompat.Builder(this, CHANNEL_SEARCH_ID)
             .setSmallIcon(R.drawable.ic_stat_urainada)
             .setCustomContentView(remoteViews)
-            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            .setCustomBigContentView(remoteViews)
             .setContentIntent(openSearchPi)
+            .setShowWhen(false)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET) // Hidden on Lock Screen!
             .setOngoing(true)
             .setSilent(true)
-            .addAction(replyAction)
             .build()
 
         runCatching {
@@ -673,6 +668,7 @@ class FloatingFxService : Service() {
     }
 
     private fun cancelQuickSearchNotification() {
+        lastQuickSearchSignature = null
         runCatching {
             val mgr = getSystemService(NotificationManager::class.java)
             mgr?.cancel(SEARCH_NOTIF_ID)

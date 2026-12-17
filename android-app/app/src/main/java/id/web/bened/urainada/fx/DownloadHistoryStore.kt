@@ -1,12 +1,16 @@
 package id.web.bened.urainada.fx
 
+import android.app.DownloadManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
@@ -19,7 +23,77 @@ object DownloadHistoryStore {
     private const val PREFS_NAME = "urainada_download_history_v1"
     private const val KEY_RECORDS = "records_json"
     private const val MAX_RECORDS = 100
-    private const val PUBLIC_SUBFOLDER = "UraiNada"
+    const val DEFAULT_LOCATION = "Download/UraiNada"
+    const val LOCATION_AUTO = "Auto"
+    const val LOCATION_DOWNLOAD_ROOT = "Download"
+
+    fun sanitizeLocation(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.equals(LOCATION_AUTO, ignoreCase = true)) return LOCATION_AUTO
+        if (trimmed.equals(LOCATION_DOWNLOAD_ROOT, ignoreCase = true)) return LOCATION_DOWNLOAD_ROOT
+        val sub = trimmed.removePrefix("Download/").removePrefix("Download").trim('/')
+            .replace(Regex("[\\\\:*?\"<>|\\r\\n\\t]+"), "")
+            .replace("..", "")
+            .trim()
+        return if (sub.isEmpty()) DEFAULT_LOCATION else "Download/$sub"
+    }
+
+    fun displayLocationLabel(raw: String?): String {
+        val clean = sanitizeLocation(raw)
+        return when (clean) {
+            LOCATION_AUTO -> "Otomatis (Music & Movies)"
+            LOCATION_DOWNLOAD_ROOT -> "Download (Utama)"
+            else -> clean
+        }
+    }
+
+    fun openDownloadFolder(context: Context, locationRaw: String? = null) {
+        val cleanLoc = sanitizeLocation(locationRaw ?: FxRepository.getState().downloadLocation)
+        val relPath = when (cleanLoc) {
+            LOCATION_AUTO -> "Music/UraiNada"
+            else -> cleanLoc
+        }
+
+        // 1. Try opening the exact directory directly in Android Files (DocumentsUI)
+        val docUri = Uri.parse(
+            "content://com.android.externalstorage.documents/document/primary%3A${Uri.encode(relPath)}"
+        )
+        val directIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(docUri, DocumentsContract.Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val openedDirect = runCatching {
+            context.startActivity(directIntent)
+            true
+        }.getOrDefault(false)
+        if (openedDirect) return
+
+        // 2. Reliable universal fallback: system Downloads manager (works on XOS, MIUI, OneUI, Pixel)
+        val openedDownloads = runCatching {
+            context.startActivity(
+                Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+            true
+        }.getOrDefault(false)
+        if (openedDownloads) return
+
+        // 3. Final fallback: File browser tree or helpful path toast
+        val openedTree = runCatching {
+            context.startActivity(
+                Intent(Intent.ACTION_GET_CONTENT).apply {
+                    type = "*/*"
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+            true
+        }.getOrDefault(false)
+        if (!openedTree) {
+            Toast.makeText(context, "Lokasi file: Penyimpanan Internal/$relPath", Toast.LENGTH_LONG).show()
+        }
+    }
 
     @Synchronized
     fun getAll(context: Context): List<DownloadRecord> {
@@ -41,7 +115,7 @@ object DownloadHistoryStore {
                         formatBadge = obj.optString("formatBadge"),
                         fxSummary = obj.optString("fxSummary"),
                         sizeBytes = obj.optLong("sizeBytes", 0L),
-                        savedPathLabel = obj.optString("savedPathLabel", "Download/UraiNada"),
+                        savedPathLabel = obj.optString("savedPathLabel", DEFAULT_LOCATION),
                         contentUri = obj.optString("contentUri"),
                         mimeType = obj.optString("mimeType", "application/octet-stream"),
                         timestampMs = obj.optLong("timestampMs", 0L)
@@ -108,9 +182,9 @@ object DownloadHistoryStore {
     }
 
     /**
-     * Saves the rendered/downloaded local file into public Download/UraiNada storage.
-     * Uses Scoped Storage MediaStore.Downloads on Android 10+ (zero runtime storage permission needed)
-     * and standard public Downloads + FileProvider on Android 9.
+     * Saves the rendered/downloaded local file into the user-configured public folder
+     * (Download/UraiNada, Download, Download/<Custom>, or Auto -> Music/UraiNada & Movies/UraiNada).
+     * 100% Scoped-Storage safe on Android 10-15 and FileProvider-safe on Android 9.
      */
     fun exportToPublicDownloads(
         context: Context,
@@ -119,19 +193,46 @@ object DownloadHistoryStore {
         mimeType: String
     ): Pair<String, String> {
         val appCtx = context.applicationContext
+        val prefLoc = sanitizeLocation(FxRepository.getState().downloadLocation)
+        val isAudio = mimeType.startsWith("audio/", ignoreCase = true)
+        val isVideo = mimeType.startsWith("video/", ignoreCase = true)
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = appCtx.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, desiredFileName)
-                put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(
-                    MediaStore.Downloads.RELATIVE_PATH,
-                    "${Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_SUBFOLDER"
+            val (collectionUri, relPath, label) = when {
+                prefLoc == LOCATION_AUTO && isAudio -> Triple(
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    "${Environment.DIRECTORY_MUSIC}/UraiNada",
+                    "Music/UraiNada"
                 )
-                put(MediaStore.Downloads.IS_PENDING, 1)
+                prefLoc == LOCATION_AUTO && isVideo -> Triple(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    "${Environment.DIRECTORY_MOVIES}/UraiNada",
+                    "Movies/UraiNada"
+                )
+                prefLoc == LOCATION_DOWNLOAD_ROOT -> Triple(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    Environment.DIRECTORY_DOWNLOADS,
+                    "Download"
+                )
+                else -> {
+                    val sub = prefLoc.removePrefix("Download/").ifBlank { "UraiNada" }
+                    Triple(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        "${Environment.DIRECTORY_DOWNLOADS}/$sub",
+                        "Download/$sub"
+                    )
+                }
             }
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: throw IllegalStateException("Gagal membuat file di Download/$PUBLIC_SUBFOLDER")
+
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, desiredFileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(collectionUri, values)
+                ?: throw IllegalStateException("Gagal membuat file di $label")
             try {
                 resolver.openOutputStream(uri)?.use { out ->
                     FileInputStream(sourceFile).use { input ->
@@ -140,18 +241,42 @@ object DownloadHistoryStore {
                 } ?: throw IllegalStateException("Gagal menulis stream file unduhan")
 
                 val done = ContentValues().apply {
-                    put(MediaStore.Downloads.IS_PENDING, 0)
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
                 }
                 resolver.update(uri, done, null, null)
-                return Pair(uri.toString(), "Download/$PUBLIC_SUBFOLDER")
+                return Pair(uri.toString(), label)
             } catch (e: Exception) {
                 runCatching { resolver.delete(uri, null, null) }
                 throw e
             }
         } else {
             @Suppress("DEPRECATION")
-            val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val targetDir = File(downloadsDir, PUBLIC_SUBFOLDER)
+            val (baseDir, sub, label) = when {
+                prefLoc == LOCATION_AUTO && isAudio -> Triple(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC),
+                    "UraiNada",
+                    "Music/UraiNada"
+                )
+                prefLoc == LOCATION_AUTO && isVideo -> Triple(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                    "UraiNada",
+                    "Movies/UraiNada"
+                )
+                prefLoc == LOCATION_DOWNLOAD_ROOT -> Triple(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "",
+                    "Download"
+                )
+                else -> {
+                    val s = prefLoc.removePrefix("Download/").ifBlank { "UraiNada" }
+                    Triple(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        s,
+                        "Download/$s"
+                    )
+                }
+            }
+            val targetDir = if (sub.isEmpty()) baseDir else File(baseDir, sub)
             if (!targetDir.exists()) targetDir.mkdirs()
 
             var destFile = File(targetDir, desiredFileName)
@@ -181,7 +306,7 @@ object DownloadHistoryStore {
                 "${appCtx.packageName}.fileprovider",
                 destFile
             )
-            return Pair(uri.toString(), "Download/$PUBLIC_SUBFOLDER")
+            return Pair(uri.toString(), label)
         }
     }
 }
