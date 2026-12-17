@@ -27,8 +27,69 @@ object ProMediaDownloader : MediaDownloaderBackend {
     @Volatile
     private var engineReady = false
 
+    @Volatile
+    private var autoUpdatedThisSession = false
+
     private val activeFfmpegProcesses = ConcurrentHashMap<String, Process>()
+    private val activeYtdlProcessIds = ConcurrentHashMap<String, String>()
     private val cancelledJobs = ConcurrentHashMap.newKeySet<String>()
+
+    private fun isYouTubeUrl(url: String): Boolean {
+        val low = url.lowercase(Locale.US)
+        return low.contains("youtube.com") || low.contains("youtu.be")
+    }
+
+    private fun normalizeTargetUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (!isYouTubeUrl(trimmed)) return trimmed
+        // Strip Mix/Radio &list=RD... params on watch URLs to avoid playlist-radio edge cases
+        val vMatch = Regex("[?&]v=([A-Za-z0-9_-]{11})").find(trimmed)
+        if (vMatch != null && trimmed.contains("/watch", ignoreCase = true)) {
+            return "https://www.youtube.com/watch?v=${vMatch.groupValues[1]}"
+        }
+        return trimmed
+    }
+
+    private fun getYtdlpCacheDir(context: Context): File {
+        val dir = File(context.applicationContext.cacheDir, "ytdlp_cache")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun applyCommonOptions(
+        context: Context,
+        req: YoutubeDLRequest,
+        url: String,
+        playerClient: String? = null
+    ) {
+        req.addOption("--cache-dir", getYtdlpCacheDir(context).absolutePath)
+        req.addOption("--no-playlist")
+        req.addOption("--force-ipv4")
+        req.addOption("--socket-timeout", 25)
+        req.addOption("--retries", 4)
+        req.addOption("--fragment-retries", 4)
+        req.addOption("--extractor-retries", 3)
+        if (isYouTubeUrl(url)) {
+            // Required by yt-dlp >= 2025.11 so bundled QuickJS (libqjs.so) solves YouTube n-sig challenges
+            req.addOption("--remote-components", "ejs:github")
+            if (!playerClient.isNullOrBlank()) {
+                req.addOption("--extractor-args", "youtube:player_client=$playerClient")
+            }
+        }
+        NetworkBypassManager.getActiveProxyUrl()?.let { proxyUrl ->
+            req.addOption("--proxy", proxyUrl)
+        }
+    }
+
+    private fun isRetryableYouTube403(err: Throwable): Boolean {
+        val msg = (err.message.orEmpty() + " " + (err.cause?.message.orEmpty())).lowercase(Locale.US)
+        return msg.contains("403") ||
+            msg.contains("forbidden") ||
+            msg.contains("nsig") ||
+            msg.contains("sabr") ||
+            msg.contains("requested format is not available") ||
+            msg.contains("sign in to confirm")
+    }
 
     @Synchronized
     override fun ensureInitialized(context: Context) {
@@ -80,13 +141,10 @@ object ProMediaDownloader : MediaDownloaderBackend {
         val appCtx = context.applicationContext
         ensureInitialized(appCtx)
 
-        val request = YoutubeDLRequest(url).apply {
-            addOption("--no-playlist")
+        val cleanUrl = normalizeTargetUrl(url)
+        val request = YoutubeDLRequest(cleanUrl).apply {
             addOption("--no-warnings")
-            addOption("--socket-timeout", 20)
-            NetworkBypassManager.getActiveProxyUrl()?.let { proxyUrl ->
-                addOption("--proxy", proxyUrl)
-            }
+            applyCommonOptions(appCtx, this, cleanUrl)
         }
         val info = YoutubeDL.getInstance().getInfo(request)
         val duration = info.duration.coerceAtLeast(0)
@@ -104,7 +162,7 @@ object ProMediaDownloader : MediaDownloaderBackend {
         val videoOptions = buildVideoOptions(info, formats, duration, bestAudioBytes)
 
         return MediaAnalysis(
-            url = info.webpageUrl?.takeIf { it.isNotBlank() } ?: url,
+            url = normalizeTargetUrl(info.webpageUrl?.takeIf { it.isNotBlank() } ?: cleanUrl),
             title = title,
             uploader = uploader,
             durationSec = duration,
@@ -384,38 +442,77 @@ object ProMediaDownloader : MediaDownloaderBackend {
         try {
             onProgress(2, "Mengunduh sumber media...", option.qualityLabel)
 
+            val dlUrl = normalizeTargetUrl(analysis.url)
             val outTemplate = File(workDir, "source.%(ext)s").absolutePath
-            val req = YoutubeDLRequest(analysis.url).apply {
-                addOption("-o", outTemplate)
-                addOption("-f", option.selector)
-                addOption("--no-playlist")
-                addOption("--no-part")
-                addOption("--no-mtime")
-                addOption("--socket-timeout", 25)
-                NetworkBypassManager.getActiveProxyUrl()?.let { proxyUrl ->
-                    addOption("--proxy", proxyUrl)
-                }
-                if (option.kind == DownloadMediaKind.VIDEO) {
-                    val mergeFmt = when (targetExt) {
-                        "mkv" -> "mkv"
-                        "webm" -> "webm"
-                        else -> "mp4"
-                    }
-                    addOption("--merge-output-format", mergeFmt)
-                }
-            }
-
             val dlWeight = if (shouldApplyFx || option.kind == DownloadMediaKind.AUDIO || targetExt == "mov") {
                 0.68f
             } else {
                 0.92f
             }
 
-            YoutubeDL.getInstance().execute(req, jobId) { progress, etaSec, _ ->
-                if (progress >= 0f) {
-                    val pct = (2 + (progress.coerceIn(0f, 100f) * dlWeight)).toInt().coerceIn(2, 92)
-                    val etaText = if (etaSec > 0) " · sisa ~${etaSec}d" else ""
-                    onProgress(pct, "Mengunduh ${progress.toInt()}%$etaText", option.qualityLabel)
+            fun buildDlReq(selector: String, playerClient: String?): YoutubeDLRequest {
+                return YoutubeDLRequest(dlUrl).apply {
+                    addOption("-o", outTemplate)
+                    addOption("-f", selector)
+                    addOption("--no-part")
+                    addOption("--no-mtime")
+                    applyCommonOptions(appCtx, this, dlUrl, playerClient)
+                    if (option.kind == DownloadMediaKind.VIDEO) {
+                        val mergeFmt = when (targetExt) {
+                            "mkv" -> "mkv"
+                            "webm" -> "webm"
+                            else -> "mp4"
+                        }
+                        addOption("--merge-output-format", mergeFmt)
+                    }
+                }
+            }
+
+            fun executeAttempt(procId: String, req: YoutubeDLRequest) {
+                workDir.listFiles()?.forEach { it.delete() }
+                activeYtdlProcessIds[jobId] = procId
+                YoutubeDL.getInstance().execute(req, procId) { progress, etaSec, _ ->
+                    if (progress >= 0f) {
+                        val pct = (2 + (progress.coerceIn(0f, 100f) * dlWeight)).toInt().coerceIn(2, 92)
+                        val etaText = if (etaSec > 0) " · sisa ~${etaSec}d" else ""
+                        onProgress(pct, "Mengunduh ${progress.toInt()}%$etaText", option.qualityLabel)
+                    }
+                }
+            }
+
+            // Stage 1: Default QuickJS EJS + IPv4
+            try {
+                executeAttempt(jobId, buildDlReq(option.selector, null))
+            } catch (err1: Throwable) {
+                if (cancelledJobs.contains(jobId) || !isYouTubeUrl(dlUrl) || !isRetryableYouTube403(err1)) {
+                    throw err1
+                }
+                // Stage 2: Automatic alternate YouTube client fallback (android_vr / tv / web_embedded / mweb)
+                onProgress(5, "YouTube menolak (403) — mencoba jalur alternatif...", option.qualityLabel)
+                val fallbackSelector = if (option.kind == DownloadMediaKind.AUDIO) {
+                    "bestaudio/best"
+                } else {
+                    val h = option.videoHeight.takeIf { it > 0 } ?: 720
+                    "bestvideo[height<=$h]+bestaudio/best[height<=$h]/best"
+                }
+                try {
+                    executeAttempt(
+                        "${jobId}_alt",
+                        buildDlReq(fallbackSelector, "android_vr,tv,web_embedded,mweb")
+                    )
+                } catch (err2: Throwable) {
+                    if (cancelledJobs.contains(jobId) || autoUpdatedThisSession || !isRetryableYouTube403(err2)) {
+                        throw err2
+                    }
+                    // Stage 3: Self-heal by silently updating yt-dlp to latest Nightly and retrying once
+                    onProgress(8, "Memperbarui mesin unduh YouTube otomatis...", "Mengambil perbaikan terbaru")
+                    autoUpdatedThisSession = true
+                    val (updatedOk, _) = updateEngine(appCtx, nightly = true)
+                    if (!updatedOk || cancelledJobs.contains(jobId)) {
+                        throw err2
+                    }
+                    onProgress(10, "Mengulang unduhan dengan mesin terbaru...", option.qualityLabel)
+                    executeAttempt("${jobId}_upd", buildDlReq(fallbackSelector, null))
                 }
             }
 
@@ -515,6 +612,7 @@ object ProMediaDownloader : MediaDownloaderBackend {
             onProgress(100, "Selesai disimpan!", "$savedFolder/$finalFileName")
             return record
         } finally {
+            activeYtdlProcessIds.remove(jobId)
             activeFfmpegProcesses.remove(jobId)
             cancelledJobs.remove(jobId)
             runCatching { workDir.deleteRecursively() }
@@ -523,6 +621,8 @@ object ProMediaDownloader : MediaDownloaderBackend {
 
     override fun cancelJob(jobId: String) {
         cancelledJobs.add(jobId)
+        val ytdlProcId = activeYtdlProcessIds.remove(jobId) ?: jobId
+        runCatching { YoutubeDL.getInstance().destroyProcessById(ytdlProcId) }
         runCatching { YoutubeDL.getInstance().destroyProcessById(jobId) }
         activeFfmpegProcesses.remove(jobId)?.let { proc ->
             runCatching { proc.destroy() }

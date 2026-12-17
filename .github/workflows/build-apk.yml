@@ -92,14 +92,13 @@ jobs:
           cat <<'EOF' > release_notes.md
           Rilis resmi Android Native Kotlin UraiNada v__VER__ (100% Lokal di HP, Rp 0 Server):
 
-          - **Perbaikan Kritis Anti-Blokir Bawaan & Tampilan Ringkas v__VER__ (Lite & Pro):**
-            1. **Fix Root-Cause Anti-Blokir `Halaman tidak tersedia` (`::1` vs `127.0.0.1`):**
-               - Memperbaiki regresi fatal sejak `v1.3.0`: pada Android `libcore`, `InetAddress.getLoopbackAddress()` mengembalikan IPv6 `::1` sehingga seluruh koneksi WebView ke IPv4 `http://127.0.0.1:PORT` langsung ditolak (`ECONNREFUSED`). Kini `ServerSocket` di-bind eksplisit ke IPv4 `127.0.0.1` (`getByAddress(127,0,0,1)`, nol DNS) di background thread.
-               - Dipadukan dengan **TCP-Level SNI Packet Segmentation murni** (`TCP_NODELAY` + jeda 3ms, byte TLS 1.3 Post-Quantum utuh), terowongan HTTP/2 tanpa putus (`soTimeout = 0` + KeepAlive), serta **sticky 5-provider DoH** (`1.0.0.1`, `8.8.8.8`, `1.1.1.1`, `dns.google`, `cloudflare-dns.com`) + filter IP blokir Komdigi.
-            2. **Popup `Anti-Blokir & Proxy` Lebih Ringkas & Rapi:** lebar ramping dengan 3 pilihan singkat (`Normal`, `Bawaan Aplikasi`, `Proxy Sendiri`) tanpa teks bertele-tele, langsung memuat ulang URL asli (bukan halaman error cache).
-          - **Seluruh Fitur v1.3.x Tetap Lengkap:**
+          - **Perbaikan Kritis Unduhan YouTube `HTTP Error 403: Forbidden` (Khusus Pro v__VER__):**
+            1. **Aktifkan QuickJS EJS Solver (`--remote-components ejs:github` + `--cache-dir`):** mengizinkan runtime QuickJS bawaan `youtubedl-android 0.18.1` mengunduh & menyimpan solver tantangan JS YouTube agar tidak kena `403 Forbidden`.
+            2. **Kunci IPv4 (`--force-ipv4`) & Normalisasi URL Mix/Radio:** mencegah error `403` akibat beda IPv4/IPv6 pada jaringan seluler Indonesia dan membersihkan parameter `&list=RD...`.
+            3. **Pemulihan Otomatis 3-Tahap & Auto-Update `yt-dlp`:** otomatis memperbarui mesin `yt-dlp` bawaan (`2025.11.12`) ke versi terbaru secara senyap di latar belakang saat pertama dibuka (dan tiap 72 jam), plus fallback otomatis ke klien alternatif (`android_vr,tv,web_embedded,mweb`) jika YouTube mengembalikan `403`.
+          - **Seluruh Fitur & Perbaikan v1.3.x Tetap Lengkap (Lite & Pro):**
+            - Anti-Blokir bawaan IPv4 `127.0.0.1` (TCP SNI Split murni + sticky 5-provider DoH + popup 3 pilihan ringkas `Normal`/`Bawaan Aplikasi`/`Proxy Sendiri`).
             - Satu saklar terpadu `Mode Desktop (Landscape)` + keluar 1-klik `Mode HP ×`, Browser pencarian Google bebas + tombol `×` hapus URL + penanda situs aktif, tombol tema selalu berwarna, tombol `Mengambang` jelas, navigasi Material 3 Pill + animasi tab GPU `180ms`, dan splash screen kinetik `U -> n`.
-            - **Khusus Pro:** Tombol Unduh Bulat (FAB), `yt-dlp` + FFmpeg lokal bebas crash R8 dengan auto-fallback codec, `MP3 48k-320k` / `M4A` / `OGG` / `WAV` / `FLAC` & Video `144p-1080p HD` (`Original` / `Pakai Efek UraiNada`).
           EOF
           sed -i "s/__VER__/${APP_VERSION}/g" release_notes.md
 

@@ -793,8 +793,22 @@ class MainActivity : AppCompatActivity() {
         engineExecutor.execute {
             runCatching {
                 downloader.ensureInitialized(applicationContext)
-                val ver = downloader.getEngineVersion(applicationContext)
+                var ver = downloader.getEngineVersion(applicationContext)
                 latestEngineVersionLabel = "Versi yt-dlp: $ver · Siap"
+
+                // Auto-update bundled yt-dlp (2025.11.12) silently on first run or every 72 hours
+                // so YouTube cipher / 403 Forbidden fixes apply automatically without manual clicks.
+                val prefs = applicationContext.getSharedPreferences("urainada_pro_engine_v1", Context.MODE_PRIVATE)
+                val lastUpd = prefs.getLong("last_auto_update_ms", 0L)
+                val now = System.currentTimeMillis()
+                if (now - lastUpd > 72L * 60L * 60L * 1000L) {
+                    val (ok, _) = downloader.updateEngine(applicationContext, nightly = true)
+                    if (ok) {
+                        prefs.edit().putLong("last_auto_update_ms", now).apply()
+                        ver = downloader.getEngineVersion(applicationContext)
+                        latestEngineVersionLabel = "Versi yt-dlp: $ver · Siap"
+                    }
+                }
             }.onFailure { err ->
                 val detail = formatThrowableDetail(err, 90)
                 latestEngineVersionLabel = "Mesin belum siap: $detail"
