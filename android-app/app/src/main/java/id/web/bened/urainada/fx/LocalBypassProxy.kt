@@ -72,7 +72,10 @@ object LocalBypassProxy {
 
         val ss = ServerSocket()
         ss.reuseAddress = true
-        ss.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 128)
+        // CRITICAL: On Android libcore, InetAddress.getLoopbackAddress() returns IPv6 ::1!
+        // Bind explicitly to IPv4 127.0.0.1 (zero DNS) so http://127.0.0.1:PORT never hits ECONNREFUSED.
+        val ipv4Loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+        ss.bind(InetSocketAddress(ipv4Loopback, 0), 128)
         serverSocket = ss
         boundPort = ss.localPort
         running = true
