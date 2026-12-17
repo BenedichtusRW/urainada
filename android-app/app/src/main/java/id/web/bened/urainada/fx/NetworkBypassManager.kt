@@ -2,6 +2,7 @@ package id.web.bened.urainada.fx
 
 import android.app.Dialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
@@ -13,6 +14,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -185,7 +188,8 @@ object NetworkBypassManager {
     }
 
     /**
-     * Compact, sleek 3-choice Obsidian modal: Normal / Bawaan Aplikasi / Proxy Sendiri.
+     * Compact, sleek flat-row Material 3 dark modal matching SettingsSheetDialog 1:1:
+     * Normal / Bawaan Aplikasi (Anti-Blokir) / Proxy Sendiri.
      */
     fun showSettingsDialog(context: Context, onChanged: (FxState) -> Unit) {
         val current = FxRepository.getState()
@@ -200,171 +204,207 @@ object NetworkBypassManager {
             dm.widthPixels > dm.heightPixels
 
         fun dp(v: Int): Int = (v * dm.density).toInt()
-        fun pillBg(fill: Int, stroke: Int, radius: Int = 9): GradientDrawable = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(radius).toFloat()
-            setColor(fill)
-            setStroke(dp(1), stroke)
-        }
+        fun roundedBg(fill: Int, stroke: Int = Color.TRANSPARENT, radiusDp: Int = 12): GradientDrawable =
+            GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(radiusDp).toFloat()
+                setColor(fill)
+                if (stroke != Color.TRANSPARENT) setStroke(dp(1), stroke)
+            }
+
+        val bgSurface = Color.parseColor("#16181F")
+        val dividerColor = Color.parseColor("#222630")
+        val textMain = Color.parseColor("#F4F5F7")
+        val textSub = Color.parseColor("#9CA3AF")
+        val borderStroke = Color.parseColor("#2A303C")
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            background = pillBg(Color.parseColor("#16181D"), Color.parseColor("#353B47"), 14)
-            setPadding(dp(12), dp(11), dp(12), dp(11))
+            background = roundedBg(bgSurface, borderStroke, 16)
+            setPadding(0, dp(14), 0, dp(12))
         }
 
+        // Clean header (no bulky red X box)
         val header = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(10), dp(10))
         }
-        val tvTitle = TextView(context).apply {
+        header.addView(TextView(context).apply {
             text = "Anti-Blokir & Proxy"
-            setTextColor(Color.parseColor("#F4F5F7"))
-            textSize = 12.5f
+            setTextColor(textMain)
+            textSize = 15f
             setTypeface(null, android.graphics.Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val btnX = TextView(context).apply {
-            text = "X"
-            setTextColor(Color.parseColor("#F87171"))
-            textSize = 10.5f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-            background = pillBg(Color.parseColor("#1E2128"), Color.parseColor("#353B47"), 7)
-            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
+        })
+        header.addView(ImageView(context).apply {
+            setImageResource(R.drawable.ic_clear)
+            imageTintList = ColorStateList.valueOf(textSub)
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
             setOnClickListener { dialog.dismiss() }
-        }
-        header.addView(tvTitle)
-        header.addView(btnX)
+        })
         root.addView(header)
 
+        root.addView(View(context).apply {
+            setBackgroundColor(dividerColor)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+        })
+
         val scroll = ScrollView(context).apply {
-            val maxH = (dm.heightPixels * 0.56f).toInt().coerceAtLeast(dp(150))
+            val maxH = (dm.heightPixels * 0.54f).toInt().coerceAtLeast(dp(160))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 if (isLandscape) maxH else ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(8)
-            }
+            )
         }
         val body = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
         }
 
-        val optionCards = LinkedHashMap<NetworkBypassMode, LinearLayout>()
+        val radioOuters = LinkedHashMap<NetworkBypassMode, FrameLayout>()
+        val radioInners = LinkedHashMap<NetworkBypassMode, View>()
         val optionTitles = LinkedHashMap<NetworkBypassMode, TextView>()
-        val optionDots = LinkedHashMap<NetworkBypassMode, View>()
 
+        val proxyInputWrap = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(2), dp(16), dp(10))
+        }
         val etCustomProxy = EditText(context).apply {
             setText(current.customProxyUrl)
             hint = "http://ip:port atau socks5://ip:port"
-            setTextColor(Color.parseColor("#F4F5F7"))
+            setTextColor(textMain)
             setHintTextColor(Color.parseColor("#6B7280"))
-            textSize = 11f
+            textSize = 12f
             setSingleLine(true)
-            background = pillBg(Color.parseColor("#0E0F12"), Color.parseColor("#353B47"), 8)
-            setPadding(dp(9), dp(7), dp(9), dp(7))
+            background = roundedBg(Color.parseColor("#0E0F12"), borderStroke, 10)
+            setPadding(dp(11), dp(9), dp(11), dp(9))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(2)
-                bottomMargin = dp(2)
-            }
+            )
         }
+        proxyInputWrap.addView(etCustomProxy)
 
         fun renderSelection() {
-            val border = Color.parseColor("#252932")
-            val bgDark = Color.parseColor("#0E0F12")
-            val textMain = Color.parseColor("#F4F5F7")
-            val dotOff = Color.parseColor("#353B47")
-            for ((mode, card) in optionCards) {
+            val ringOff = Color.parseColor("#4B5563")
+            for (mode in NetworkBypassMode.entries) {
                 val active = mode == selectedMode
-                card.background = if (active) {
-                    pillBg(pal.accentSoftColor, pal.accentColor, 9)
-                } else {
-                    pillBg(bgDark, border, 9)
-                }
                 optionTitles[mode]?.setTextColor(if (active) pal.accentTextColor else textMain)
-                optionDots[mode]?.background = GradientDrawable().apply {
+                radioOuters[mode]?.background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(if (active) pal.accentColor else Color.TRANSPARENT)
-                    setStroke(dp(2), if (active) pal.accentTextColor else dotOff)
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(2), if (active) pal.accentColor else ringOff)
+                }
+                radioInners[mode]?.apply {
+                    visibility = if (active) View.VISIBLE else View.GONE
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(pal.accentColor)
+                    }
                 }
             }
-            etCustomProxy.visibility = if (selectedMode == NetworkBypassMode.CUSTOM_PROXY) View.VISIBLE else View.GONE
+            proxyInputWrap.visibility = if (selectedMode == NetworkBypassMode.CUSTOM_PROXY) View.VISIBLE else View.GONE
         }
 
         val entries = listOf(
-            Triple(NetworkBypassMode.OFF, "Normal", "Koneksi standar HP / VPN HP"),
+            Triple(NetworkBypassMode.OFF, "Normal", "Koneksi standar HP atau VPN sistem"),
             Triple(NetworkBypassMode.ANTI_BLOCK, "Bawaan Aplikasi", "Anti-Blokir DoH + bypass DPI lokal"),
-            Triple(NetworkBypassMode.CUSTOM_PROXY, "Proxy Sendiri", "HTTP / SOCKS5 kustom")
+            Triple(NetworkBypassMode.CUSTOM_PROXY, "Proxy Sendiri", "Alamat HTTP atau SOCKS5 pribadi")
         )
 
-        for ((mode, title, sub) in entries) {
-            val card = LinearLayout(context).apply {
+        entries.forEachIndexed { idx, (mode, title, sub) ->
+            val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = dp(5)
-                }
+                setPadding(dp(16), dp(12), dp(16), dp(12))
                 setOnClickListener {
                     selectedMode = mode
                     renderSelection()
                 }
             }
-            val dot = View(context).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(12), dp(12)).apply {
-                    marginEnd = dp(9)
+
+            val outer = FrameLayout(context).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                    marginEnd = dp(13)
                 }
             }
+            val inner = View(context).apply {
+                layoutParams = FrameLayout.LayoutParams(dp(8), dp(8), Gravity.CENTER)
+            }
+            outer.addView(inner)
+            radioOuters[mode] = outer
+            radioInners[mode] = inner
+
             val textCol = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
             val t = TextView(context).apply {
                 text = title
-                textSize = 11.5f
+                textSize = 13.5f
                 setTypeface(null, android.graphics.Typeface.BOLD)
             }
             val s = TextView(context).apply {
                 text = sub
-                setTextColor(Color.parseColor("#9CA3AF"))
-                textSize = 9.5f
-                setSingleLine(true)
+                setTextColor(textSub)
+                textSize = 11f
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(2) }
             }
             textCol.addView(t)
             textCol.addView(s)
-            card.addView(dot)
-            card.addView(textCol)
-            optionCards[mode] = card
+            row.addView(outer)
+            row.addView(textCol)
             optionTitles[mode] = t
-            optionDots[mode] = dot
-            body.addView(card)
+            body.addView(row)
+
+            if (idx < entries.lastIndex) {
+                body.addView(View(context).apply {
+                    setBackgroundColor(dividerColor)
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                        marginStart = dp(47)
+                    }
+                })
+            }
         }
 
-        body.addView(etCustomProxy)
+        body.addView(proxyInputWrap)
         scroll.addView(body)
         root.addView(scroll)
 
-        val btnSave = TextView(context).apply {
-            text = "Simpan"
-            gravity = Gravity.CENTER
-            textSize = 11.5f
+        root.addView(View(context).apply {
+            setBackgroundColor(dividerColor)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+        })
+
+        // Compact native right-aligned footer (Batal | Terapkan)
+        val footer = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(10), dp(14), 0)
+        }
+        footer.addView(TextView(context).apply {
+            text = "Batal"
+            setTextColor(textSub)
+            textSize = 12.5f
             setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setOnClickListener { dialog.dismiss() }
+        })
+        footer.addView(TextView(context).apply {
+            text = "Terapkan"
             setTextColor(Color.WHITE)
-            background = pillBg(pal.accentColor, pal.accentColor, 9)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            textSize = 12.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            background = roundedBg(pal.accentColor, pal.accentColor, 10)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(8)
-            }
+            ).apply { marginStart = dp(6) }
             setOnClickListener {
                 val proxyInput = etCustomProxy.text?.toString()?.trim().orEmpty()
                 if (selectedMode == NetworkBypassMode.CUSTOM_PROXY && normalizeProxyUrl(proxyInput) == null) {
@@ -382,14 +422,14 @@ object NetworkBypassManager {
                 dialog.dismiss()
                 onChanged(updated)
             }
-        }
-        root.addView(btnSave)
+        })
+        root.addView(footer)
 
         renderSelection()
         dialog.setContentView(root)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            val maxW = if (isLandscape) dp(360) else dp(316)
+            val maxW = if (isLandscape) dp(350) else dp(312)
             val w = (dm.widthPixels * 0.84f).toInt().coerceAtMost(maxW)
             setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
         }

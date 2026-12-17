@@ -3,6 +3,7 @@ package id.web.bened.urainada.fx
 import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -12,12 +13,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.view.ViewCompat
@@ -38,7 +39,7 @@ object SettingsSheetDialog {
         onToggleBackgroundPlay: (Boolean) -> Unit,
         onToggleQuickSearchNotif: (Boolean) -> Unit,
         onToggleAdBlock: (Boolean) -> Unit,
-        onOpenNetworkSettings: () -> Unit,
+        onOpenNetworkSettings: (onUpdated: () -> Unit) -> Unit,
         onDownloadLocationChanged: (String) -> Unit,
         onUpdateEngine: (nightly: Boolean) -> Unit,
         onClearCache: () -> Unit
@@ -350,76 +351,362 @@ object SettingsSheetDialog {
             syncing = false
         }
 
+        fun roundedBg(fill: Int, stroke: Int = Color.TRANSPARENT, radiusDp: Int = 12): GradientDrawable =
+            GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(radiusDp).toFloat()
+                setColor(fill)
+                if (stroke != Color.TRANSPARENT) setStroke(dp(1), stroke)
+            }
+
         fun openDownloadLocationPicker() {
-            val curLoc = DownloadHistoryStore.sanitizeLocation(FxRepository.getState().downloadLocation)
-            val labels = arrayOf(
-                "Download/UraiNada (Default)",
-                "Download (Folder Utama)",
-                "Otomatis (Audio ke Music, Video ke Movies)",
-                "Folder Kustom di dalam Download/..."
-            )
-            val checkedIdx = when (curLoc) {
+            val curState = FxRepository.getState()
+            val pal = curState.palette
+            val curLoc = DownloadHistoryStore.sanitizeLocation(curState.downloadLocation)
+            val isLand = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+                dm.widthPixels > dm.heightPixels
+            var selectedIdx = when (curLoc) {
                 DownloadHistoryStore.DEFAULT_LOCATION -> 0
                 DownloadHistoryStore.LOCATION_DOWNLOAD_ROOT -> 1
                 DownloadHistoryStore.LOCATION_AUTO -> 2
                 else -> 3
             }
 
-            AlertDialog.Builder(context)
-                .setTitle("Lokasi Penyimpanan Unduhan")
-                .setSingleChoiceItems(labels, checkedIdx) { dlg, which ->
-                    when (which) {
-                        0 -> {
-                            FxRepository.update(context) { it.copy(downloadLocation = DownloadHistoryStore.DEFAULT_LOCATION) }
-                            onDownloadLocationChanged(DownloadHistoryStore.DEFAULT_LOCATION)
-                            refreshUi()
-                            dlg.dismiss()
-                        }
-                        1 -> {
-                            FxRepository.update(context) { it.copy(downloadLocation = DownloadHistoryStore.LOCATION_DOWNLOAD_ROOT) }
-                            onDownloadLocationChanged(DownloadHistoryStore.LOCATION_DOWNLOAD_ROOT)
-                            refreshUi()
-                            dlg.dismiss()
-                        }
-                        2 -> {
-                            FxRepository.update(context) { it.copy(downloadLocation = DownloadHistoryStore.LOCATION_AUTO) }
-                            onDownloadLocationChanged(DownloadHistoryStore.LOCATION_AUTO)
-                            refreshUi()
-                            dlg.dismiss()
-                        }
-                        3 -> {
-                            dlg.dismiss()
-                            val currentSub = curLoc.removePrefix("Download/").takeIf {
-                                curLoc.startsWith("Download/")
-                            } ?: "UraiNada"
-                            val input = EditText(context).apply {
-                                inputType = InputType.TYPE_CLASS_TEXT
-                                setText(currentSub)
-                                hint = "Contoh: MusikSaya"
-                                setSelection(text.length)
-                                setPadding(dp(18), dp(14), dp(18), dp(14))
-                            }
-                            AlertDialog.Builder(context)
-                                .setTitle("Nama Subfolder di Download/")
-                                .setMessage("File akan disimpan ke Penyimpanan Internal/Download/<nama folder>.")
-                                .setView(input)
-                                .setPositiveButton("Simpan") { _, _ ->
-                                    val clean = DownloadHistoryStore.sanitizeLocation("Download/${input.text}")
-                                    FxRepository.update(context) { it.copy(downloadLocation = clean) }
-                                    onDownloadLocationChanged(clean)
-                                    refreshUi()
-                                    Toast.makeText(context, "Lokasi disimpan: $clean", Toast.LENGTH_SHORT).show()
-                                }
-                                .setNegativeButton("Batal", null)
-                                .show()
+            val subDlg = Dialog(context)
+            subDlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+            val borderStroke = Color.parseColor("#2A303C")
+
+            val modal = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBg(bgGroup, borderStroke, 16)
+                setPadding(0, dp(14), 0, dp(12))
+            }
+
+            val hdr = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), 0, dp(10), dp(10))
+            }
+            hdr.addView(TextView(context).apply {
+                text = "Lokasi Penyimpanan"
+                setTextColor(textMain)
+                textSize = 15f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            hdr.addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_clear)
+                imageTintList = ColorStateList.valueOf(textSub)
+                setPadding(dp(7), dp(7), dp(7), dp(7))
+                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+                setOnClickListener { subDlg.dismiss() }
+            })
+            modal.addView(hdr)
+            modal.addView(View(context).apply {
+                setBackgroundColor(dividerColor)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+            })
+
+            val options = listOf(
+                Pair("Download/UraiNada", "Folder khusus UraiNada (Default)"),
+                Pair("Download (Utama)", "Langsung di folder Download HP"),
+                Pair("Otomatis (Music & Movies)", "Audio ke Music, Video ke Movies"),
+                Pair("Folder Kustom", "Subfolder pilihan di Download/...")
+            )
+
+            val radioOuters = ArrayList<FrameLayout>()
+            val radioInners = ArrayList<View>()
+            val optionTitles = ArrayList<TextView>()
+
+            val customWrap = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(2), dp(16), dp(10))
+            }
+            val currentSub = curLoc.removePrefix("Download/").takeIf {
+                curLoc.startsWith("Download/")
+            } ?: "UraiNada"
+            val etSubfolder = EditText(context).apply {
+                inputType = InputType.TYPE_CLASS_TEXT
+                setText(currentSub)
+                hint = "Nama folder di Download/ (mis. MusikSaya)"
+                setTextColor(textMain)
+                setHintTextColor(textFaint)
+                textSize = 12f
+                setSingleLine(true)
+                background = roundedBg(bgMain, borderStroke, 10)
+                setPadding(dp(11), dp(9), dp(11), dp(9))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            customWrap.addView(etSubfolder)
+
+            fun renderChoices() {
+                val ringOff = Color.parseColor("#4B5563")
+                for (i in options.indices) {
+                    val active = i == selectedIdx
+                    optionTitles[i].setTextColor(if (active) pal.accentTextColor else textMain)
+                    radioOuters[i].background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.TRANSPARENT)
+                        setStroke(dp(2), if (active) pal.accentColor else ringOff)
+                    }
+                    radioInners[i].apply {
+                        visibility = if (active) View.VISIBLE else View.GONE
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(pal.accentColor)
                         }
                     }
                 }
-                .setNeutralButton("Buka Folder") { _, _ ->
-                    DownloadHistoryStore.openDownloadFolder(context)
+                customWrap.visibility = if (selectedIdx == 3) View.VISIBLE else View.GONE
+            }
+
+            val listScroll = ScrollView(context).apply {
+                val maxH = (dm.heightPixels * 0.54f).toInt().coerceAtLeast(dp(160))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    if (isLand) maxH else ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            val listCol = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+
+            options.forEachIndexed { idx, (title, sub) ->
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(16), dp(11), dp(16), dp(11))
+                    setOnClickListener {
+                        selectedIdx = idx
+                        renderChoices()
+                    }
                 }
-                .setNegativeButton("Tutup", null)
-                .show()
+                val outer = FrameLayout(context).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(13) }
+                }
+                val inner = View(context).apply {
+                    layoutParams = FrameLayout.LayoutParams(dp(8), dp(8), Gravity.CENTER)
+                }
+                outer.addView(inner)
+                radioOuters.add(outer)
+                radioInners.add(inner)
+
+                val col = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val t = TextView(context).apply {
+                    text = title
+                    textSize = 13.5f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                }
+                col.addView(t)
+                col.addView(TextView(context).apply {
+                    text = sub
+                    setTextColor(textSub)
+                    textSize = 11f
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(2) }
+                })
+                optionTitles.add(t)
+                row.addView(outer)
+                row.addView(col)
+                listCol.addView(row)
+
+                if (idx < options.lastIndex) {
+                    listCol.addView(View(context).apply {
+                        setBackgroundColor(dividerColor)
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                            marginStart = dp(47)
+                        }
+                    })
+                }
+            }
+            listCol.addView(customWrap)
+            listScroll.addView(listCol)
+            modal.addView(listScroll)
+
+            modal.addView(View(context).apply {
+                setBackgroundColor(dividerColor)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+            })
+
+            val ftr = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(10), dp(14), 0)
+            }
+            ftr.addView(TextView(context).apply {
+                text = "Buka Folder"
+                setTextColor(pal.accentTextColor)
+                textSize = 12f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setOnClickListener { DownloadHistoryStore.openDownloadFolder(context) }
+            })
+            ftr.addView(View(context).apply {
+                layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+            })
+            ftr.addView(TextView(context).apply {
+                text = "Batal"
+                setTextColor(textSub)
+                textSize = 12.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                setOnClickListener { subDlg.dismiss() }
+            })
+            ftr.addView(TextView(context).apply {
+                text = "Simpan"
+                setTextColor(Color.WHITE)
+                textSize = 12.5f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                background = roundedBg(pal.accentColor, pal.accentColor, 10)
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(4) }
+                setOnClickListener {
+                    val chosenLoc = when (selectedIdx) {
+                        0 -> DownloadHistoryStore.DEFAULT_LOCATION
+                        1 -> DownloadHistoryStore.LOCATION_DOWNLOAD_ROOT
+                        2 -> DownloadHistoryStore.LOCATION_AUTO
+                        else -> DownloadHistoryStore.sanitizeLocation("Download/${etSubfolder.text}")
+                    }
+                    FxRepository.update(context) { it.copy(downloadLocation = chosenLoc) }
+                    onDownloadLocationChanged(chosenLoc)
+                    refreshUi()
+                    Toast.makeText(
+                        context,
+                        "Lokasi unduhan: ${DownloadHistoryStore.displayLocationLabel(chosenLoc)}",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    subDlg.dismiss()
+                }
+            })
+            modal.addView(ftr)
+
+            renderChoices()
+            subDlg.setContentView(modal)
+            subDlg.window?.apply {
+                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                val maxW = if (isLand) dp(350) else dp(312)
+                val w = (dm.widthPixels * 0.84f).toInt().coerceAtMost(maxW)
+                setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            subDlg.show()
+        }
+
+        fun openEngineUpdatePicker() {
+            val pal = FxRepository.getState().palette
+            val isLand = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+                dm.widthPixels > dm.heightPixels
+            val borderStroke = Color.parseColor("#2A303C")
+            val subDlg = Dialog(context)
+            subDlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+
+            val modal = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = roundedBg(bgGroup, borderStroke, 16)
+                setPadding(0, dp(14), 0, dp(10))
+            }
+            val hdr = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(16), 0, dp(10), dp(10))
+            }
+            hdr.addView(TextView(context).apply {
+                text = "Perbarui Mesin Unduh"
+                setTextColor(textMain)
+                textSize = 15f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            hdr.addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_clear)
+                imageTintList = ColorStateList.valueOf(textSub)
+                setPadding(dp(7), dp(7), dp(7), dp(7))
+                layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+                setOnClickListener { subDlg.dismiss() }
+            })
+            modal.addView(hdr)
+            modal.addView(View(context).apply {
+                setBackgroundColor(dividerColor)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+            })
+
+            fun addChannelOption(title: String, sub: String, highlight: Boolean, onPick: () -> Unit) {
+                val row = LinearLayout(context).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(16), dp(12), dp(14), dp(12))
+                    setOnClickListener {
+                        subDlg.dismiss()
+                        onPick()
+                    }
+                }
+                val col = LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                col.addView(TextView(context).apply {
+                    text = title
+                    setTextColor(if (highlight) pal.accentTextColor else textMain)
+                    textSize = 13.5f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                })
+                col.addView(TextView(context).apply {
+                    text = sub
+                    setTextColor(textSub)
+                    textSize = 11f
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(2) }
+                })
+                row.addView(col)
+                row.addView(ImageView(context).apply {
+                    setImageResource(R.drawable.ic_chevron_right)
+                    imageTintList = ColorStateList.valueOf(textFaint)
+                    layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+                })
+                modal.addView(row)
+            }
+
+            addChannelOption(
+                "Nightly (Disarankan)",
+                "Perbaikan tercepat saat YouTube berubah",
+                highlight = true
+            ) {
+                dialog.dismiss()
+                onUpdateEngine(true)
+            }
+            modal.addView(View(context).apply {
+                setBackgroundColor(dividerColor)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                    marginStart = dp(16)
+                }
+            })
+            addChannelOption(
+                "Stable",
+                "Rilis stabil standar yt-dlp",
+                highlight = false
+            ) {
+                dialog.dismiss()
+                onUpdateEngine(false)
+            }
+
+            subDlg.setContentView(modal)
+            subDlg.window?.apply {
+                setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                val maxW = if (isLand) dp(340) else dp(304)
+                val w = (dm.widthPixels * 0.82f).toInt().coerceAtMost(maxW)
+                setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+            subDlg.show()
         }
 
         // ===================== SECTION 1: TAMPILAN =====================
@@ -549,8 +836,7 @@ object SettingsSheetDialog {
             "Normal, Bawaan Aplikasi (DoH + SNI), atau Proxy Sendiri",
             rightValue = "Normal"
         ) {
-            dialog.dismiss()
-            onOpenNetworkSettings()
+            onOpenNetworkSettings { refreshUi() }
         }.first
         body.addView(groupNetwork)
 
@@ -576,19 +862,7 @@ object SettingsSheetDialog {
                 "Perbarui Mesin Unduh",
                 engineVersionText
             ) {
-                AlertDialog.Builder(context)
-                    .setTitle("Perbarui Mesin Unduh (yt-dlp)")
-                    .setMessage("Pilih kanal pembaruan jika unduhan YouTube mengalami kendala:")
-                    .setPositiveButton("Nightly (Disarankan)") { _, _ ->
-                        dialog.dismiss()
-                        onUpdateEngine(true)
-                    }
-                    .setNeutralButton("Stable") { _, _ ->
-                        dialog.dismiss()
-                        onUpdateEngine(false)
-                    }
-                    .setNegativeButton("Batal", null)
-                    .show()
+                openEngineUpdatePicker()
             }
             addDivider(groupStorage)
         }

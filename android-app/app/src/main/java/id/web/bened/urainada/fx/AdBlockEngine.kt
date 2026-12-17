@@ -198,7 +198,12 @@ object AdBlockEngine {
                     try { video.playbackRate = 16; } catch (e) {}
                   }
                 } else if (video && video.__urainadaAdMuted) {
-                  video.muted = !!video.__urainadaAdWasMuted;
+                  var forceSound = (window.__URAINADA_FORCE_UNMUTE_UNTIL__ || 0) > Date.now();
+                  video.muted = forceSound ? false : !!video.__urainadaAdWasMuted;
+                  if (forceSound) {
+                    if (video.volume < 0.05) video.volume = 1.0;
+                    if (player && typeof player.unMute === 'function') player.unMute();
+                  }
                   video.__urainadaAdMuted = false;
                 }
 

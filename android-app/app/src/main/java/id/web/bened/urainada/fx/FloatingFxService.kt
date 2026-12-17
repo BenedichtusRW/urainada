@@ -12,8 +12,13 @@ import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.audiofx.AudioEffect
 import android.os.Build
@@ -138,7 +143,13 @@ class FloatingFxService : Service() {
     private var cachedArtworkUrl: String = ""
 
     @Volatile
+    private var cachedRawArtworkBitmap: Bitmap? = null
+
+    @Volatile
     private var cachedArtworkBitmap: Bitmap? = null
+
+    @Volatile
+    private var cachedArtworkPalette: PaletteTheme? = null
 
     @Volatile
     private var artworkVersion: Int = 0
@@ -164,6 +175,12 @@ class FloatingFxService : Service() {
             syncWakeLock(state)
             mainHandler.post {
                 if (!stopping) {
+                    val rawBmp = cachedRawArtworkBitmap
+                    if (rawBmp != null && cachedArtworkPalette != state.palette) {
+                        cachedArtworkBitmap = stampWatermarkOnSquareArtwork(rawBmp, state.palette)
+                        cachedArtworkPalette = state.palette
+                        artworkVersion++
+                    }
                     updateOverlayVisuals(state)
                     syncNotifications(state, BrowserMediaBridge.webMedia)
                 }
@@ -342,20 +359,91 @@ class FloatingFxService : Service() {
         mediaSession = session
     }
 
+    /**
+     * Center-crops artwork to a crisp 480x480 1:1 square so Android's Media Card never clips corners,
+     * then stamps a subtle translucent 'ben_dev' pill cleanly in the top-right corner (Opsi A — diagonal
+     * opposite of Android's bottom-left app badge).
+     */
+    private fun stampWatermarkOnSquareArtwork(src: Bitmap, pal: PaletteTheme): Bitmap {
+        val targetSize = 480
+        val out = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+
+        // 1. Center-crop source bitmap into 1:1 square
+        val sw = src.width
+        val sh = src.height
+        val cropSide = minOf(sw, sh).coerceAtLeast(1)
+        val left = ((sw - cropSide) / 2).coerceAtLeast(0)
+        val top = ((sh - cropSide) / 2).coerceAtLeast(0)
+        val srcRect = Rect(left, top, left + cropSide, top + cropSide)
+        val dstRect = Rect(0, 0, targetSize, targetSize)
+        val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(src, srcRect, dstRect, bmpPaint)
+
+        // 2. Draw sleek top-right 'ben_dev' micro-tag pill
+        val wmText = "ben_dev"
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = pal.accentTextColor
+            textSize = targetSize * 0.082f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        }
+        val textW = textPaint.measureText(wmText)
+        val fm = textPaint.fontMetrics
+        val textH = fm.descent - fm.ascent
+
+        val padX = targetSize * 0.036f
+        val padY = targetSize * 0.018f
+        val marginRight = targetSize * 0.052f
+        val marginTop = targetSize * 0.055f
+
+        val pillW = textW + padX * 2f
+        val pillH = textH + padY * 2f
+        val pillLeft = targetSize - marginRight - pillW
+        val pillTop = marginTop
+        val pillRect = RectF(pillLeft, pillTop, pillLeft + pillW, pillTop + pillH)
+        val radius = pillH * 0.42f
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(198, 14, 15, 20)
+            style = Paint.Style.FILL
+        }
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(
+                185,
+                Color.red(pal.accentColor),
+                Color.green(pal.accentColor),
+                Color.blue(pal.accentColor)
+            )
+            style = Paint.Style.STROKE
+            strokeWidth = targetSize * 0.010f
+        }
+        canvas.drawRoundRect(pillRect, radius, radius, fillPaint)
+        canvas.drawRoundRect(pillRect, radius, radius, strokePaint)
+
+        val textX = pillLeft + padX
+        val textY = pillTop + padY - fm.ascent
+        canvas.drawText(wmText, textX, textY, textPaint)
+        return out
+    }
+
     private fun maybeLoadArtwork(url: String) {
         val clean = url.trim()
         if (clean == cachedArtworkUrl) return
         cachedArtworkUrl = clean
         if (clean.isEmpty()) {
-            if (cachedArtworkBitmap != null) {
+            if (cachedArtworkBitmap != null || cachedRawArtworkBitmap != null) {
+                cachedRawArtworkBitmap = null
                 cachedArtworkBitmap = null
+                cachedArtworkPalette = null
                 artworkVersion++
             }
             return
         }
         // Clear old song artwork immediately so previous track thumbnail never lingers on a new song
-        if (cachedArtworkBitmap != null) {
+        if (cachedArtworkBitmap != null || cachedRawArtworkBitmap != null) {
+            cachedRawArtworkBitmap = null
             cachedArtworkBitmap = null
+            cachedArtworkPalette = null
             artworkVersion++
         }
         artworkExecutor.execute {
@@ -376,7 +464,7 @@ class FloatingFxService : Service() {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
                     var sample = 1
-                    while (bounds.outWidth / sample > 480 || bounds.outHeight / sample > 480) {
+                    while (bounds.outWidth / sample > 640 || bounds.outHeight / sample > 640) {
                         sample *= 2
                     }
                     val opts = BitmapFactory.Options().apply { inSampleSize = sample }
@@ -387,7 +475,11 @@ class FloatingFxService : Service() {
             }.getOrNull()
 
             if (bmp != null && clean == cachedArtworkUrl && !stopping) {
-                cachedArtworkBitmap = bmp
+                val pal = FxRepository.getState().palette
+                val decorated = runCatching { stampWatermarkOnSquareArtwork(bmp, pal) }.getOrElse { bmp }
+                cachedRawArtworkBitmap = bmp
+                cachedArtworkBitmap = decorated
+                cachedArtworkPalette = pal
                 artworkVersion++
                 mainHandler.post {
                     if (!stopping) {
