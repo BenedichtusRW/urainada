@@ -19,6 +19,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.Message
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextUtils
@@ -49,6 +50,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -88,6 +90,7 @@ class MainActivity : AppCompatActivity() {
         private const val URL_YOUTUBE = "https://m.youtube.com/"
         private const val URL_SOUNDCLOUD = "https://m.soundcloud.com/"
         private const val URL_GOOGLE = "https://www.google.com/"
+        private const val MAX_BROWSER_TABS = 5
 
         private const val UA_MOBILE_CLEAN =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
@@ -95,12 +98,35 @@ class MainActivity : AppCompatActivity() {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 
+    private class BrowserTab(
+        val id: String = UUID.randomUUID().toString().take(8),
+        val webView: BackgroundWebView,
+        @Volatile var url: String = URL_YT_MUSIC,
+        @Volatile var title: String = "YT Music",
+        val parentTabId: String? = null,
+        @Volatile var isPendingPopup: Boolean = false,
+        var hasLoaded: Boolean = false,
+        var usingTikTokDesktopUa: Boolean = false,
+        var lastPushedStateSig: String? = null,
+        var isNavigatingBack: Boolean = false,
+        val urlHistory: ArrayList<String> = ArrayList(),
+        val replacedAdUrls: HashSet<String> = HashSet()
+    )
+
     private val downloader: MediaDownloaderBackend = DownloaderBackendFactory.get()
     private val analysisExecutor = Executors.newFixedThreadPool(2)
     private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val engineExecutor = Executors.newSingleThreadExecutor()
     private val capturedPageStreams = ConcurrentHashMap<String, DetectedDirectMedia>()
-    private var lastPushedWebStateSig: String? = null
+    private val browserTabs = ArrayList<BrowserTab>()
+    private val pendingPopupTabs = LinkedHashMap<String, BrowserTab>()
+    private var activeBrowserTabIndex = 0
+    @Volatile
+    private var mediaOwnerTabId: String? = null
+    private val activeBrowserTab: BrowserTab
+        get() = browserTabs[activeBrowserTabIndex.coerceIn(0, (browserTabs.size - 1).coerceAtLeast(0))]
+    private val webView: BackgroundWebView
+        get() = activeBrowserTab.webView
     private val darkVideoPoster: Bitmap by lazy {
         Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
             eraseColor(Color.parseColor("#0E0F12"))
@@ -153,6 +179,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnSearchScope: TextView
     private lateinit var btnUrlClear: ImageView
     private lateinit var btnUrlPaste: ImageView
+    private lateinit var btnBrowserTabs: TextView
     private lateinit var bmYtMusic: TextView
     private lateinit var bmYouTube: TextView
     private lateinit var bmSoundCloud: TextView
@@ -160,7 +187,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var badgeNetworkActive: TextView
     private lateinit var etUrlBar: EditText
     private lateinit var webProgress: ProgressBar
-    private lateinit var webView: BackgroundWebView
+    private lateinit var webViewHost: FrameLayout
 
     // Efek Screen Controls
     private lateinit var tvMainStatus: TextView
@@ -194,7 +221,6 @@ class MainActivity : AppCompatActivity() {
     private var pendingBubbleAfterPermission = false
     private var pendingQuickSearchAfterNotifPerm = false
     private var notifPermRequestedOnce = false
-    private var usingTikTokDesktopUa = false
     private var pendingAutoPlayTopSite: ActiveSiteKind? = null
     private var pendingAutoPlayDeadlineMs: Long = 0L
     private var customFullscreenView: View? = null
@@ -318,12 +344,14 @@ class MainActivity : AppCompatActivity() {
             brandIntroOverlay.startAnimation(initial.palette.accentTextColor) {}
         }
         configureEditionUi()
-        setupWebView()
+        initBrowserTabs()
         setupInteractions()
         setupBackNavigation()
         requestNotificationPermissionIfNeeded()
 
-        webView.allowBackgroundPlayback = initial.backgroundPlay
+        for (tab in browserTabs) {
+            tab.webView.allowBackgroundPlayback = initial.backgroundPlay
+        }
         applyOrientation(initial.landscapeMode)
         applyResponsiveLayout(initial.landscapeMode || isCurrentScreenLandscape())
         renderState(initial)
@@ -384,8 +412,10 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         BrowserMediaBridge.setAppForeground(true)
-        webView.onResume()
-        webView.resumeTimers()
+        for (tab in browserTabs) {
+            tab.webView.onResume()
+            tab.webView.resumeTimers()
+        }
         if (pendingBubbleAfterPermission && Settings.canDrawOverlays(this)) {
             pendingBubbleAfterPermission = false
             FloatingFxService.startWithBubble(this)
@@ -408,10 +438,13 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
         BrowserMediaBridge.setAppForeground(false)
         val bg = FxRepository.getState().backgroundPlay
-        webView.allowBackgroundPlayback = bg
-        if (!bg) {
-            webView.onPause()
-        } else if (browserLoadedOnce) {
+        for (tab in browserTabs) {
+            tab.webView.allowBackgroundPlayback = bg
+            if (!bg) {
+                tab.webView.onPause()
+            }
+        }
+        if (bg && browserLoadedOnce) {
             FloatingFxService.startAudioKeepAlive(this)
             nudgeWebViewBackgroundKeepAlive()
         }
@@ -441,7 +474,14 @@ class MainActivity : AppCompatActivity() {
         analysisExecutor.shutdownNow()
         downloadExecutor.shutdownNow()
         engineExecutor.shutdownNow()
-        webView.destroy()
+        for (popup in pendingPopupTabs.values.toList()) {
+            destroyWebViewSafely(popup.webView)
+        }
+        pendingPopupTabs.clear()
+        for (tab in browserTabs.toList()) {
+            destroyWebViewSafely(tab.webView)
+        }
+        browserTabs.clear()
         super.onDestroy()
     }
 
@@ -583,6 +623,7 @@ class MainActivity : AppCompatActivity() {
         btnSearchScope = findViewById(R.id.btnSearchScope)
         btnUrlClear = findViewById(R.id.btnUrlClear)
         btnUrlPaste = findViewById(R.id.btnUrlPaste)
+        btnBrowserTabs = findViewById(R.id.btnBrowserTabs)
         bmYtMusic = findViewById(R.id.bmYtMusic)
         bmYouTube = findViewById(R.id.bmYouTube)
         bmSoundCloud = findViewById(R.id.bmSoundCloud)
@@ -590,7 +631,7 @@ class MainActivity : AppCompatActivity() {
         badgeNetworkActive = findViewById(R.id.badgeNetworkActive)
         etUrlBar = findViewById(R.id.etUrlBar)
         webProgress = findViewById(R.id.webProgress)
-        webView = findViewById(R.id.musicWebView)
+        webViewHost = findViewById(R.id.webViewHost)
 
         tvMainStatus = findViewById(R.id.tvMainStatus)
         fxBinder = FxPanelBinder(this, panelFxTab)
@@ -664,12 +705,15 @@ class MainActivity : AppCompatActivity() {
             handleAdaptiveBrowserDownload()
         }
 
-        // Mini-Browser controls
+        // Mini-Browser controls (Smart Back restores A/1 on redirect & auto-closes child tabs)
         findViewById<View>(R.id.btnWebBack).setOnClickListener {
-            if (webView.canGoBack()) webView.goBack()
+            handleBrowserBack()
         }
         findViewById<View>(R.id.btnWebReload).setOnClickListener {
             webView.reload()
+        }
+        btnBrowserTabs.setOnClickListener {
+            openBrowserTabsDialog()
         }
 
         // 1-tap toggle between Google Web search & Context-Aware Site search (YT/TikTok/IG/SC)
@@ -872,7 +916,9 @@ class MainActivity : AppCompatActivity() {
                 setDesktopLandscapeMode(next)
             },
             onToggleBackgroundPlay = { next ->
-                webView.allowBackgroundPlayback = next
+                for (tab in browserTabs) {
+                    tab.webView.allowBackgroundPlayback = next
+                }
                 FxRepository.update(this) { it.copy(backgroundPlay = next) }
                 if (next) {
                     FloatingFxService.startAudioKeepAlive(this)
@@ -1602,8 +1648,8 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 if (customFullscreenView != null) {
                     exitWebFullscreen()
-                } else if (activeTab == 0 && webView.canGoBack()) {
-                    webView.goBack()
+                } else if (activeTab == 0 && handleBrowserBack()) {
+                    return
                 } else if (activeTab != 0) {
                     selectTab(0)
                 } else {
@@ -1818,7 +1864,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private inner class WebMediaJsBridge {
+    private var pendingAutoPlayTabId: String? = null
+
+    private inner class WebMediaJsBridge(private val tabId: String) {
         @JavascriptInterface
         fun onMediaUpdate(rawJson: String?) {
             if (rawJson.isNullOrBlank()) return
@@ -1834,35 +1882,72 @@ class MainActivity : AppCompatActivity() {
                 val loopOne = obj.optBoolean("loopOne", false)
                 val pageUrl = obj.optString("pageUrl", "").trim()
 
-                BrowserMediaBridge.updateWebMedia(
-                    ActiveWebMedia(
-                        hasMedia = hasMedia,
-                        isPlaying = isPlaying,
-                        title = title,
-                        artist = artist,
-                        artworkUrl = artwork,
-                        durationMs = durationMs,
-                        positionMs = positionMs,
-                        loopOne = loopOne,
-                        pageUrl = pageUrl,
-                        updatedAtMs = System.currentTimeMillis()
-                    )
-                )
-                val urlChanged = pageUrl.isNotEmpty() &&
-                    (pageUrl.startsWith("http://", true) || pageUrl.startsWith("https://", true)) &&
-                    pageUrl != currentBrowserUrl
-                if (urlChanged) {
-                    currentBrowserUrl = pageUrl
-                    BrowserMediaBridge.updateBrowserUrl(pageUrl)
+                val tab = synchronized(browserTabs) { browserTabs.firstOrNull { it.id == tabId } }
+                if (tab != null && title.isNotEmpty()) {
+                    tab.title = title
                 }
-                if (urlChanged || (isPlaying && !FloatingFxService.isServiceRunning)) {
+
+                // Multi-tab media ownership: keep Tab 1's playing music on Lock Screen while browsing Tab 2
+                val owner = mediaOwnerTabId
+                val shouldPublishMedia = when {
+                    hasMedia && isPlaying -> {
+                        mediaOwnerTabId = tabId
+                        true
+                    }
+                    hasMedia -> {
+                        if (owner == null || owner == tabId || !BrowserMediaBridge.webMedia.isPlaying) {
+                            mediaOwnerTabId = tabId
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    else -> {
+                        if (owner == tabId) {
+                            mediaOwnerTabId = null
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                }
+
+                if (shouldPublishMedia) {
+                    BrowserMediaBridge.updateWebMedia(
+                        ActiveWebMedia(
+                            hasMedia = hasMedia,
+                            isPlaying = isPlaying,
+                            title = title,
+                            artist = artist,
+                            artworkUrl = artwork,
+                            durationMs = durationMs,
+                            positionMs = positionMs,
+                            loopOne = loopOne,
+                            pageUrl = pageUrl,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                }
+
+                val isHttpUrl = pageUrl.startsWith("http://", true) || pageUrl.startsWith("https://", true)
+                val urlChangedOnTab = tab != null && isHttpUrl && pageUrl != tab.url
+                if (urlChangedOnTab && tab != null) {
+                    tab.url = pageUrl
+                }
+
+                if (urlChangedOnTab || (isPlaying && !FloatingFxService.isServiceRunning)) {
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        if (urlChanged) {
-                            if (!etUrlBar.hasFocus()) {
-                                etUrlBar.setText(pageUrl)
+                        if (urlChangedOnTab && tab != null) {
+                            recordTabHistory(tab, pageUrl)
+                            if (browserTabs.isNotEmpty() && tab.id == activeBrowserTab.id) {
+                                currentBrowserUrl = pageUrl
+                                BrowserMediaBridge.updateBrowserUrl(pageUrl)
+                                if (!etUrlBar.hasFocus()) {
+                                    etUrlBar.setText(pageUrl)
+                                }
+                                renderActiveBookmark(pageUrl, FxRepository.getState().palette)
                             }
-                            renderActiveBookmark(pageUrl, FxRepository.getState().palette)
                         }
                         if (isPlaying && !FloatingFxService.isServiceRunning) {
                             FloatingFxService.startAudioKeepAlive(this@MainActivity)
@@ -1902,31 +1987,44 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // For silent background auto-play, reuse an existing tab on that music site so browsing tabs stay untouched
+        val targetTab = if (autoPlayTop && site.supportsAutoPlay) {
+            browserTabs.firstOrNull { BrowserMediaBridge.detectActiveSite(it.url) == site }
+                ?: activeBrowserTab
+        } else {
+            activeBrowserTab
+        }
+
         if (autoPlayTop && site.supportsAutoPlay) {
             pendingAutoPlayTopSite = site
+            pendingAutoPlayTabId = targetTab.id
             pendingAutoPlayDeadlineMs = System.currentTimeMillis() + 20_000L
-            webView.evaluateJavascript(
+            targetTab.webView.evaluateJavascript(
                 "(function(){ window.__URAINADA_USER_PAUSED__=false; window.__URAINADA_AUTOPLAY_RUNNING__=false; try{sessionStorage.setItem('__urainada_autonext_ts', String(Date.now()));}catch(e){} })();",
                 null
             )
         } else {
             pendingAutoPlayTopSite = null
+            pendingAutoPlayTabId = null
             pendingAutoPlayDeadlineMs = 0L
         }
 
         val finalTarget = rewriteUrlForDesktopMode(rawTarget, state.desktopMode)
-        loadUrlInBrowser(finalTarget)
+        loadUrlInTab(targetTab, finalTarget)
     }
 
-    private fun maybeTriggerAutoPlayTop(url: String?) {
+    private fun maybeTriggerAutoPlayTop(tab: BrowserTab, url: String?) {
         val site = pendingAutoPlayTopSite ?: return
+        if (pendingAutoPlayTabId != null && pendingAutoPlayTabId != tab.id) return
         if (System.currentTimeMillis() > pendingAutoPlayDeadlineMs) {
             pendingAutoPlayTopSite = null
+            pendingAutoPlayTabId = null
             return
         }
         val curUrl = url.orEmpty().lowercase(Locale.US)
         if (curUrl.contains("/watch?v=") || curUrl.contains("/shorts/")) {
             pendingAutoPlayTopSite = null
+            pendingAutoPlayTabId = null
             val kickJs = """
                 (function() {
                   window.__URAINADA_FORCE_UNMUTE_UNTIL__ = Date.now() + 9000;
@@ -1981,7 +2079,7 @@ class MainActivity : AppCompatActivity() {
                   var timer = setInterval(unmuteAndPlay, 320);
                 })();
             """.trimIndent()
-            webView.evaluateJavascript(kickJs, null)
+            tab.webView.evaluateJavascript(kickJs, null)
             return
         }
 
@@ -2104,7 +2202,7 @@ class MainActivity : AppCompatActivity() {
               }
             })();
         """.trimIndent()
-        webView.evaluateJavascript(autoClickJs, null)
+        tab.webView.evaluateJavascript(autoClickJs, null)
     }
 
     private fun executeWebMediaCommand(cmd: WebMediaCommand) {
@@ -2112,7 +2210,8 @@ class MainActivity : AppCompatActivity() {
             performContextualSearch(cmd.query, cmd.site, cmd.autoPlayTop)
             return
         }
-        if (!browserLoadedOnce) return
+        if (!browserLoadedOnce || browserTabs.isEmpty()) return
+        val targetWebView = browserTabs.firstOrNull { it.id == mediaOwnerTabId }?.webView ?: webView
         val js = when (cmd) {
             is WebMediaCommand.Play -> """
                 (function(){
@@ -2219,8 +2318,19 @@ class MainActivity : AppCompatActivity() {
             """.trimIndent()
         }
         if (js.isNotEmpty()) {
-            webView.evaluateJavascript(js, null)
+            targetWebView.evaluateJavascript(js, null)
         }
+    }
+
+    private fun hostOfUrl(url: String?): String =
+        runCatching { URI(url.orEmpty()).host?.lowercase(Locale.US)?.removePrefix("www.")?.removePrefix("m.") }
+            .getOrNull().orEmpty()
+
+    private fun isDifferentSite(urlA: String?, urlB: String?): Boolean {
+        val hA = hostOfUrl(urlA)
+        val hB = hostOfUrl(urlB)
+        if (hA.isEmpty() || hB.isEmpty()) return false
+        return hA != hB && !hA.endsWith(".$hB") && !hB.endsWith(".$hA")
     }
 
     private fun isTikTokUrl(url: String?): Boolean {
@@ -2228,21 +2338,519 @@ class MainActivity : AppCompatActivity() {
         return host == "tiktok.com" || host.endsWith(".tiktok.com")
     }
 
-    private fun syncWebViewUaForUrl(url: String) {
+    private fun destroyWebViewSafely(wv: BackgroundWebView) {
+        runCatching {
+            wv.stopLoading()
+            wv.loadUrl("about:blank")
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.destroy()
+        }
+    }
+
+    private fun initBrowserTabs() {
+        val firstTab = createBrowserTab(
+            initialUrl = URL_YT_MUSIC,
+            parentTabId = null,
+            isPendingPopup = false,
+            makeActive = true
+        )
+        firstTab.title = "YT Music"
+        renderTabsBadge(FxRepository.getState().palette)
+    }
+
+    private fun createBrowserTab(
+        initialUrl: String,
+        parentTabId: String? = null,
+        isPendingPopup: Boolean = false,
+        makeActive: Boolean = false
+    ): BrowserTab {
+        val wv = BackgroundWebView(this).apply {
+            allowBackgroundPlayback = FxRepository.getState().backgroundPlay
+            setBackgroundColor(Color.parseColor("#0E0F12"))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            visibility = View.GONE
+        }
+        webViewHost.addView(wv)
+
+        val tab = BrowserTab(
+            webView = wv,
+            url = initialUrl,
+            title = if (initialUrl == URL_GOOGLE) "Google" else if (initialUrl == URL_YT_MUSIC) "YT Music" else "Tab Baru",
+            parentTabId = parentTabId,
+            isPendingPopup = isPendingPopup
+        )
+        configureTabWebView(tab)
+
+        if (isPendingPopup) {
+            pendingPopupTabs[tab.id] = tab
+            // Auto-reap empty about:blank popunder traps after 3.5 seconds
+            webViewHost.postDelayed({
+                if (!isFinishing && !isDestroyed && tab.isPendingPopup) {
+                    destroyPendingPopupTab(tab)
+                }
+            }, 3500L)
+        } else {
+            synchronized(browserTabs) {
+                if (browserTabs.size >= MAX_BROWSER_TABS) {
+                    recycleOldestIdleTab()
+                }
+                browserTabs.add(tab)
+            }
+            if (makeActive) {
+                switchToBrowserTab(browserTabs.lastIndex)
+            } else {
+                renderTabsBadge(FxRepository.getState().palette)
+            }
+        }
+        return tab
+    }
+
+    private fun recycleOldestIdleTab() {
+        val curId = browserTabs.getOrNull(activeBrowserTabIndex)?.id
+        val victimIdx = browserTabs.indexOfFirst { it.id != curId && it.id != mediaOwnerTabId }
+            .takeIf { it >= 0 }
+            ?: browserTabs.indexOfFirst { it.id != curId }
+        if (victimIdx >= 0) {
+            val victim = browserTabs.removeAt(victimIdx)
+            if (victimIdx < activeBrowserTabIndex) activeBrowserTabIndex--
+            if (victim.id == mediaOwnerTabId) {
+                mediaOwnerTabId = null
+                BrowserMediaBridge.clearWebMedia()
+            }
+            destroyWebViewSafely(victim.webView)
+        }
+    }
+
+    private fun destroyPendingPopupTab(popupTab: BrowserTab) {
+        popupTab.isPendingPopup = false
+        pendingPopupTabs.remove(popupTab.id)
+        destroyWebViewSafely(popupTab.webView)
+    }
+
+    private fun promotePendingPopupTab(popupTab: BrowserTab, targetUrl: String) {
+        if (!popupTab.isPendingPopup) return
+        popupTab.isPendingPopup = false
+        pendingPopupTabs.remove(popupTab.id)
+        popupTab.url = targetUrl
+        popupTab.hasLoaded = true
+        browserLoadedOnce = true
+        synchronized(browserTabs) {
+            if (browserTabs.size >= MAX_BROWSER_TABS) {
+                recycleOldestIdleTab()
+            }
+            browserTabs.add(popupTab)
+        }
+        switchToBrowserTab(browserTabs.lastIndex)
+    }
+
+    private fun switchToBrowserTab(index: Int) {
+        if (browserTabs.isEmpty()) return
+        val safeIdx = index.coerceIn(0, browserTabs.lastIndex)
+        activeBrowserTabIndex = safeIdx
+        val selected = browserTabs[safeIdx]
+        for (i in browserTabs.indices) {
+            browserTabs[i].webView.visibility = if (i == safeIdx) View.VISIBLE else View.GONE
+        }
+        selected.webView.onResume()
+        selected.webView.resumeTimers()
+        webProgress.visibility = View.GONE
+        currentBrowserUrl = selected.url
+        if (selected.url.startsWith("http://", true) || selected.url.startsWith("https://", true)) {
+            BrowserMediaBridge.updateBrowserUrl(selected.url)
+            if (!etUrlBar.hasFocus()) {
+                etUrlBar.setText(selected.url)
+            }
+        }
+        val pal = FxRepository.getState().palette
+        renderActiveBookmark(selected.url, pal)
+        renderTabsBadge(pal)
+    }
+
+    private fun closeBrowserTab(tabId: String) {
+        val idx = browserTabs.indexOfFirst { it.id == tabId }
+        if (idx < 0) return
+        val target = browserTabs[idx]
+
+        // If closing the only tab, cleanly reset it to a fresh YT Music tab
+        if (browserTabs.size == 1) {
+            if (target.id == mediaOwnerTabId) {
+                mediaOwnerTabId = null
+                BrowserMediaBridge.clearWebMedia()
+            }
+            target.urlHistory.clear()
+            target.title = "YT Music"
+            loadUrlInTab(target, URL_YT_MUSIC)
+            renderTabsBadge(FxRepository.getState().palette)
+            return
+        }
+
+        val wasActive = (idx == activeBrowserTabIndex)
+        val parentIdx = target.parentTabId?.let { pid -> browserTabs.indexOfFirst { it.id == pid } } ?: -1
+
+        synchronized(browserTabs) {
+            browserTabs.removeAt(idx)
+        }
+        if (target.id == mediaOwnerTabId) {
+            mediaOwnerTabId = null
+            BrowserMediaBridge.clearWebMedia()
+        }
+        destroyWebViewSafely(target.webView)
+
+        val nextIdx = when {
+            wasActive && parentIdx >= 0 -> if (parentIdx > idx) parentIdx - 1 else parentIdx
+            wasActive -> (idx - 1).coerceAtLeast(0)
+            idx < activeBrowserTabIndex -> activeBrowserTabIndex - 1
+            else -> activeBrowserTabIndex
+        }.coerceIn(0, browserTabs.lastIndex)
+
+        switchToBrowserTab(nextIdx)
+    }
+
+    private fun renderTabsBadge(pal: PaletteTheme) {
+        if (!::btnBrowserTabs.isInitialized) return
+        val count = browserTabs.size.coerceAtLeast(1)
+        btnBrowserTabs.text = count.toString()
+        if (count > 1) {
+            btnBrowserTabs.background = makePillBg(pal.accentSoftColor, pal.accentColor, 8)
+            btnBrowserTabs.setTextColor(pal.accentTextColor)
+        } else {
+            btnBrowserTabs.background = makePillBg(Color.parseColor("#1E2128"), Color.parseColor("#353B47"), 8)
+            btnBrowserTabs.setTextColor(Color.parseColor("#F4F5F7"))
+        }
+    }
+
+    private fun recordTabHistory(tab: BrowserTab, rawUrl: String) {
+        if (!rawUrl.startsWith("http://", true) && !rawUrl.startsWith("https://", true)) return
+        if (FxRepository.getState().adBlockEnabled &&
+            AdBlockEngine.shouldBlockNavigation(Uri.parse(rawUrl), tab.url)
+        ) {
+            return
+        }
+        if (tab.isNavigatingBack) {
+            tab.isNavigatingBack = false
+            val existingIdx = tab.urlHistory.lastIndexOf(rawUrl)
+            if (existingIdx >= 0 && existingIdx < tab.urlHistory.lastIndex) {
+                while (tab.urlHistory.size > existingIdx + 1) {
+                    tab.urlHistory.removeAt(tab.urlHistory.lastIndex)
+                }
+            }
+            return
+        }
+        if (tab.urlHistory.lastOrNull() != rawUrl) {
+            tab.urlHistory.add(rawUrl)
+            if (tab.urlHistory.size > 40) {
+                tab.urlHistory.removeAt(0)
+            }
+        }
+    }
+
+    /**
+     * Smart Brave-style Back navigation:
+     * 1) If a cross-domain ad script used location.replace() on A/1 and wiped A/1 from Chromium's stack,
+     *    restores A/1 directly instead of skipping back to A.
+     * 2) Skips over intermediate ad redirect entries in Chromium's back list.
+     * 3) If current tab is a Child Tab opened from A/1 (target="_blank" / window.open) and has no more
+     *    back history, auto-closes the Child Tab and snaps instantaneously back to A/1 with 0 reload.
+     */
+    private fun handleBrowserBack(): Boolean {
+        if (browserTabs.isEmpty()) return false
+        val tab = activeBrowserTab
+        val wv = tab.webView
+        val bfList = wv.copyBackForwardList()
+        val curIdx = bfList.currentIndex
+        val curUrl = bfList.currentItem?.url ?: tab.url
+        val prevWebUrl = if (curIdx > 0) bfList.getItemAtIndex(curIdx - 1)?.url else null
+
+        // Drop current URL from our shadow history tail to inspect what real page preceded it
+        while (tab.urlHistory.isNotEmpty() && tab.urlHistory.last() == curUrl) {
+            tab.urlHistory.removeAt(tab.urlHistory.lastIndex)
+        }
+        val expectedPrev = tab.urlHistory.lastOrNull()
+
+        // Case 1: Cross-domain ad redirect overwrote A/1 via location.replace() -> remember ad URL & restore A/1 directly!
+        if (expectedPrev != null && isDifferentSite(expectedPrev, curUrl) && prevWebUrl != expectedPrev) {
+            tab.replacedAdUrls.add(curUrl)
+            tab.isNavigatingBack = true
+            loadUrlInTab(tab, expectedPrev)
+            return true
+        }
+
+        // Case 2: Normal WebView back (automatically jumping over any known/detected ad redirect hops)
+        if (wv.canGoBack() && curIdx > 0) {
+            var stepsBack = 1
+            while (curIdx - stepsBack > 0) {
+                val candidate = bfList.getItemAtIndex(curIdx - stepsBack)?.url
+                val isBadHop = !candidate.isNullOrBlank() && (
+                    tab.replacedAdUrls.contains(candidate) ||
+                        (FxRepository.getState().adBlockEnabled &&
+                            AdBlockEngine.shouldBlockNavigation(Uri.parse(candidate), expectedPrev))
+                    )
+                if (isBadHop) {
+                    stepsBack++
+                } else {
+                    break
+                }
+            }
+            tab.isNavigatingBack = true
+            if (stepsBack == 1) wv.goBack() else wv.goBackOrForward(-stepsBack)
+            return true
+        }
+
+        // Case 3: Child Tab opened from parent page A/1 -> auto-close & snap straight back to A/1!
+        if (tab.parentTabId != null && browserTabs.size > 1) {
+            closeBrowserTab(tab.id)
+            return true
+        }
+
+        // Case 4: Same-tab location.replace() happened on very first page of tab (empty WebView stack)
+        if (expectedPrev != null && expectedPrev != curUrl) {
+            tab.isNavigatingBack = true
+            loadUrlInTab(tab, expectedPrev)
+            return true
+        }
+
+        return false
+    }
+
+    private fun openBrowserTabsDialog() {
+        val pal = FxRepository.getState().palette
+        val dm = resources.displayMetrics
+        val isLand = isCurrentScreenLandscape()
+        val bgSurface = Color.parseColor("#16181F")
+        val dividerColor = Color.parseColor("#222630")
+        val textMain = Color.parseColor("#F4F5F7")
+        val textSub = Color.parseColor("#9CA3AF")
+        val borderStroke = Color.parseColor("#2A303C")
+        val emerald = Color.parseColor("#10B981")
+
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = makePillBg(bgSurface, borderStroke, 16)
+            setPadding(0, dp(14), 0, dp(12))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(10), dp(10))
+        }
+        val tvTitle = TextView(this).apply {
+            text = "Tab Browser (${browserTabs.size}/$MAX_BROWSER_TABS)"
+            setTextColor(textMain)
+            textSize = 15f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnNewTab = TextView(this).apply {
+            text = "+ Tab Baru"
+            setTextColor(Color.WHITE)
+            textSize = 11.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            background = makePillBg(pal.accentColor, pal.accentColor, 9)
+            setPadding(dp(11), dp(6), dp(11), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = dp(4) }
+            setOnClickListener {
+                if (browserTabs.size >= MAX_BROWSER_TABS) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Maksimal $MAX_BROWSER_TABS tab aktif. Tutup salah satu tab dulu.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@setOnClickListener
+                }
+                val newTab = createBrowserTab(
+                    initialUrl = URL_GOOGLE,
+                    parentTabId = null,
+                    isPendingPopup = false,
+                    makeActive = true
+                )
+                loadUrlInTab(newTab, URL_GOOGLE)
+                dialog.dismiss()
+            }
+        }
+        val btnCloseDlg = ImageView(this).apply {
+            setImageResource(R.drawable.ic_clear)
+            imageTintList = ColorStateList.valueOf(textSub)
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+            setOnClickListener { dialog.dismiss() }
+        }
+        header.addView(tvTitle)
+        header.addView(btnNewTab)
+        header.addView(btnCloseDlg)
+        root.addView(header)
+
+        root.addView(View(this).apply {
+            setBackgroundColor(dividerColor)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+        })
+
+        val scroll = ScrollView(this).apply {
+            val maxH = (dm.heightPixels * 0.52f).toInt().coerceAtLeast(dp(160))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                if (isLand) maxH else ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        fun populateRows() {
+            listCol.removeAllViews()
+            tvTitle.text = "Tab Browser (${browserTabs.size}/$MAX_BROWSER_TABS)"
+            browserTabs.forEachIndexed { idx, tab ->
+                val isSelected = idx == activeBrowserTabIndex
+                val isPlayingHere = tab.id == mediaOwnerTabId && BrowserMediaBridge.webMedia.isPlaying
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    if (isSelected) setBackgroundColor(Color.parseColor("#1D202A"))
+                    setPadding(dp(16), dp(11), dp(10), dp(11))
+                    setOnClickListener {
+                        switchToBrowserTab(idx)
+                        dialog.dismiss()
+                    }
+                }
+
+                val dot = View(this).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(
+                            when {
+                                isPlayingHere -> emerald
+                                isSelected -> pal.accentColor
+                                else -> Color.parseColor("#4B5563")
+                            }
+                        )
+                    }
+                    layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(12) }
+                }
+                row.addView(dot)
+
+                val col = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginEnd = dp(8)
+                    }
+                }
+                val displayTitle = tab.title.ifBlank { hostOfUrl(tab.url).ifBlank { "Tab ${idx + 1}" } }
+                val playingSuffix = if (isPlayingHere) " · Memutar" else ""
+                col.addView(TextView(this).apply {
+                    text = "$displayTitle$playingSuffix"
+                    setTextColor(if (isSelected) pal.accentTextColor else textMain)
+                    textSize = 13f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+                col.addView(TextView(this).apply {
+                    text = tab.url.removePrefix("https://").removePrefix("http://")
+                    setTextColor(textSub)
+                    textSize = 10.5f
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(2) }
+                })
+                row.addView(col)
+
+                val btnCloseTab = ImageView(this).apply {
+                    setImageResource(R.drawable.ic_clear)
+                    imageTintList = ColorStateList.valueOf(textSub)
+                    contentDescription = "Tutup Tab"
+                    setPadding(dp(7), dp(7), dp(7), dp(7))
+                    layoutParams = LinearLayout.LayoutParams(dp(32), dp(32))
+                    setOnClickListener {
+                        closeBrowserTab(tab.id)
+                        if (browserTabs.size <= 1) {
+                            dialog.dismiss()
+                        } else {
+                            populateRows()
+                        }
+                    }
+                }
+                row.addView(btnCloseTab)
+                listCol.addView(row)
+
+                if (idx < browserTabs.lastIndex) {
+                    listCol.addView(View(this).apply {
+                        setBackgroundColor(dividerColor)
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).apply {
+                            marginStart = dp(36)
+                        }
+                    })
+                }
+            }
+        }
+
+        populateRows()
+        scroll.addView(listCol)
+        root.addView(scroll)
+
+        if (browserTabs.size > 1) {
+            root.addView(View(this).apply {
+                setBackgroundColor(dividerColor)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1)
+            })
+            val ftr = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(8), dp(14), 0)
+            }
+            ftr.addView(TextView(this).apply {
+                text = "Tutup Tab Lainnya"
+                setTextColor(Color.parseColor("#F87171"))
+                textSize = 12f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                setOnClickListener {
+                    val keepId = activeBrowserTab.id
+                    val others = browserTabs.filter { it.id != keepId }.map { it.id }
+                    for (oid in others) closeBrowserTab(oid)
+                    dialog.dismiss()
+                }
+            })
+            root.addView(ftr)
+        }
+
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            val maxW = if (isLand) dp(370) else dp(326)
+            val w = (dm.widthPixels * 0.86f).toInt().coerceAtMost(maxW)
+            setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        dialog.show()
+    }
+
+    private fun syncTabUaForUrl(tab: BrowserTab, url: String) {
         val needTikTokDesktop = isTikTokUrl(url)
         val userDesktop = FxRepository.getState().desktopMode
         val effectiveDesktop = userDesktop || needTikTokDesktop
-        if (needTikTokDesktop != usingTikTokDesktopUa || (effectiveDesktop && webView.settings.userAgentString != UA_DESKTOP)) {
-            usingTikTokDesktopUa = needTikTokDesktop
-            webView.settings.userAgentString = if (effectiveDesktop) UA_DESKTOP else UA_MOBILE_CLEAN
-            webView.settings.useWideViewPort = effectiveDesktop
-            webView.settings.loadWithOverviewMode = effectiveDesktop
+        if (needTikTokDesktop != tab.usingTikTokDesktopUa ||
+            (effectiveDesktop && tab.webView.settings.userAgentString != UA_DESKTOP)
+        ) {
+            tab.usingTikTokDesktopUa = needTikTokDesktop
+            tab.webView.settings.userAgentString = if (effectiveDesktop) UA_DESKTOP else UA_MOBILE_CLEAN
+            tab.webView.settings.useWideViewPort = effectiveDesktop
+            tab.webView.settings.loadWithOverviewMode = effectiveDesktop
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun setupWebView() {
-        val settings = webView.settings
+    private fun configureTabWebView(tab: BrowserTab) {
+        val wv = tab.webView
+        val settings = wv.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.databaseEnabled = true
@@ -2252,20 +2860,23 @@ class MainActivity : AppCompatActivity() {
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        webView.addJavascriptInterface(WebMediaJsBridge(), "UraiNadaBridge")
+        settings.setSupportMultipleWindows(true)
+        settings.javaScriptCanOpenWindowsAutomatically = false
+        wv.addJavascriptInterface(WebMediaJsBridge(tab.id), "UraiNadaBridge")
 
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
-        cookies.setAcceptThirdPartyCookies(webView, true)
+        cookies.setAcceptThirdPartyCookies(wv, true)
 
-        applyWebViewDesktopMode(FxRepository.getState().desktopMode, reloadIfLoaded = false)
+        applyDesktopSettingsToTab(tab, FxRepository.getState().desktopMode, reloadIfLoaded = false)
 
-        webView.webViewClient = object : WebViewClient() {
+        wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
                 val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
                 if (scheme != "http" && scheme != "https") {
-                    // Block forced app deep-links (snssdk1233://, intent://, market://) so TikTok stays in web
+                    if (tab.isPendingPopup) destroyPendingPopupTab(tab)
+                    // Block forced app deep-links (snssdk1233://, intent://, market://) so TikTok/web stays inside browser
                     return true
                 }
                 val urlStr = uri.toString()
@@ -2275,16 +2886,33 @@ class MainActivity : AppCompatActivity() {
                     low.contains("tiktok.com/download") ||
                     low.contains("onelink.me")
                 ) {
+                    if (tab.isPendingPopup) destroyPendingPopupTab(tab)
                     return true
                 }
+
+                // Anti-Popup & Anti-Redirect Shield: stop ad redirects BEFORE leaving page A/1 or creating a junk tab
+                val parentUrl = tab.parentTabId?.let { pid ->
+                    browserTabs.firstOrNull { it.id == pid }?.url
+                } ?: tab.url
+                if (FxRepository.getState().adBlockEnabled &&
+                    AdBlockEngine.shouldBlockNavigation(uri, parentUrl)
+                ) {
+                    if (tab.isPendingPopup) destroyPendingPopupTab(tab)
+                    return true
+                }
+
+                if (tab.isPendingPopup) {
+                    promotePendingPopupTab(tab, urlStr)
+                }
+
                 // Auto-switch User-Agent to Desktop Web whenever navigating into TikTok so videos play without app,
                 // and cleanly restore Mobile UA when leaving TikTok back to regular mobile sites.
-                if (isTikTokUrl(urlStr) && !usingTikTokDesktopUa && !FxRepository.getState().desktopMode) {
-                    syncWebViewUaForUrl(urlStr)
+                if (isTikTokUrl(urlStr) && !tab.usingTikTokDesktopUa && !FxRepository.getState().desktopMode) {
+                    syncTabUaForUrl(tab, urlStr)
                     view?.loadUrl(urlStr.replace("://m.tiktok.com", "://www.tiktok.com"))
                     return true
-                } else if (!isTikTokUrl(urlStr) && usingTikTokDesktopUa && !FxRepository.getState().desktopMode) {
-                    syncWebViewUaForUrl(urlStr)
+                } else if (!isTikTokUrl(urlStr) && tab.usingTikTokDesktopUa && !FxRepository.getState().desktopMode) {
+                    syncTabUaForUrl(tab, urlStr)
                 }
                 return false
             }
@@ -2298,7 +2926,10 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     return AdBlockEngine.emptyBlockedResponse()
                 }
-                if (downloader.isAvailable && request != null && capturedPageStreams.size < 16) {
+                if (downloader.isAvailable && request != null &&
+                    browserTabs.isNotEmpty() && tab.id == activeBrowserTab.id &&
+                    capturedPageStreams.size < 16
+                ) {
                     val url = request.url?.toString().orEmpty()
                     WebPageMediaScanner.detectDirectMediaFromUrl(url)?.let { detected ->
                         capturedPageStreams[detected.url] = detected
@@ -2309,46 +2940,81 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                capturedPageStreams.clear()
-                if (!url.isNullOrBlank() && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
-                    syncWebViewUaForUrl(url)
-                    currentBrowserUrl = url
-                    BrowserMediaBridge.updateBrowserUrl(url)
-                    if (!etUrlBar.hasFocus()) {
-                        etUrlBar.setText(url)
+                val isHttp = !url.isNullOrBlank() && (url.startsWith("http://", true) || url.startsWith("https://", true))
+                if (tab.isPendingPopup) {
+                    val parentUrl = tab.parentTabId?.let { pid ->
+                        browserTabs.firstOrNull { it.id == pid }?.url
+                    } ?: ""
+                    if (isHttp && FxRepository.getState().adBlockEnabled &&
+                        AdBlockEngine.shouldBlockNavigation(Uri.parse(url), parentUrl)
+                    ) {
+                        destroyPendingPopupTab(tab)
+                        return
                     }
-                    renderActiveBookmark(url, FxRepository.getState().palette)
+                    if (isHttp && url != null) {
+                        promotePendingPopupTab(tab, url)
+                    } else {
+                        return
+                    }
+                }
+
+                val isActiveTab = browserTabs.isNotEmpty() && tab.id == activeBrowserTab.id
+                if (isActiveTab) {
+                    capturedPageStreams.clear()
+                }
+                if (isHttp && url != null) {
+                    syncTabUaForUrl(tab, url)
+                    tab.url = url
+                    tab.hasLoaded = true
+                    browserLoadedOnce = true
+                    recordTabHistory(tab, url)
+                    if (isActiveTab) {
+                        currentBrowserUrl = url
+                        BrowserMediaBridge.updateBrowserUrl(url)
+                        if (!etUrlBar.hasFocus()) {
+                            etUrlBar.setText(url)
+                        }
+                        renderActiveBookmark(url, FxRepository.getState().palette)
+                    }
                 }
                 val st = FxRepository.getState()
                 if (st.adBlockEnabled) {
-                    webView.evaluateJavascript(AdBlockEngine.ADBLOCK_INJECT_JS, null)
+                    wv.evaluateJavascript(AdBlockEngine.ADBLOCK_INJECT_JS, null)
                 }
-                pushStateToWebView(st, force = true)
+                pushStateToTab(tab, st, force = true)
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                if (tab.isPendingPopup) return
+                val isActiveTab = browserTabs.isNotEmpty() && tab.id == activeBrowserTab.id
                 if (!url.isNullOrBlank() && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
-                    currentBrowserUrl = url
-                    BrowserMediaBridge.updateBrowserUrl(url)
-                    if (!etUrlBar.hasFocus()) {
-                        etUrlBar.setText(url)
+                    tab.url = url
+                    tab.hasLoaded = true
+                    recordTabHistory(tab, url)
+                    if (isActiveTab) {
+                        currentBrowserUrl = url
+                        BrowserMediaBridge.updateBrowserUrl(url)
+                        if (!etUrlBar.hasFocus()) {
+                            etUrlBar.setText(url)
+                        }
+                        renderActiveBookmark(url, FxRepository.getState().palette)
                     }
-                    renderActiveBookmark(url, FxRepository.getState().palette)
                 }
+                view?.title?.trim()?.takeIf { it.isNotEmpty() }?.let { tab.title = it }
                 val curState = FxRepository.getState()
                 if (curState.desktopMode) {
-                    injectDesktopViewportOverride()
+                    injectDesktopViewportOverride(wv)
                 }
                 if (curState.adBlockEnabled) {
-                    webView.evaluateJavascript(AdBlockEngine.ADBLOCK_INJECT_JS, null)
+                    wv.evaluateJavascript(AdBlockEngine.ADBLOCK_INJECT_JS, null)
                 }
-                pushStateToWebView(curState, force = true)
-                maybeTriggerAutoPlayTop(url)
-                // Clear stale Lock Screen card if user navigated to a page with no audio/video (e.g., Google.com)
-                webView.postDelayed({
-                    if (!isFinishing && !isDestroyed && BrowserMediaBridge.webMedia.hasMedia) {
-                        webView.evaluateJavascript(
+                pushStateToTab(tab, curState, force = true)
+                maybeTriggerAutoPlayTop(tab, url)
+                // Clear stale Lock Screen card if media-owner tab navigated to a page with no audio/video
+                wv.postDelayed({
+                    if (!isFinishing && !isDestroyed && tab.id == mediaOwnerTabId && BrowserMediaBridge.webMedia.hasMedia) {
+                        wv.evaluateJavascript(
                             "(function(){ if (window.__URAINADA_CHECK_EMPTY__) window.__URAINADA_CHECK_EMPTY__(); })();",
                             null
                         )
@@ -2357,7 +3023,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        webView.webChromeClient = object : WebChromeClient() {
+        wv.webChromeClient = object : WebChromeClient() {
             // Eliminate Android WebView's giant grey Play-circle default video poster during video/ad transitions
             override fun getDefaultVideoPoster(): Bitmap = darkVideoPoster
 
@@ -2373,9 +3039,55 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
 
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                super.onReceivedTitle(view, title)
+                val clean = title?.trim().orEmpty()
+                if (clean.isNotEmpty()) {
+                    tab.title = clean
+                }
+            }
+
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                val adBlockOn = FxRepository.getState().adBlockEnabled
+                // Block non-user-gesture background popunders immediately
+                if (adBlockOn && !isUserGesture) return false
+
+                // Pre-check link target if available from hitTestResult
+                val hitExtra = view?.hitTestResult?.extra?.trim().orEmpty()
+                if (adBlockOn && (hitExtra.startsWith("http://", true) || hitExtra.startsWith("https://", true))) {
+                    if (AdBlockEngine.shouldBlockNavigation(Uri.parse(hitExtra), tab.url)) {
+                        return false
+                    }
+                }
+
+                // Stage a hidden child tab to inspect destination URL before ever showing it to the user:
+                // - Known ad/popunder URLs are silently killed (0 flicker, stays on A/1)
+                // - Valid links open in Child Tab (1-tap Back closes Child Tab and returns to A/1 instantly)
+                val popupTab = createBrowserTab(
+                    initialUrl = "",
+                    parentTabId = tab.id,
+                    isPendingPopup = true,
+                    makeActive = false
+                )
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: run {
+                    destroyPendingPopupTab(popupTab)
+                    return false
+                }
+                transport.webView = popupTab.webView
+                resultMsg.sendToTarget()
+                return true
+            }
+
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                webProgress.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
-                webProgress.progress = newProgress
+                if (browserTabs.isNotEmpty() && tab.id == activeBrowserTab.id) {
+                    webProgress.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+                    webProgress.progress = newProgress
+                }
             }
 
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -2434,7 +3146,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+        wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             if (!url.startsWith("http://") && !url.startsWith("https://")) return@setDownloadListener
             runCatching {
                 val req = DownloadManager.Request(Uri.parse(url))
@@ -2464,33 +3176,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyWebViewDesktopMode(desktop: Boolean, reloadIfLoaded: Boolean) {
-        val settings = webView.settings
-        settings.userAgentString = if (desktop) UA_DESKTOP else UA_MOBILE_CLEAN
-        settings.useWideViewPort = desktop
-        settings.loadWithOverviewMode = desktop
-        settings.textZoom = if (desktop) 95 else 100
-        webView.setInitialScale(0)
-        if (reloadIfLoaded && browserLoadedOnce) {
-            val cur = webView.url ?: URL_YT_MUSIC
+    private fun applyDesktopSettingsToTab(tab: BrowserTab, desktop: Boolean, reloadIfLoaded: Boolean) {
+        val wv = tab.webView
+        val effectiveDesktop = desktop || tab.usingTikTokDesktopUa
+        val settings = wv.settings
+        settings.userAgentString = if (effectiveDesktop) UA_DESKTOP else UA_MOBILE_CLEAN
+        settings.useWideViewPort = effectiveDesktop
+        settings.loadWithOverviewMode = effectiveDesktop
+        settings.textZoom = if (effectiveDesktop) 95 else 100
+        wv.setInitialScale(0)
+        if (reloadIfLoaded && tab.hasLoaded) {
+            val cur = wv.url ?: tab.url
             val target = rewriteUrlForDesktopMode(cur, desktop)
-            val isMediaActive = BrowserMediaBridge.webMedia.isPlaying || BrowserMediaBridge.webMedia.hasMedia
+            val isMediaActive = (tab.id == mediaOwnerTabId) &&
+                (BrowserMediaBridge.webMedia.isPlaying || BrowserMediaBridge.webMedia.hasMedia)
 
             // Seamless 0ms switch whenever media is playing or URL host is identical:
             // adapt viewport live without reloading so audio/video never pauses or resets!
             if (isMediaActive || target == cur) {
                 if (desktop) {
-                    injectDesktopViewportOverride()
+                    injectDesktopViewportOverride(wv)
                 } else {
-                    restoreMobileViewportOverride()
+                    restoreMobileViewportOverride(wv)
                 }
                 return
             }
-            webView.loadUrl(target)
+            wv.loadUrl(target)
         }
     }
 
-    private fun restoreMobileViewportOverride() {
+    private fun applyWebViewDesktopMode(desktop: Boolean, reloadIfLoaded: Boolean) {
+        for (tab in browserTabs) {
+            applyDesktopSettingsToTab(tab, desktop, reloadIfLoaded = reloadIfLoaded)
+        }
+    }
+
+    private fun restoreMobileViewportOverride(targetWv: WebView = webView) {
         val js = """
             (function() {
               try {
@@ -2501,10 +3222,10 @@ class MainActivity : AppCompatActivity() {
               } catch (e) {}
             })();
         """.trimIndent()
-        webView.evaluateJavascript(js, null)
+        targetWv.evaluateJavascript(js, null)
     }
 
-    private fun injectDesktopViewportOverride() {
+    private fun injectDesktopViewportOverride(targetWv: WebView = webView) {
         val js = """
             (function() {
               try {
@@ -2519,7 +3240,7 @@ class MainActivity : AppCompatActivity() {
             })();
         """.trimIndent()
         if (js.isNotEmpty()) {
-            webView.evaluateJavascript(js, null)
+            targetWv.evaluateJavascript(js, null)
         }
     }
 
@@ -2568,23 +3289,32 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadUrlInBrowser(url: String) {
+        if (browserTabs.isEmpty()) return
+        loadUrlInTab(activeBrowserTab, url)
+    }
+
+    private fun loadUrlInTab(tab: BrowserTab, url: String) {
         val normalized = if (isTikTokUrl(url)) {
             url.replace("://m.tiktok.com", "://www.tiktok.com")
         } else {
             url
         }
-        syncWebViewUaForUrl(normalized)
+        syncTabUaForUrl(tab, normalized)
+        tab.hasLoaded = true
+        tab.url = normalized
         browserLoadedOnce = true
-        currentBrowserUrl = normalized
-        BrowserMediaBridge.updateBrowserUrl(normalized)
-        etUrlBar.setText(normalized)
-        renderActiveBookmark(normalized, FxRepository.getState().palette)
+        if (browserTabs.isNotEmpty() && tab.id == activeBrowserTab.id) {
+            currentBrowserUrl = normalized
+            BrowserMediaBridge.updateBrowserUrl(normalized)
+            etUrlBar.setText(normalized)
+            renderActiveBookmark(normalized, FxRepository.getState().palette)
+        }
         val st = FxRepository.getState()
         if (st.backgroundPlay) {
-            webView.onResume()
-            webView.resumeTimers()
+            tab.webView.onResume()
+            tab.webView.resumeTimers()
         }
-        webView.loadUrl(normalized)
+        tab.webView.loadUrl(normalized)
         if (st.backgroundPlay || (st.enabled && st.hasAnyFx())) {
             FloatingFxService.startAudioKeepAlive(this)
         }
@@ -2641,20 +3371,31 @@ class MainActivity : AppCompatActivity() {
             })();
         """.trimIndent()
         if (js.isNotEmpty()) {
-            webView.evaluateJavascript(js, null)
+            val targets = LinkedHashSet<BackgroundWebView>()
+            browserTabs.firstOrNull { it.id == mediaOwnerTabId }?.let { targets.add(it.webView) }
+            if (browserTabs.isNotEmpty()) targets.add(activeBrowserTab.webView)
+            for (wv in targets) {
+                wv.evaluateJavascript(js, null)
+            }
         }
     }
 
     private fun pushStateToWebView(state: FxState, force: Boolean = true) {
-        webView.allowBackgroundPlayback = state.backgroundPlay
-        if (!browserLoadedOnce) return
+        for (tab in browserTabs) {
+            pushStateToTab(tab, state, force)
+        }
+    }
+
+    private fun pushStateToTab(tab: BrowserTab, state: FxState, force: Boolean = true) {
+        tab.webView.allowBackgroundPlayback = state.backgroundPlay
+        if (!tab.hasLoaded) return
         val active = state.enabled && !state.bypassed && state.hasAnyFx()
         val rate = if (active) state.effectiveRate() else 1.0f
         val preserve = if (active) state.preservesPitch else true
         val bgKeep = state.backgroundPlay
         val sig = "$active|$rate|$preserve|$bgKeep"
-        if (!force && sig == lastPushedWebStateSig) return
-        lastPushedWebStateSig = sig
+        if (!force && sig == tab.lastPushedStateSig) return
+        tab.lastPushedStateSig = sig
 
         val js = """
             (function() {
@@ -3448,7 +4189,7 @@ class MainActivity : AppCompatActivity() {
         """.trimIndent()
 
         if (js.isNotEmpty()) {
-            webView.evaluateJavascript(js, null)
+            tab.webView.evaluateJavascript(js, null)
         }
     }
 
@@ -3463,6 +4204,7 @@ class MainActivity : AppCompatActivity() {
         renderBottomNav(pal)
         renderBrowserChromeToggle(pal)
         renderActiveBookmark(currentBrowserUrl, pal)
+        renderTabsBadge(pal)
         fxBinder.render(state, isTempoAvailable = true)
 
         // Web vs Situs context-aware search scope toggle pill

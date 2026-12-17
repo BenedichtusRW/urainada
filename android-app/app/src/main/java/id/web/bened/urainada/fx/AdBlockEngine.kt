@@ -37,8 +37,102 @@ object AdBlockEngine {
         "rubiconproject.com",
         "openx.net",
         "amazon-adsystem.com",
-        "moatads.com"
+        "moatads.com",
+        "clickadu.com",
+        "hilltopads.net",
+        "monetag.com",
+        "adcash.com",
+        "juicyads.com",
+        "trafficjunky.net",
+        "trafficstars.com",
+        "tsyndicate.com",
+        "realsrv.com",
+        "highperformanceformat.com",
+        "topcreativeformat.com",
+        "profitablegatecpm.com",
+        "effectivegatecpm.com",
+        "plugrush.com",
+        "richads.com",
+        "evadav.com",
+        "galaksion.com",
+        "zeropark.com",
+        "admaven.com",
+        "onclickalgo.com",
+        "onclicksuper.com",
+        "alwingulla.com",
+        "dolohen.com",
+        "acscdn.com",
+        "wpadmngr.com",
+        "bet365.com"
     )
+
+    private val trustedCoreHostSuffixes = arrayOf(
+        "youtube.com",
+        "youtu.be",
+        "google.com",
+        "google.co.id",
+        "accounts.google.com",
+        "soundcloud.com",
+        "tiktok.com",
+        "instagram.com",
+        "spotify.com",
+        "github.com",
+        "bened.web.id",
+        "wikipedia.org",
+        "facebook.com",
+        "x.com",
+        "twitter.com",
+        "reddit.com"
+    )
+
+    private val popupAdPathMarkers = arrayOf(
+        "/afu.php",
+        "/popunder",
+        "popunder=",
+        "/adclick",
+        "/clicktrack",
+        "/jump/next.php",
+        "zoneid=",
+        "adzone=",
+        "pub_id="
+    )
+
+    private fun hostMatches(host: String, list: Array<String>): Boolean {
+        for (suffix in list) {
+            if (host == suffix || host.endsWith(".$suffix")) return true
+        }
+        return false
+    }
+
+    /**
+     * Checks main-frame or popup navigation URLs (window.open / target="_blank" / cross-domain ad redirects)
+     * so ad popunders are stopped BEFORE leaving page A/1 or opening junk tabs.
+     */
+    fun shouldBlockNavigation(uri: Uri?, currentPageUrl: String?): Boolean {
+        if (uri == null) return false
+        val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+        if (scheme == "about" || scheme == "javascript" || scheme == "data") return false
+        if (scheme != "http" && scheme != "https") return true
+
+        val host = uri.host?.lowercase(Locale.US) ?: return false
+        if (hostMatches(host, blockedHostSuffixes)) return true
+        if (hostMatches(host, trustedCoreHostSuffixes)) return false
+
+        val full = uri.toString().lowercase(Locale.US)
+        val curHost = runCatching { Uri.parse(currentPageUrl.orEmpty()).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+        val isCrossHost = curHost.isNotEmpty() && host != curHost && !host.endsWith(".$curHost") && !curHost.endsWith(".$host")
+        if (isCrossHost) {
+            for (marker in popupAdPathMarkers) {
+                if (full.contains(marker)) return true
+            }
+            if ((host.startsWith("ad.") || host.startsWith("ads.") || host.startsWith("pop.") || host.startsWith("trk.")) &&
+                (full.contains("click") || full.contains("redirect") || full.contains("zone") || full.contains("banner"))
+            ) {
+                return true
+            }
+        }
+        return false
+    }
 
     private val youtubeAdPathMarkers = arrayOf(
         "/pagead/",
@@ -311,6 +405,25 @@ object AdBlockEngine {
 
             sweepAds();
             setInterval(sweepAds, 250);
+          } else {
+            // Non-YouTube generic web popup/popunder shield (stops empty/ad-network window.open before leaving A/1)
+            if (!window.__URAINADA_POPUP_GUARD__) {
+              window.__URAINADA_POPUP_GUARD__ = true;
+              var origOpenWin = window.open;
+              if (typeof origOpenWin === 'function') {
+                window.open = function(url, target, features) {
+                  try {
+                    var raw = String(url || '').trim();
+                    if (!raw || raw === 'about:blank') return null;
+                    var low = raw.toLowerCase();
+                    if (/popads|popcash|adsterra|exoclick|propellerads|clickadu|hilltopads|monetag|adcash|juicyads|trafficjunky|trafficstars|tsyndicate|realsrv|highperformanceformat|profitablegatecpm|effectivegatecpm|plugrush|richads|evadav|galaksion|zeropark|admaven|onclickalgo|onclicksuper|alwingulla|dolohen|\/afu\.php|popunder|zoneid=/.test(low)) {
+                      return null;
+                    }
+                  } catch (e) {}
+                  return origOpenWin.apply(window, arguments);
+                };
+              }
+            }
           }
         })();
     """.trimIndent()

@@ -11,7 +11,7 @@ android {
         applicationId = "id.web.bened.urainada"
         minSdk = 28
         targetSdk = 35
-        versionCode = 19
+        versionCode = 20
         versionName = "1.3.2"
     }
 

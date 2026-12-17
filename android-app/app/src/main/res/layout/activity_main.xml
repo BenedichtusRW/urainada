@@ -336,6 +336,24 @@
                             android:padding="7dp"
                             android:src="@drawable/ic_paste" />
 
+                        <!-- Compact Chrome/Brave-style Multi-Tab Counter Pill ([ 1 ]..[ 5 ]) -->
+                        <TextView
+                            android:id="@+id/btnBrowserTabs"
+                            android:layout_width="28dp"
+                            android:layout_height="30dp"
+                            android:layout_marginEnd="5dp"
+                            android:background="@drawable/bg_pill"
+                            android:clickable="true"
+                            android:contentDescription="Daftar Tab Browser"
+                            android:focusable="true"
+                            android:fontFamily="monospace"
+                            android:gravity="center"
+                            android:singleLine="true"
+                            android:text="1"
+                            android:textColor="@color/text_main"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+
                         <ImageView
                             android:id="@+id/btnToggleBrowserBars"
                             android:layout_width="30dp"
@@ -461,8 +479,8 @@
                     android:layout_height="0dp"
                     android:layout_weight="1">
 
-                    <id.web.bened.urainada.fx.BackgroundWebView
-                        android:id="@+id/musicWebView"
+                    <FrameLayout
+                        android:id="@+id/webViewHost"
                         android:layout_width="match_parent"
                         android:layout_height="match_parent"
                         android:background="@color/obsidian_bg" />
