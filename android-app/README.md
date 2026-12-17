@@ -5,11 +5,11 @@ Aplikasi Android Native Kotlin (minSdk 28 / Android 9+, targetSdk 35 / Android 1
 ## Dua Edisi (Gradle Product Flavors)
 
 1. **`UraiNada Lite`** (`id.web.bened.urainada.lite`, ~1 MB)
-   - **Navigasi Hybrid Adaptif**: Bottom Bar 1-jempol di Portrait & Navigation Rail ramping di sisi kiri saat Landscape; seluruh konfigurasi terpusat di sheet **Setelan**.
+   - **Navigasi Adaptif & Mode Desktop (Landscape) Terpadu**: Bar Bawah Material 3 Pill + animasi tab GPU `180ms` di Portrait, dan otomatis menyatu ke tab bar atas layar penuh (2-kolom Studio + web versi PC) saat `Mode Desktop (Landscape)` aktif dengan tombol keluar 1-klik **`Mode HP ×`**.
    - **Animasi Splash Screen Kinetik Native (`60-120fps`)**: transisi gelap mulus tanpa kedipan ikon ganda di Android 12–15, sinkron dengan intro logo `U -> n` pada web UraiNada.
    - **Kontrol Efek Real-Time**: 6 Preset FX (`Normal`, `Slowed Reverb`, `Nightcore`, `Bass Boost`, `Lo-Fi`, `Konser`), 5 Preset EQ (`Netral`, `Bass Kuat`, `Vokal Jernih`, `Hangat`, `Radio`), EQ 3-Band + Kurva Live, Virtualizer 3D / Reverb, Limiter, Volume (dengan fallback EQ hardware otomatis di semua ROM Android).
-   - **Panel Mengambang (`SYSTEM_ALERT_WINDOW`)** dengan ikon mark `U-n` bersih di atas Spotify, YouTube, YT Music, TikTok, adaptif Portrait & Landscape.
-   - **Browser Musik Bawaan**: Background Play layar mati, Mode Desktop lintas-situs (`1180px`), Kunci Landscape Native, tombol `Tempel` 1-klik, dukungan Android Share (`ACTION_SEND`), serta **Saklar `Anti-Blokir` (`DoH 1.1.1.1` + `TLS SNI Split` lokal) & `Proxy Kustom` (`HTTP/SOCKS5`)**.
+   - **Jendela Mengambang (`SYSTEM_ALERT_WINDOW`)** dengan ikon mark `U-n` bersih di atas Spotify, YouTube, YT Music, TikTok, adaptif Portrait & Landscape.
+   - **Browser Web & Musik Bawaan**: pencarian Google bebas lintas situs + tombol hapus URL `×` + sorotan situs aktif, Background Play layar mati, tombol `Tempel` 1-klik, dukungan Android Share (`ACTION_SEND`), serta **Saklar `Anti-Blokir` (`DoH 1.1.1.1` + `TLS SNI Split` lokal) & `Proxy Kustom` (`HTTP/SOCKS5`)**.
 
 2. **`UraiNada Pro`** (`id.web.bened.urainada.pro`, `arm64-v8a`)
    - Seluruh fitur **UraiNada Lite** (dengan `Anti-Blokir` / `Proxy Kustom` otomatis tersambung ke Browser & mesin unduh `yt-dlp`).

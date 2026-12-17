@@ -25,8 +25,7 @@ object SettingsSheetDialog {
         context: Context,
         isPro: Boolean,
         engineVersionText: String,
-        onToggleLandscape: (Boolean) -> Unit,
-        onToggleDesktop: (Boolean) -> Unit,
+        onToggleDesktopLandscape: (Boolean) -> Unit,
         onToggleBackgroundPlay: (Boolean) -> Unit,
         onOpenNetworkSettings: () -> Unit,
         onUpdateEngine: (nightly: Boolean) -> Unit,
@@ -40,11 +39,11 @@ object SettingsSheetDialog {
             dm.widthPixels > dm.heightPixels
 
         fun dp(v: Int): Int = (v * dm.density).toInt()
-        fun pillBg(fill: Int, stroke: Int, radiusDp: Int = 10): GradientDrawable = GradientDrawable().apply {
+        fun pillBg(fill: Int, stroke: Int, radiusDp: Int = 10, strokeDp: Int = 1): GradientDrawable = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(radiusDp).toFloat()
             setColor(fill)
-            setStroke(dp(1), stroke)
+            setStroke(dp(strokeDp), stroke)
         }
 
         val root = LinearLayout(context).apply {
@@ -102,8 +101,7 @@ object SettingsSheetDialog {
         }
 
         val paletteBtns = LinkedHashMap<PaletteTheme, TextView>()
-        lateinit var badgeLandscape: TextView
-        lateinit var badgeDesktop: TextView
+        lateinit var badgeDesktopLandscape: TextView
         lateinit var badgeBgPlay: TextView
         lateinit var badgeNetwork: TextView
         lateinit var tvNetDesc: TextView
@@ -199,16 +197,23 @@ object SettingsSheetDialog {
             for ((theme, tv) in paletteBtns) {
                 val active = theme == st.palette
                 if (active) {
-                    tv.background = pillBg(theme.accentColor, Color.WHITE, 9)
+                    tv.background = pillBg(theme.accentColor, Color.WHITE, 9, strokeDp = 2)
                     tv.setTextColor(Color.WHITE)
+                    tv.alpha = 1.0f
                 } else {
-                    tv.background = pillBg(Color.parseColor("#0E0F12"), Color.parseColor("#252932"), 9)
-                    tv.setTextColor(Color.parseColor("#9CA3AF"))
+                    val dimmedBorder = Color.argb(
+                        120,
+                        Color.red(theme.accentColor),
+                        Color.green(theme.accentColor),
+                        Color.blue(theme.accentColor)
+                    )
+                    tv.background = pillBg(theme.accentSoftColor, dimmedBorder, 9, strokeDp = 1)
+                    tv.setTextColor(theme.accentTextColor)
+                    tv.alpha = 0.58f
                 }
             }
 
-            styleBadge(badgeLandscape, st.landscapeMode, "AKTIF", "MATI", pal.accentColor)
-            styleBadge(badgeDesktop, st.desktopMode, "AKTIF", "MATI", pal.accentColor)
+            styleBadge(badgeDesktopLandscape, st.landscapeMode, "AKTIF", "MATI", pal.accentColor)
             styleBadge(badgeBgPlay, st.backgroundPlay, "AKTIF", "MATI", pal.accentColor)
 
             val netOn = st.networkMode != NetworkBypassMode.OFF
@@ -265,22 +270,13 @@ object SettingsSheetDialog {
         }
         body.addView(themeRow)
 
-        badgeLandscape = addToggleRow(
-            "Kunci Layar Landscape",
-            "Putar otomatis horizontal tanpa notifikasi sistem Android"
+        badgeDesktopLandscape = addToggleRow(
+            "Mode Desktop (Landscape)",
+            "Putar layar horizontal & sesuaikan Browser + Studio ke tampilan layar lebar PC. Ketuk 'Mode HP ×' di bar atas untuk keluar."
         ) {
             val next = !FxRepository.getState().landscapeMode
             dialog.dismiss()
-            onToggleLandscape(next)
-        }.first
-
-        badgeDesktop = addToggleRow(
-            "Mode Browser Desktop (1180px)",
-            "Tampilkan situs penuh seperti komputer & YouTube www.youtube.com"
-        ) {
-            val next = !FxRepository.getState().desktopMode
-            onToggleDesktop(next)
-            refreshUi()
+            onToggleDesktopLandscape(next)
         }.first
 
         // Section 2: Playback
@@ -307,12 +303,13 @@ object SettingsSheetDialog {
         badgeNetwork = netPair.first
         tvNetDesc = netPair.second
 
-        // Section 4: Pro Downloader Engine & Storage
-        addSectionTitle(if (isPro) "Mesin Unduh & Penyimpanan" else "Penyimpanan")
+        // Section 4: Pro Downloader Update & Temporary Web Cache
+        addSectionTitle(if (isPro) "Mesin Unduh & Cache Web" else "Data Sementara Browser")
 
         if (isPro) {
             val engCard = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
                 background = pillBg(Color.parseColor("#0E0F12"), Color.parseColor("#252932"), 10)
                 setPadding(dp(11), dp(9), dp(11), dp(9))
                 layoutParams = LinearLayout.LayoutParams(
@@ -322,71 +319,56 @@ object SettingsSheetDialog {
                     bottomMargin = dp(6)
                 }
             }
-            engCard.addView(TextView(context).apply {
-                text = "Mesin Unduh Lokal (yt-dlp + FFmpeg)"
+            val engInfo = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            engInfo.addView(TextView(context).apply {
+                text = "Perbarui Mesin Unduh"
                 setTextColor(Color.parseColor("#F4F5F7"))
                 textSize = 11.5f
                 setTypeface(null, android.graphics.Typeface.BOLD)
             })
-            engCard.addView(TextView(context).apply {
-                text = "$engineVersionText · Folder: Download/UraiNada"
+            engInfo.addView(TextView(context).apply {
+                text = "$engineVersionText · Pakai jika unduhan YouTube error"
                 setTextColor(Color.parseColor("#9CA3AF"))
                 textSize = 9.5f
-                setPadding(0, dp(2), 0, dp(7))
+                setPadding(0, dp(2), 0, 0)
             })
-
-            val engBtnRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
-            val btnStable = TextView(context).apply {
-                text = "Update Stable"
-                gravity = Gravity.CENTER
-                setTextColor(Color.parseColor("#F4F5F7"))
-                textSize = 10.5f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                background = pillBg(Color.parseColor("#1E2128"), Color.parseColor("#353B47"), 8)
-                setPadding(dp(10), dp(7), dp(10), dp(7))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = dp(6)
-                }
-                setOnClickListener {
-                    dialog.dismiss()
-                    onUpdateEngine(false)
-                }
-            }
-            val btnNightly = TextView(context).apply {
-                text = "Update Nightly"
+            val btnUpdate = TextView(context).apply {
+                text = "Perbarui"
                 gravity = Gravity.CENTER
                 setTextColor(FxRepository.getState().palette.accentTextColor)
-                textSize = 10.5f
+                textSize = 10f
                 setTypeface(null, android.graphics.Typeface.BOLD)
                 background = pillBg(
                     FxRepository.getState().palette.accentSoftColor,
                     FxRepository.getState().palette.accentColor,
                     8
                 )
-                setPadding(dp(10), dp(7), dp(10), dp(7))
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                setPadding(dp(11), dp(6), dp(11), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = dp(8)
+                }
                 setOnClickListener {
                     dialog.dismiss()
                     onUpdateEngine(true)
                 }
             }
-            btnNightlyRef = btnNightly
-            engBtnRow.addView(btnStable)
-            engBtnRow.addView(btnNightly)
-            engCard.addView(engBtnRow)
+            btnNightlyRef = btnUpdate
+            engCard.addView(engInfo)
+            engCard.addView(btnUpdate)
             body.addView(engCard)
         }
 
-        val btnClearCache = TextView(context).apply {
-            text = "Bersihkan Cache Browser"
-            gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#F87171"))
-            textSize = 11f
-            setTypeface(null, android.graphics.Typeface.BOLD)
-            background = pillBg(Color.parseColor("#0E0F12"), Color.parseColor("#353B47"), 10)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+        val cacheCard = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = pillBg(Color.parseColor("#0E0F12"), Color.parseColor("#252932"), 10)
+            setPadding(dp(11), dp(9), dp(11), dp(9))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -398,7 +380,40 @@ object SettingsSheetDialog {
                 dialog.dismiss()
             }
         }
-        body.addView(btnClearCache)
+        val cacheInfo = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        cacheInfo.addView(TextView(context).apply {
+            text = "Hapus Cache Halaman Web"
+            setTextColor(Color.parseColor("#F4F5F7"))
+            textSize = 11.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+        })
+        cacheInfo.addView(TextView(context).apply {
+            text = "Hanya hapus cache sementara browser. File MP3/MP4 di Download/UraiNada tetap aman."
+            setTextColor(Color.parseColor("#9CA3AF"))
+            textSize = 9.5f
+            setPadding(0, dp(2), 0, 0)
+        })
+        val btnClearCache = TextView(context).apply {
+            text = "Bersihkan"
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#F87171"))
+            textSize = 10f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            background = pillBg(Color.parseColor("#1E2128"), Color.parseColor("#353B47"), 8)
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = dp(8)
+            }
+        }
+        cacheCard.addView(cacheInfo)
+        cacheCard.addView(btnClearCache)
+        body.addView(cacheCard)
 
         scroll.addView(body)
         root.addView(scroll)

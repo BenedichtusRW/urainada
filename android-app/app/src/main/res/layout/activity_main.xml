@@ -12,7 +12,7 @@
     android:background="@color/obsidian_bg"
     android:orientation="vertical">
 
-    <!-- Clean Minimal Top App Bar (48dp Portrait / 38dp Landscape) -->
+    <!-- Clean Minimal Top App Bar (48dp Portrait / 42dp Landscape with inline tabs) -->
     <LinearLayout
         android:id="@+id/topHeaderBar"
         android:layout_width="match_parent"
@@ -23,8 +23,8 @@
         android:paddingHorizontal="10dp">
 
         <ImageView
-            android:layout_width="25dp"
-            android:layout_height="25dp"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
             android:contentDescription="@string/app_name"
             android:src="@drawable/ic_urainada_logo" />
 
@@ -32,20 +32,20 @@
             android:id="@+id/tvBrandTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="7dp"
+            android:layout_marginStart="6dp"
             android:singleLine="true"
             android:text="UraiNada"
             android:textColor="@color/text_main"
-            android:textSize="14sp"
+            android:textSize="13.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tvEditionBadge"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="5dp"
+            android:layout_marginStart="4dp"
             android:background="@drawable/bg_pill"
-            android:paddingHorizontal="6dp"
+            android:paddingHorizontal="5dp"
             android:paddingVertical="2dp"
             android:singleLine="true"
             android:text="Lite"
@@ -53,46 +53,120 @@
             android:textSize="9sp"
             android:textStyle="bold" />
 
+        <!-- Landscape-only inline tabs (gives 100% full width & full height, no weird left sidebar) -->
+        <LinearLayout
+            android:id="@+id/landTabRow"
+            android:layout_width="wrap_content"
+            android:layout_height="30dp"
+            android:layout_marginStart="12dp"
+            android:background="@drawable/bg_input"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="2dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/landTabBrowser"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="11dp"
+                android:singleLine="true"
+                android:text="Browser"
+                android:textColor="@color/text_main"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/landTabFx"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="11dp"
+                android:singleLine="true"
+                android:text="Efek"
+                android:textColor="@color/text_muted"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/landTabDownloads"
+                android:layout_width="wrap_content"
+                android:layout_height="match_parent"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="11dp"
+                android:singleLine="true"
+                android:text="Unduhan"
+                android:textColor="@color/text_muted"
+                android:textSize="10.5sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
+
         <View
             android:layout_width="0dp"
             android:layout_height="1dp"
             android:layout_weight="1" />
+
+        <!-- 1-tap Exit Desktop/Landscape pill (only shown when Mode Desktop is ON — zero need to open Setelan) -->
+        <TextView
+            android:id="@+id/btnExitLandscape"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/bg_pill"
+            android:clickable="true"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingHorizontal="9dp"
+            android:singleLine="true"
+            android:text="Mode HP ×"
+            android:textColor="@color/text_main"
+            android:textSize="10sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
 
         <!-- Master Audio DSP Toggle (consistent Aktif/Mati with Floating Panel) -->
         <TextView
             android:id="@+id/btnMainPower"
             android:layout_width="wrap_content"
             android:layout_height="28dp"
-            android:layout_marginEnd="6dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/bg_pill"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:paddingHorizontal="10dp"
+            android:paddingHorizontal="9dp"
             android:singleLine="true"
             android:text="Mati"
             android:textColor="@color/text_muted"
             android:textSize="10sp"
             android:textStyle="bold" />
 
-        <!-- Single Primary Floating Panel Toggle (always visible without scrolling!) -->
+        <!-- Single Primary Floating Window Toggle ("Mengambang" + live status dot) -->
         <LinearLayout
             android:id="@+id/btnQuickFloating"
             android:layout_width="wrap_content"
             android:layout_height="28dp"
-            android:layout_marginEnd="6dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/bg_pill"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="9dp">
+            android:paddingHorizontal="8dp">
 
             <ImageView
                 android:id="@+id/ivQuickFloating"
                 android:layout_width="14dp"
                 android:layout_height="14dp"
-                android:contentDescription="Panel Mengambang"
+                android:contentDescription="Jendela Mengambang"
                 android:src="@drawable/ic_pip_floating" />
 
             <TextView
@@ -101,10 +175,17 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
                 android:singleLine="true"
-                android:text="Panel"
+                android:text="Mengambang"
                 android:textColor="@color/text_main"
                 android:textSize="10sp"
                 android:textStyle="bold" />
+
+            <View
+                android:id="@+id/dotQuickFloating"
+                android:layout_width="6dp"
+                android:layout_height="6dp"
+                android:layout_marginStart="4dp"
+                android:visibility="gone" />
         </LinearLayout>
 
         <!-- Single Settings Entry Point (Gear Icon) -->
@@ -187,23 +268,45 @@
                             android:padding="7dp"
                             android:src="@drawable/ic_reload" />
 
-                        <EditText
-                            android:id="@+id/etUrlBar"
+                        <!-- URL & Google Search Input with built-in 1-tap Clear (X) button -->
+                        <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="32dp"
                             android:layout_marginHorizontal="6dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_input"
-                            android:hint="Cari di YouTube atau tempel URL..."
-                            android:imeOptions="actionGo"
-                            android:inputType="textUri"
-                            android:maxLines="1"
-                            android:paddingHorizontal="11dp"
-                            android:selectAllOnFocus="true"
-                            android:singleLine="true"
-                            android:textColor="@color/text_main"
-                            android:textColorHint="@color/text_faint"
-                            android:textSize="11.5sp" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="10dp"
+                            android:paddingEnd="4dp">
+
+                            <EditText
+                                android:id="@+id/etUrlBar"
+                                android:layout_width="0dp"
+                                android:layout_height="match_parent"
+                                android:layout_weight="1"
+                                android:background="@android:color/transparent"
+                                android:hint="Cari di Google atau ketik situs..."
+                                android:imeOptions="actionGo"
+                                android:inputType="textNoSuggestions"
+                                android:maxLines="1"
+                                android:selectAllOnFocus="true"
+                                android:singleLine="true"
+                                android:textColor="@color/text_main"
+                                android:textColorHint="@color/text_faint"
+                                android:textSize="11.5sp" />
+
+                            <ImageView
+                                android:id="@+id/btnUrlClear"
+                                android:layout_width="24dp"
+                                android:layout_height="24dp"
+                                android:clickable="true"
+                                android:contentDescription="Hapus URL"
+                                android:focusable="true"
+                                android:padding="4dp"
+                                android:src="@drawable/ic_clear"
+                                android:visibility="gone" />
+                        </LinearLayout>
 
                         <ImageView
                             android:id="@+id/btnUrlPaste"
@@ -304,28 +407,11 @@
                                 android:paddingVertical="5dp"
                                 android:singleLine="true"
                                 android:text="UraiNada Web"
-                                android:textColor="@color/accent_gold_text"
+                                android:textColor="@color/text_muted"
                                 android:textSize="10sp"
                                 android:textStyle="bold" />
 
-                            <!-- Active-only indicators (hidden when OFF so Setelan stays the single source of truth) -->
-                            <TextView
-                                android:id="@+id/badgeDesktopActive"
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_marginEnd="6dp"
-                                android:background="@drawable/bg_pill"
-                                android:clickable="true"
-                                android:focusable="true"
-                                android:paddingHorizontal="9dp"
-                                android:paddingVertical="5dp"
-                                android:singleLine="true"
-                                android:text="Desktop ON"
-                                android:textColor="@color/text_main"
-                                android:textSize="9.5sp"
-                                android:textStyle="bold"
-                                android:visibility="gone" />
-
+                            <!-- Active-only network indicator (hidden when OFF) -->
                             <TextView
                                 android:id="@+id/badgeNetworkActive"
                                 android:layout_width="wrap_content"

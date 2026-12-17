@@ -18,7 +18,9 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -26,6 +28,7 @@ import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -50,6 +53,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import java.net.URI
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -87,15 +91,19 @@ class MainActivity : AppCompatActivity() {
     // Top App Bar
     private lateinit var topHeaderBar: View
     private lateinit var tvEditionBadge: TextView
+    private lateinit var landTabRow: View
+    private lateinit var landTabBrowser: TextView
+    private lateinit var landTabFx: TextView
+    private lateinit var landTabDownloads: TextView
+    private lateinit var btnExitLandscape: TextView
     private lateinit var btnMainPower: TextView
     private lateinit var btnQuickFloating: View
     private lateinit var ivQuickFloating: ImageView
     private lateinit var tvQuickFloating: TextView
+    private lateinit var dotQuickFloating: View
     private lateinit var btnOpenSettings: ImageView
 
-    // Hybrid Portrait Bottom Bar <-> Landscape Left Rail containers
-    private lateinit var mainBodyContainer: LinearLayout
-    private lateinit var contentStack: View
+    // Portrait Bottom Bar containers (hidden in Landscape where top inline tabs take over cleanly)
     private lateinit var navDivider: View
     private lateinit var bottomNavBar: LinearLayout
     private lateinit var navBrowser: View
@@ -122,8 +130,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnToggleBrowserBars: ImageView
     private lateinit var btnRestoreBrowserBars: TextView
     private lateinit var fabBrowserDownload: View
+    private lateinit var btnUrlClear: ImageView
     private lateinit var btnUrlPaste: ImageView
-    private lateinit var badgeDesktopActive: TextView
+    private lateinit var bmYtMusic: TextView
+    private lateinit var bmYouTube: TextView
+    private lateinit var bmSoundCloud: TextView
+    private lateinit var bmUraiNadaWeb: TextView
     private lateinit var badgeNetworkActive: TextView
     private lateinit var etUrlBar: EditText
     private lateinit var webProgress: ProgressBar
@@ -152,7 +164,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var downloadHistoryContainer: LinearLayout
 
     private var activeTab = 0 // 0 = Browser (Home), 1 = Efek, 2 = Unduhan (Pro)
-    private var lastNavLandscape: Boolean? = null
+    private var currentBrowserUrl: String = URL_YT_MUSIC
     private var browserLoadedOnce = false
     private var browserBarsHidden = false
     private var pendingBubbleAfterPermission = false
@@ -245,14 +257,18 @@ class MainActivity : AppCompatActivity() {
             val bottomInset = maxOf(bars.bottom, ime.bottom)
             v.setPadding(bars.left, bars.top, bars.right, bottomInset)
             if (::bottomNavBar.isInitialized && ::navDivider.isInitialized) {
-                val hideNavForKeyboard = ime.bottom > 0 && !isCurrentScreenLandscape()
-                val navVis = if (hideNavForKeyboard) View.GONE else View.VISIBLE
+                val showBottomNav = !isCurrentScreenLandscape() && ime.bottom == 0
+                val navVis = if (showBottomNav) View.VISIBLE else View.GONE
                 bottomNavBar.visibility = navVis
                 navDivider.visibility = navVis
             }
             WindowInsetsCompat.CONSUMED
         }
 
+        val rawInitial = FxRepository.getState()
+        if (rawInitial.desktopMode != rawInitial.landscapeMode) {
+            FxRepository.update(this) { it.copy(desktopMode = it.landscapeMode) }
+        }
         val initial = FxRepository.getState()
         NetworkBypassManager.applyFromState(this, initial)
 
@@ -380,88 +396,29 @@ class MainActivity : AppCompatActivity() {
         tvEditionBadge.text = BuildConfig.EDITION_LABEL
         if (downloader.isAvailable) {
             navDownloads.visibility = View.VISIBLE
+            landTabDownloads.visibility = View.VISIBLE
             fabBrowserDownload.visibility = View.VISIBLE
         } else {
             navDownloads.visibility = View.GONE
+            landTabDownloads.visibility = View.GONE
             fabBrowserDownload.visibility = View.GONE
             panelDownloadsTab.visibility = View.GONE
         }
     }
 
     /**
-     * Hybrid Adaptive Layout (YouTube / Spotify / GoTube standard):
-     * - Portrait: Bottom Navigation Bar (56dp) + 1-column Efek & Unduhan
-     * - Landscape: Slim Left Navigation Rail (58dp) + full vertical video height + 2-column Efek & Unduhan
+     * Clean Adaptive Layout:
+     * - Portrait: Material 3 Pill Bottom Bar (56dp) + 1-column Efek & Unduhan
+     * - Landscape: Inline horizontal tabs in slim Top Bar (42dp) + 100% full width video & 2-column Studio/Unduhan
      */
     private fun applyResponsiveLayout(isLandscape: Boolean) {
         val topLp = topHeaderBar.layoutParams
-        topLp.height = dp(if (isLandscape) 38 else 48)
+        topLp.height = dp(if (isLandscape) 42 else 48)
         topHeaderBar.layoutParams = topLp
 
-        if (lastNavLandscape != isLandscape) {
-            lastNavLandscape = isLandscape
-            mainBodyContainer.removeAllViews()
-            if (isLandscape) {
-                mainBodyContainer.orientation = LinearLayout.HORIZONTAL
-                bottomNavBar.orientation = LinearLayout.VERTICAL
-                bottomNavBar.gravity = Gravity.CENTER_VERTICAL
-                bottomNavBar.setPadding(dp(4), dp(8), dp(4), dp(8))
-                bottomNavBar.layoutParams = LinearLayout.LayoutParams(
-                    dp(58),
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                navDivider.layoutParams = LinearLayout.LayoutParams(
-                    dp(1),
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-                contentStack.layoutParams = LinearLayout.LayoutParams(
-                    0,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    1f
-                )
-                listOf(navBrowser, navFx, navDownloads).forEach { nav ->
-                    nav.layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        dp(58)
-                    ).apply {
-                        bottomMargin = dp(4)
-                    }
-                }
-                mainBodyContainer.addView(bottomNavBar)
-                mainBodyContainer.addView(navDivider)
-                mainBodyContainer.addView(contentStack)
-            } else {
-                mainBodyContainer.orientation = LinearLayout.VERTICAL
-                bottomNavBar.orientation = LinearLayout.HORIZONTAL
-                bottomNavBar.gravity = Gravity.CENTER
-                bottomNavBar.setPadding(dp(6), 0, dp(6), 0)
-                contentStack.layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    0,
-                    1f
-                )
-                navDivider.layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    dp(1)
-                )
-                bottomNavBar.layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    dp(56)
-                )
-                listOf(navBrowser, navFx, navDownloads).forEach { nav ->
-                    nav.layoutParams = LinearLayout.LayoutParams(
-                        0,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        1f
-                    ).apply {
-                        bottomMargin = 0
-                    }
-                }
-                mainBodyContainer.addView(contentStack)
-                mainBodyContainer.addView(navDivider)
-                mainBodyContainer.addView(bottomNavBar)
-            }
-        }
+        landTabRow.visibility = if (isLandscape) View.VISIBLE else View.GONE
+        bottomNavBar.visibility = if (isLandscape) View.GONE else View.VISIBLE
+        navDivider.visibility = if (isLandscape) View.GONE else View.VISIBLE
 
         fxBinder.setLandscapeLayout(isLandscape)
 
@@ -508,14 +465,18 @@ class MainActivity : AppCompatActivity() {
     private fun bindViews() {
         topHeaderBar = findViewById(R.id.topHeaderBar)
         tvEditionBadge = findViewById(R.id.tvEditionBadge)
+        landTabRow = findViewById(R.id.landTabRow)
+        landTabBrowser = findViewById(R.id.landTabBrowser)
+        landTabFx = findViewById(R.id.landTabFx)
+        landTabDownloads = findViewById(R.id.landTabDownloads)
+        btnExitLandscape = findViewById(R.id.btnExitLandscape)
         btnMainPower = findViewById(R.id.btnMainPower)
         btnQuickFloating = findViewById(R.id.btnQuickFloating)
         ivQuickFloating = findViewById(R.id.ivQuickFloating)
         tvQuickFloating = findViewById(R.id.tvQuickFloating)
+        dotQuickFloating = findViewById(R.id.dotQuickFloating)
         btnOpenSettings = findViewById(R.id.btnOpenSettings)
 
-        mainBodyContainer = findViewById(R.id.mainBodyContainer)
-        contentStack = findViewById(R.id.contentStack)
         navDivider = findViewById(R.id.navDivider)
         bottomNavBar = findViewById(R.id.bottomNavBar)
         navBrowser = findViewById(R.id.navBrowser)
@@ -540,8 +501,12 @@ class MainActivity : AppCompatActivity() {
         btnToggleBrowserBars = findViewById(R.id.btnToggleBrowserBars)
         btnRestoreBrowserBars = findViewById(R.id.btnRestoreBrowserBars)
         fabBrowserDownload = findViewById(R.id.fabBrowserDownload)
+        btnUrlClear = findViewById(R.id.btnUrlClear)
         btnUrlPaste = findViewById(R.id.btnUrlPaste)
-        badgeDesktopActive = findViewById(R.id.badgeDesktopActive)
+        bmYtMusic = findViewById(R.id.bmYtMusic)
+        bmYouTube = findViewById(R.id.bmYouTube)
+        bmSoundCloud = findViewById(R.id.bmSoundCloud)
+        bmUraiNadaWeb = findViewById(R.id.bmUraiNadaWeb)
         badgeNetworkActive = findViewById(R.id.badgeNetworkActive)
         etUrlBar = findViewById(R.id.etUrlBar)
         webProgress = findViewById(R.id.webProgress)
@@ -569,11 +534,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupInteractions() {
-        // Hybrid Navigation
+        // Portrait Bottom Bar + Landscape Top Inline Tabs
         navBrowser.setOnClickListener { selectTab(0) }
         navFx.setOnClickListener { selectTab(1) }
-        navDownloads.setOnClickListener {
-            if (downloader.isAvailable) selectTab(2)
+        navDownloads.setOnClickListener { if (downloader.isAvailable) selectTab(2) }
+        landTabBrowser.setOnClickListener { selectTab(0) }
+        landTabFx.setOnClickListener { selectTab(1) }
+        landTabDownloads.setOnClickListener { if (downloader.isAvailable) selectTab(2) }
+
+        // 1-tap Exit Mode Desktop (Landscape) directly from Top Bar (no need to enter Setelan!)
+        btnExitLandscape.setOnClickListener {
+            setDesktopLandscapeMode(false)
         }
 
         // Top Bar Controls
@@ -612,6 +583,27 @@ class MainActivity : AppCompatActivity() {
             webView.reload()
         }
 
+        // URL Bar: auto-select all on focus + explicit 1-tap Clear (X) so typing never appends "/keyword"
+        etUrlBar.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) {
+                etUrlBar.post { etUrlBar.selectAll() }
+            }
+            btnUrlClear.visibility = if (hasFocus && !etUrlBar.text.isNullOrEmpty()) View.VISIBLE else View.GONE
+        }
+        etUrlBar.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                btnUrlClear.visibility = if (etUrlBar.hasFocus() && !s.isNullOrEmpty()) View.VISIBLE else View.GONE
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        btnUrlClear.setOnClickListener {
+            etUrlBar.setText("")
+            etUrlBar.requestFocus()
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(etUrlBar, InputMethodManager.SHOW_IMPLICIT)
+        }
+
         btnUrlPaste.setOnClickListener {
             val clipText = readClipboardText()
             if (clipText.isNullOrBlank()) {
@@ -622,7 +614,6 @@ class MainActivity : AppCompatActivity() {
             navigateFromInput(url)
         }
 
-        badgeDesktopActive.setOnClickListener { openSettingsModal() }
         badgeNetworkActive.setOnClickListener { openNetworkBypassDialog() }
 
         etUrlBar.setOnEditorActionListener { _, actionId, event ->
@@ -636,16 +627,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        findViewById<View>(R.id.bmYtMusic).setOnClickListener { loadUrlInBrowser(URL_YT_MUSIC) }
-        findViewById<View>(R.id.bmYouTube).setOnClickListener {
+        bmYtMusic.setOnClickListener { loadUrlInBrowser(URL_YT_MUSIC) }
+        bmYouTube.setOnClickListener {
             val ytUrl = if (FxRepository.getState().desktopMode) "https://www.youtube.com/" else URL_YOUTUBE
             loadUrlInBrowser(ytUrl)
         }
-        findViewById<View>(R.id.bmSoundCloud).setOnClickListener {
+        bmSoundCloud.setOnClickListener {
             val scUrl = if (FxRepository.getState().desktopMode) "https://soundcloud.com/" else URL_SOUNDCLOUD
             loadUrlInBrowser(scUrl)
         }
-        findViewById<View>(R.id.bmUraiNadaWeb).setOnClickListener { loadUrlInBrowser(URL_URAINADA) }
+        bmUraiNadaWeb.setOnClickListener { loadUrlInBrowser(URL_URAINADA) }
 
         // Pro Unduhan Tab Controls
         btnDlPasteClipboard.setOnClickListener {
@@ -706,19 +697,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun setDesktopLandscapeMode(enabled: Boolean) {
+        FxRepository.update(this) { it.copy(landscapeMode = enabled, desktopMode = enabled) }
+        applyWebViewDesktopMode(enabled, reloadIfLoaded = true)
+        applyOrientation(enabled)
+        applyResponsiveLayout(enabled)
+    }
+
     private fun openSettingsModal() {
         SettingsSheetDialog.show(
             context = this,
             isPro = downloader.isAvailable,
             engineVersionText = latestEngineVersionLabel,
-            onToggleLandscape = { next ->
-                FxRepository.update(this) { it.copy(landscapeMode = next) }
-                applyOrientation(next)
-                applyResponsiveLayout(next)
-            },
-            onToggleDesktop = { next ->
-                FxRepository.update(this) { it.copy(desktopMode = next) }
-                applyWebViewDesktopMode(next, reloadIfLoaded = true)
+            onToggleDesktopLandscape = { next ->
+                setDesktopLandscapeMode(next)
             },
             onToggleBackgroundPlay = { next ->
                 webView.allowBackgroundPlayback = next
@@ -735,7 +727,7 @@ class MainActivity : AppCompatActivity() {
             },
             onClearCache = {
                 webView.clearCache(true)
-                Toast.makeText(this, "Cache browser berhasil dibersihkan.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Cache halaman web berhasil dibersihkan.", Toast.LENGTH_SHORT).show()
             }
         )
     }
@@ -927,9 +919,9 @@ class MainActivity : AppCompatActivity() {
                     AlertDialog.Builder(this)
                         .setTitle("Gagal Menganalisa Tautan")
                         .setMessage(
-                            "$cleanErr\n\nJika YouTube baru saja mengganti cipher, ketuk Update yt-dlp Nightly di bawah lalu coba lagi."
+                            "$cleanErr\n\nJika YouTube baru saja mengganti sistem enkripsinya, ketuk Perbarui Mesin Unduh di bawah lalu coba lagi."
                         )
-                        .setPositiveButton("Update yt-dlp Nightly") { _, _ ->
+                        .setPositiveButton("Perbarui Mesin Unduh") { _, _ ->
                             triggerEngineUpdate(nightly = true)
                         }
                         .setNegativeButton("Tutup", null)
@@ -1092,7 +1084,9 @@ class MainActivity : AppCompatActivity() {
         val pal = FxRepository.getState().palette
         val records = DownloadHistoryStore.getAll(this)
         tvHistoryCount.text = "Riwayat (${records.size}) · Download/UraiNada"
-        tvNavDownloads.text = if (records.isEmpty()) "Unduhan" else "Unduh (${records.size})"
+        val dlTabLabel = if (records.isEmpty()) "Unduhan" else "Unduh (${records.size})"
+        tvNavDownloads.text = dlTabLabel
+        landTabDownloads.text = dlTabLabel
         btnClearDlHistory.visibility = if (records.isEmpty()) View.GONE else View.VISIBLE
         tvHistoryEmpty.visibility = if (records.isEmpty()) View.VISIBLE else View.GONE
 
@@ -1317,21 +1311,30 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (!Settings.canDrawOverlays(this)) {
-            pendingBubbleAfterPermission = true
-            Toast.makeText(
-                this,
-                "Izinkan 'Tampilkan di atas aplikasi lain' untuk memunculkan Panel Mengambang ${getString(R.string.app_name)}.",
-                Toast.LENGTH_LONG
-            ).show()
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")
-            )
-            startActivity(intent)
+            AlertDialog.Builder(this)
+                .setTitle("Aktifkan Jendela Mengambang")
+                .setMessage(
+                    "Agar kontrol efek ${getString(R.string.app_name)} bisa melayang di atas Spotify, YouTube, atau TikTok, Android mewajibkan izin 'Tampilkan di atas aplikasi lain' serta notifikasi layanan di bilah status."
+                )
+                .setPositiveButton("Buka Izin") { _, _ ->
+                    pendingBubbleAfterPermission = true
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    startActivity(intent)
+                }
+                .setNegativeButton("Batal", null)
+                .show()
             return
         }
 
         FloatingFxService.startWithBubble(this)
+        Toast.makeText(
+            this,
+            "Jendela Mengambang aktif! Ketuk bola UraiNada di tepi layar untuk atur efek.",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun applyOrientation(landscape: Boolean) {
@@ -1369,15 +1372,9 @@ class MainActivity : AppCompatActivity() {
         if (animate && tabChanged) {
             val dir = if (safeIndex > previousTab) 1f else -1f
             val offset = dp(14).toFloat() * dir
-            val isLand = lastNavLandscape ?: isCurrentScreenLandscape()
             targetPanel.alpha = 0f
-            if (isLand) {
-                targetPanel.translationX = 0f
-                targetPanel.translationY = offset
-            } else {
-                targetPanel.translationX = offset
-                targetPanel.translationY = 0f
-            }
+            targetPanel.translationX = offset
+            targetPanel.translationY = 0f
             targetPanel.animate()
                 .alpha(1f)
                 .translationX(0f)
@@ -1462,6 +1459,21 @@ class MainActivity : AppCompatActivity() {
         if (downloader.isAvailable) {
             styleItem(navPillDownloads, ivNavDownloads, tvNavDownloads, activeTab == 2)
         }
+
+        fun styleLandTab(tv: TextView, selected: Boolean) {
+            if (selected) {
+                tv.background = makePillBg(pal.accentSoftColor, pal.accentColor, 8)
+                tv.setTextColor(pal.accentTextColor)
+            } else {
+                tv.background = null
+                tv.setTextColor(muted)
+            }
+        }
+        styleLandTab(landTabBrowser, activeTab == 0)
+        styleLandTab(landTabFx, activeTab == 1)
+        if (downloader.isAvailable) {
+            styleLandTab(landTabDownloads, activeTab == 2)
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -1510,7 +1522,11 @@ class MainActivity : AppCompatActivity() {
                 super.onPageStarted(view, url, favicon)
                 capturedPageStreams.clear()
                 if (!url.isNullOrBlank()) {
-                    etUrlBar.setText(url)
+                    currentBrowserUrl = url
+                    if (!etUrlBar.hasFocus()) {
+                        etUrlBar.setText(url)
+                    }
+                    renderActiveBookmark(url, FxRepository.getState().palette)
                 }
                 pushStateToWebView(FxRepository.getState())
             }
@@ -1518,7 +1534,11 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (!url.isNullOrBlank()) {
-                    etUrlBar.setText(url)
+                    currentBrowserUrl = url
+                    if (!etUrlBar.hasFocus()) {
+                        etUrlBar.setText(url)
+                    }
+                    renderActiveBookmark(url, FxRepository.getState().palette)
                 }
                 val curState = FxRepository.getState()
                 if (curState.desktopMode) {
@@ -1628,13 +1648,24 @@ class MainActivity : AppCompatActivity() {
     private fun navigateFromInput(rawInput: String) {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return
+
+        // Close soft keyboard & unfocus URL bar cleanly so typing never appends to current path
+        etUrlBar.clearFocus()
+        btnUrlClear.visibility = View.GONE
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.hideSoftInputFromWindow(etUrlBar.windowToken, 0)
+
         val extracted = DownloadFormatUtils.extractFirstHttpUrl(trimmed)
+        val looksLikeDomain = !trimmed.contains(" ") &&
+            trimmed.contains(".") &&
+            !trimmed.startsWith(".") &&
+            !trimmed.endsWith(".")
         val rawTarget = when {
             extracted != null -> extracted
-            trimmed.contains(".") && !trimmed.contains(" ") -> "https://$trimmed"
+            looksLikeDomain -> "https://$trimmed"
             else -> {
                 val encoded = URLEncoder.encode(trimmed, "UTF-8")
-                "https://music.youtube.com/search?q=$encoded"
+                "https://www.google.com/search?q=$encoded"
             }
         }
         val finalTarget = rewriteUrlForDesktopMode(rawTarget, FxRepository.getState().desktopMode)
@@ -1643,10 +1674,37 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadUrlInBrowser(url: String) {
         browserLoadedOnce = true
+        currentBrowserUrl = url
         etUrlBar.setText(url)
+        renderActiveBookmark(url, FxRepository.getState().palette)
         webView.loadUrl(url)
         if (FxRepository.getState().backgroundPlay || FxRepository.getState().enabled) {
             FloatingFxService.startAudioKeepAlive(this)
+        }
+    }
+
+    private fun renderActiveBookmark(url: String?, pal: PaletteTheme) {
+        val host = runCatching { URI(url.orEmpty()).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+        val activeId = when {
+            host == "music.youtube.com" -> R.id.bmYtMusic
+            host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" -> R.id.bmYouTube
+            host == "soundcloud.com" || host.endsWith(".soundcloud.com") -> R.id.bmSoundCloud
+            host == "urainada.bened.web.id" -> R.id.bmUraiNadaWeb
+            else -> -1
+        }
+        val bgSubtle = Color.parseColor("#1E2128")
+        val border = Color.parseColor("#252932")
+        val textMuted = Color.parseColor("#9CA3AF")
+
+        for (chip in listOf(bmYtMusic, bmYouTube, bmSoundCloud, bmUraiNadaWeb)) {
+            val active = chip.id == activeId
+            if (active) {
+                chip.background = makePillBg(pal.accentSoftColor, pal.accentColor, 10)
+                chip.setTextColor(pal.accentTextColor)
+            } else {
+                chip.background = makePillBg(bgSubtle, border, 10)
+                chip.setTextColor(textMuted)
+            }
         }
     }
 
@@ -1809,7 +1867,15 @@ class MainActivity : AppCompatActivity() {
 
         renderBottomNav(pal)
         renderBrowserChromeToggle(pal)
+        renderActiveBookmark(currentBrowserUrl, pal)
         fxBinder.render(state)
+
+        // 1-tap Exit Landscape pill right in Top Bar whenever Landscape lock is active
+        btnExitLandscape.visibility = if (state.landscapeMode) View.VISIBLE else View.GONE
+        if (state.landscapeMode) {
+            btnExitLandscape.background = makePillBg(pal.accentSoftColor, pal.accentColor, 9)
+            btnExitLandscape.setTextColor(pal.accentTextColor)
+        }
 
         // Edition badge + Pro Download FAB & CTA
         if (downloader.isAvailable) {
@@ -1826,13 +1892,7 @@ class MainActivity : AppCompatActivity() {
         // Settings gear tint
         btnOpenSettings.imageTintList = ColorStateList.valueOf(textMain)
 
-        // Active-only Desktop & Anti-Blokir indicators in Browser strip (no clutter when OFF)
-        badgeDesktopActive.visibility = if (state.desktopMode) View.VISIBLE else View.GONE
-        if (state.desktopMode) {
-            badgeDesktopActive.background = makePillBg(pal.accentSoftColor, pal.accentColor, 8)
-            badgeDesktopActive.setTextColor(pal.accentTextColor)
-        }
-
+        // Active-only Anti-Blokir / Proxy indicator in Browser strip
         val netOn = state.networkMode != NetworkBypassMode.OFF
         badgeNetworkActive.visibility = if (netOn) View.VISIBLE else View.GONE
         if (netOn) {
@@ -1873,16 +1933,23 @@ class MainActivity : AppCompatActivity() {
             else -> "DSP Global siap · Pilih preset atau geser EQ"
         }
 
+        val pal = state.palette
         if (bubbleOn) {
             btnQuickFloating.background = makePillBg(Color.parseColor("#2210B981"), emerald, 9)
             ivQuickFloating.imageTintList = ColorStateList.valueOf(emerald)
             tvQuickFloating.setTextColor(emerald)
-            tvQuickFloating.text = "Panel ON"
+            tvQuickFloating.text = "Mengambang"
+            dotQuickFloating.visibility = View.VISIBLE
+            dotQuickFloating.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(emerald)
+            }
         } else {
-            btnQuickFloating.background = makePillBg(bgSubtle, border, 9)
-            ivQuickFloating.imageTintList = ColorStateList.valueOf(textMain)
+            btnQuickFloating.background = makePillBg(bgSubtle, pal.accentColor, 9)
+            ivQuickFloating.imageTintList = ColorStateList.valueOf(pal.accentTextColor)
             tvQuickFloating.setTextColor(textMain)
-            tvQuickFloating.text = "Panel"
+            tvQuickFloating.text = "Mengambang"
+            dotQuickFloating.visibility = View.GONE
         }
     }
 }

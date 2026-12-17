@@ -92,15 +92,14 @@ jobs:
           cat <<'EOF' > release_notes.md
           Rilis resmi Android Native Kotlin UraiNada v__VER__ (100% Lokal di HP, Rp 0 Server):
 
-          - **Navigasi Material 3 Native + Animasi Transisi Menu GPU 60-120fps (Lite & Pro):**
-            1. **Kapsul Lembut di Belakang Ikon Aktif:** garis datar kuning kaku dihapus total, diganti kapsul lembut transparan khas Material 3 native (Android 13-15) dengan animasi melebar & micro-bounce ikon (`180ms`, `0 KB` beban ekstra).
-            2. **Animasi Perpindahan Tab GPU (`180ms`):** layar `Browser`, `Efek`, dan `Unduhan` berpindah dengan cross-fade + geser halus searah navigasi (horizontal di Portrait Bottom Bar, vertikal di Landscape Left Rail) tanpa memutus musik YouTube.
-            3. **Kartu Rilis Berversi Otomatis (`v__VER__`):** tiap pembaruan kini terbit sebagai kartu rilis baru bertanda `Latest` agar langsung tampil di GitHub Mobile tanpa perlu refresh cache.
-          - **Seluruh Fitur Inti v1.3.x Tetap Lengkap:**
-            - Splash screen kinetik `U -> n` native (`60-120fps`) tanpa kedipan ikon ganda Android 12-15.
-            - Audio DSP Global (EQ 3-Band + Kurva Live + Virtualizer 3D + fallback hardware EQ + LoudnessEnhancer) & Panel Mengambang bersih.
-            - Browser Musik Background Play, Mode Desktop `1180px`, Anti-Blokir (`DoH 1.1.1.1 + SNI Split`) & Proxy Kustom.
-            - **Khusus Pro:** Tombol Unduh Bulat (FAB) kanan bawah Browser, `yt-dlp` self-update (`Stable`/`Nightly`) bebas crash R8, FFmpeg codec auto-fallback, `MP3 48k-320k` / `M4A` / `WAV` / `FLAC` & Video `144p-1080p HD` (`Original` / `Pakai Efek UraiNada`).
+          - **Pembaruan Utama v__VER__ (Lite & Pro):**
+            1. **Satu Saklar Terpadu `Mode Desktop (Landscape)` + Keluar 1-Klik (`Mode HP ×`):** sekali aktifkan, layar otomatis berputar horizontal, Browser beralih ke versi PC layar lebar (`www.youtube.com` / `1180px`), navigasi menyatu rapi di bar atas (tanpa sidebar kiri sempit), dan panel Efek/Unduhan jadi 2 kolom lega. Ketuk **`Mode HP ×`** di bar atas kapan saja untuk kembali tanpa buka Setelan.
+            2. **Browser Bebas Cari ke Google + Tombol Hapus URL (`×`) + Penanda Situs Aktif:** mengetik kata bebas (misal `tiktok`, berita, lirik, dll.) di bilah URL kini mencari di Google (tidak lagi menambah `/kata` di belakang URL lama), lengkap dengan tombol `×` hapus cepat & sorotan otomatis pada pintasan situs yang sedang dibuka (`YT Music`, `YouTube`, `SoundCloud`, `UraiNada Web` semua netral sampai aktif).
+            3. **Tombol Tema Berwarna, Tombol `Mengambang` Jelas & `Setelan` Lebih Simpel:** ketiga tombol tema (`Emas`, `Indigo`, `Teal`) langsung tampil dengan warna aslinya (pilihan aktif cerah + bingkai putih, 2 sisanya redup); tombol `Panel` diperjelas jadi **`Mengambang`** + dialog penjelasan izin; istilah teknis `Stable`/`Nightly` disederhanakan jadi 1 tombol **`Perbarui`**; dan label **`Hapus Cache Halaman Web`** jelas tidak menghapus file unduhan.
+          - **Fitur Inti Tetap Lengkap:**
+            - Navigasi Portrait Material 3 Pill + animasi perpindahan menu GPU `60-120fps` (`180ms`) & Splash Screen kinetik `U -> n` native tanpa kedipan ikon ganda Android 12-15.
+            - Audio DSP Global (EQ 3-Band + Kurva Live + Virtualizer 3D + fallback hardware EQ + LoudnessEnhancer), Background Play layar mati, Anti-Blokir (`DoH 1.1.1.1 + SNI Split`) & Proxy Kustom.
+            - **Khusus Pro:** Tombol Unduh Bulat (FAB) kanan bawah Browser, `yt-dlp` + FFmpeg lokal bebas crash R8 dengan auto-fallback codec, `MP3 48k-320k` / `M4A` / `OGG` / `WAV` / `FLAC` & Video `144p-1080p HD` (`Original` / `Pakai Efek UraiNada`).
           EOF
           sed -i "s/__VER__/${APP_VERSION}/g" release_notes.md
 
