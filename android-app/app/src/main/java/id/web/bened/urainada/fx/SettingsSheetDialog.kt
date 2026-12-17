@@ -22,6 +22,7 @@ import android.widget.Toast
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 
 /**
@@ -748,26 +749,27 @@ object SettingsSheetDialog {
             val item = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(6), dp(4), dp(6), dp(4))
+                setPadding(dp(4), dp(4), dp(4), dp(4))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { if (idx > 0) marginStart = dp(4) }
+                ).apply { if (idx > 0) marginStart = dp(2) }
                 setOnClickListener {
                     FxRepository.update(context) { it.copy(palette = theme) }
                     refreshUi()
                 }
             }
             val dot = View(context).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18))
+                layoutParams = LinearLayout.LayoutParams(dp(16), dp(16))
             }
             val lbl = TextView(context).apply {
                 text = name
-                textSize = 11.5f
+                textSize = 11f
+                setSingleLine(true)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginStart = dp(5) }
+                ).apply { marginStart = dp(4) }
             }
             item.addView(dot)
             item.addView(lbl)
@@ -917,12 +919,15 @@ object SettingsSheetDialog {
         scroll.addView(body)
         root.addView(scroll)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
         dialog.setContentView(root)
         dialog.window?.apply {
+            WindowCompat.setDecorFitsSystemWindows(this, false)
             setBackgroundDrawable(ColorDrawable(bgMain))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }

@@ -72,8 +72,13 @@ object NetworkBypassManager {
                     val proxyUrl = "http://127.0.0.1:$port"
                     activeProxyUrl = proxyUrl
                     mainHandler.post {
-                        setWebViewProxy(proxyUrl) {
-                            onApplied?.invoke("Anti-Blokir bawaan aktif (DoH + Bypass DPI)")
+                        setWebViewProxy(proxyUrl) { applied ->
+                            val msg = if (applied) {
+                                "Anti-Blokir bawaan aktif (DoH + Bypass DPI)"
+                            } else {
+                                "Anti-Blokir aktif untuk unduhan (WebView HP tidak mendukung override proxy)"
+                            }
+                            onApplied?.invoke(msg)
                         }
                     }
                 }
@@ -92,8 +97,13 @@ object NetworkBypassManager {
                     }
                     activeProxyUrl = normalized
                     mainHandler.post {
-                        setWebViewProxy(normalized) {
-                            onApplied?.invoke("Proxy sendiri aktif ($normalized)")
+                        setWebViewProxy(normalized) { applied ->
+                            val msg = if (applied) {
+                                "Proxy sendiri aktif ($normalized)"
+                            } else {
+                                "WebView HP menolak aturan proxy ini ($normalized) — gunakan format host:port tanpa kredensial"
+                            }
+                            onApplied?.invoke(msg)
                         }
                     }
                 }
@@ -154,9 +164,9 @@ object NetworkBypassManager {
         return conn
     }
 
-    private fun setWebViewProxy(proxyRule: String, onDone: () -> Unit) {
+    private fun setWebViewProxy(proxyRule: String, onDone: (Boolean) -> Unit) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) {
-            onDone()
+            onDone(false)
             return
         }
         runCatching {
@@ -169,9 +179,9 @@ object NetworkBypassManager {
             ProxyController.getInstance().setProxyOverride(
                 config,
                 { cmd -> cmd.run() },
-                { onDone() }
+                { onDone(true) }
             )
-        }.onFailure { onDone() }
+        }.onFailure { onDone(false) }
     }
 
     private fun clearWebViewProxy(onDone: () -> Unit) {

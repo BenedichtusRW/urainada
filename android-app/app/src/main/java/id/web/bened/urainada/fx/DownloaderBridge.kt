@@ -28,7 +28,10 @@ data class MediaAnalysis(
     val durationSec: Int,
     val extractor: String,
     val audioOptions: List<FormatOption>,
-    val videoOptions: List<FormatOption>
+    val videoOptions: List<FormatOption>,
+    val requestReferer: String? = null,
+    val requestCookie: String? = null,
+    val requestUserAgent: String? = null
 )
 
 data class DownloadRecord(

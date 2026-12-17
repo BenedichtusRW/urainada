@@ -112,11 +112,8 @@ object BrowserMediaBridge {
         }
     }
 
-    fun detectActiveSite(explicitUrl: String? = null): ActiveSiteKind {
-        val candidate = explicitUrl?.takeIf { it.isNotBlank() }
-            ?: currentBrowserUrl.takeIf { it.isNotBlank() }
-            ?: webMedia.pageUrl
-        val host = runCatching { URI(candidate).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+    private fun classifyUrlSite(url: String?): ActiveSiteKind {
+        val host = runCatching { URI(url.orEmpty()).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
         return when {
             host == "music.youtube.com" -> ActiveSiteKind.YT_MUSIC
             host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" -> ActiveSiteKind.YOUTUBE
@@ -125,6 +122,18 @@ object BrowserMediaBridge {
             host == "instagram.com" || host.endsWith(".instagram.com") -> ActiveSiteKind.INSTAGRAM
             else -> ActiveSiteKind.WEB
         }
+    }
+
+    fun detectActiveSite(explicitUrl: String? = null): ActiveSiteKind {
+        if (!explicitUrl.isNullOrBlank()) return classifyUrlSite(explicitUrl)
+        // If a music tab is actively playing in background while another tab is on Google, prioritize the playing music site
+        val media = webMedia
+        if (media.isPlaying && media.pageUrl.isNotBlank()) {
+            val playingSite = classifyUrlSite(media.pageUrl)
+            if (playingSite != ActiveSiteKind.WEB) return playingSite
+        }
+        val candidate = currentBrowserUrl.takeIf { it.isNotBlank() } ?: media.pageUrl
+        return classifyUrlSite(candidate)
     }
 
     fun updateWebMedia(next: ActiveWebMedia) {

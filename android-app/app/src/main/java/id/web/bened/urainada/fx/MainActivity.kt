@@ -26,7 +26,9 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.Window
 import android.view.animation.DecelerateInterpolator
@@ -36,6 +38,7 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.JsResult
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -64,15 +67,16 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
+import java.io.File
 import java.net.URI
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.hypot
 
 class MainActivity : AppCompatActivity() {
 
@@ -100,7 +104,7 @@ class MainActivity : AppCompatActivity() {
 
     private class BrowserTab(
         val id: String = UUID.randomUUID().toString().take(8),
-        val webView: BackgroundWebView,
+        var webView: BackgroundWebView,
         @Volatile var url: String = URL_YT_MUSIC,
         @Volatile var title: String = "YT Music",
         val parentTabId: String? = null,
@@ -108,16 +112,39 @@ class MainActivity : AppCompatActivity() {
         var hasLoaded: Boolean = false,
         var usingTikTokDesktopUa: Boolean = false,
         var lastPushedStateSig: String? = null,
-        var isNavigatingBack: Boolean = false,
+        var navigatingBackUntilMs: Long = 0L,
+        var clearHistoryOnNextFinish: Boolean = false,
+        @Volatile var lastBridgeReportMs: Long = 0L,
+        @Volatile var lastBridgePlayingState: Boolean = false,
         val urlHistory: ArrayList<String> = ArrayList(),
         val replacedAdUrls: HashSet<String> = HashSet()
-    )
+    ) {
+        private val capturedStreamsMap = LinkedHashMap<String, DetectedDirectMedia>()
+
+        @Synchronized
+        fun recordCapturedStream(item: DetectedDirectMedia) {
+            capturedStreamsMap.remove(item.url)
+            capturedStreamsMap[item.url] = item
+            while (capturedStreamsMap.size > 16) {
+                val oldest = capturedStreamsMap.keys.firstOrNull() ?: break
+                capturedStreamsMap.remove(oldest)
+            }
+        }
+
+        @Synchronized
+        fun clearCapturedStreams() {
+            capturedStreamsMap.clear()
+        }
+
+        @Synchronized
+        fun getCapturedStreamsNewestFirst(): List<DetectedDirectMedia> =
+            capturedStreamsMap.values.toList().asReversed()
+    }
 
     private val downloader: MediaDownloaderBackend = DownloaderBackendFactory.get()
-    private val analysisExecutor = Executors.newFixedThreadPool(2)
+    private val analysisExecutor = Executors.newCachedThreadPool()
     private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val engineExecutor = Executors.newSingleThreadExecutor()
-    private val capturedPageStreams = ConcurrentHashMap<String, DetectedDirectMedia>()
     private val browserTabs = ArrayList<BrowserTab>()
     private val pendingPopupTabs = LinkedHashMap<String, BrowserTab>()
     private var activeBrowserTabIndex = 0
@@ -227,6 +254,9 @@ class MainActivity : AppCompatActivity() {
     private var customFullscreenView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
+    private var activeLoadingDialog: Dialog? = null
+    @Volatile
+    private var isImeVisible: Boolean = false
 
     @Volatile
     private var activeDownloadJobId: String? = null
@@ -241,12 +271,12 @@ class MainActivity : AppCompatActivity() {
             fileUploadCallback = null
             if (cb == null) return@registerForActivityResult
 
-            if (result.resultCode != RESULT_OK || result.data == null) {
+            val data = result.data
+            if (result.resultCode != RESULT_OK || data == null) {
                 cb.onReceiveValue(null)
                 return@registerForActivityResult
             }
 
-            val data = result.data!!
             val uris = ArrayList<Uri>()
             val clip = data.clipData
             if (clip != null) {
@@ -320,12 +350,15 @@ class MainActivity : AppCompatActivity() {
 
         val root = findViewById<View>(R.id.mainRoot)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            isImeVisible = ime.bottom > 0
             val bottomInset = maxOf(bars.bottom, ime.bottom)
             v.setPadding(bars.left, bars.top, bars.right, bottomInset)
             if (::bottomNavBar.isInitialized && ::navDivider.isInitialized) {
-                val showBottomNav = !isCurrentScreenLandscape() && ime.bottom == 0
+                val showBottomNav = !isCurrentScreenLandscape() && !isImeVisible
                 val navVis = if (showBottomNav) View.VISIBLE else View.GONE
                 bottomNavBar.visibility = navVis
                 navDivider.visibility = navVis
@@ -362,31 +395,38 @@ class MainActivity : AppCompatActivity() {
                 DownloadFormatUtils.extractFirstHttpUrl(intent?.getStringExtra(Intent.EXTRA_TEXT)) != null)
 
         if (initial.networkMode != NetworkBypassMode.OFF) {
-            NetworkBypassManager.applyFromState(this, initial) {
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed && activeTab == 0 && !browserLoadedOnce) {
-                        selectTab(0, animate = false)
-                    } else if (!isFinishing && !isDestroyed && browserLoadedOnce && activeTab == 0) {
-                        webView.loadUrl(currentBrowserUrl)
-                    }
+            val initialProxyHandled = AtomicBoolean(false)
+            if (!launchHasTarget) selectTab(0, animate = false, loadIfNeeded = false)
+            fun triggerInitialProxiedLoad() {
+                if (!initialProxyHandled.compareAndSet(false, true)) return
+                if (isFinishing || isDestroyed) return
+                handleIncomingIntent(intent)
+                if (activeTab == 0 && browserTabs.isNotEmpty() && !activeBrowserTab.hasLoaded) {
+                    val targetUrl = activeBrowserTab.url.takeIf {
+                        it.startsWith("http://", true) || it.startsWith("https://", true)
+                    } ?: URL_YT_MUSIC
+                    loadUrlInTab(activeBrowserTab, targetUrl)
                 }
             }
-            if (!launchHasTarget) selectTab(0, animate = false)
+            NetworkBypassManager.applyFromState(this, initial) {
+                runOnUiThread { triggerInitialProxiedLoad() }
+            }
+            topHeaderBar.postDelayed({ triggerInitialProxiedLoad() }, 1200L)
         } else {
             NetworkBypassManager.applyFromState(this, initial)
             if (!launchHasTarget) selectTab(0, animate = false)
+            handleIncomingIntent(intent)
         }
 
         if ((initial.enabled && initial.hasAnyFx()) || initial.backgroundPlay) {
             FloatingFxService.startAudioKeepAlive(this)
         }
 
+        cleanupOrphanedTempCaches()
         if (downloader.isAvailable) {
             warmUpDownloaderEngine()
             renderDownloadHistory()
         }
-
-        handleIncomingIntent(intent)
 
         FxRepository.addListener(stateListener)
         FloatingFxService.addServiceStateListener(serviceStateListener)
@@ -464,6 +504,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         persistBrowserSession(syncCommit = true)
+        activeLoadingDialog?.let { dlg -> runCatching { if (dlg.isShowing) dlg.dismiss() } }
+        activeLoadingDialog = null
         exitWebFullscreen()
         BrowserMediaBridge.setAppForeground(false)
         BrowserMediaBridge.setCommandHandler(null)
@@ -539,8 +581,22 @@ class MainActivity : AppCompatActivity() {
         topHeaderBar.layoutParams = topLp
 
         landTabRow.visibility = if (isLandscape) View.VISIBLE else View.GONE
-        bottomNavBar.visibility = if (isLandscape) View.GONE else View.VISIBLE
-        navDivider.visibility = if (isLandscape) View.GONE else View.VISIBLE
+        val showBottomNav = !isLandscape && !isImeVisible
+        bottomNavBar.visibility = if (showBottomNav) View.VISIBLE else View.GONE
+        navDivider.visibility = if (showBottomNav) View.VISIBLE else View.GONE
+
+        // Keep Pro Download FAB safely above YouTube Mobile's bottom bar in Portrait, snug in Landscape, and reset drag offset on rotate
+        (fabBrowserDownload.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            val targetBottom = dp(if (isLandscape) 16 else 66)
+            val targetEnd = dp(14)
+            if (lp.bottomMargin != targetBottom || lp.marginEnd != targetEnd) {
+                lp.bottomMargin = targetBottom
+                lp.marginEnd = targetEnd
+                fabBrowserDownload.layoutParams = lp
+            }
+        }
+        fabBrowserDownload.translationX = 0f
+        fabBrowserDownload.translationY = 0f
 
         fxBinder.setLandscapeLayout(isLandscape)
 
@@ -703,11 +759,12 @@ class MainActivity : AppCompatActivity() {
             renderBrowserChromeToggle(FxRepository.getState().palette)
         }
 
-        // VidMate-style Bottom-Right Floating Download Action Button (Pro Only)
+        // VidMate-style Draggable Bottom-Right Floating Download Action Button (Pro Only)
         fabBrowserDownload.setOnClickListener {
             if (!downloader.isAvailable) return@setOnClickListener
             handleAdaptiveBrowserDownload()
         }
+        setupDraggableDownloadFab()
 
         // Mini-Browser controls (Smart Back restores A/1 on redirect & auto-closes child tabs)
         findViewById<View>(R.id.btnWebBack).setOnClickListener {
@@ -840,6 +897,62 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupDraggableDownloadFab() {
+        val touchSlop = maxOf(ViewConfiguration.get(this).scaledTouchSlop, dp(8)).toFloat()
+        var downRawX = 0f
+        var downRawY = 0f
+        var startTransX = 0f
+        var startTransY = 0f
+        var dragging = false
+
+        fabBrowserDownload.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startTransX = v.translationX
+                    startTransY = v.translationY
+                    dragging = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!dragging && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
+                        dragging = true
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    if (dragging) {
+                        val parent = v.parent as? View
+                        if (parent != null && parent.width > 0 && parent.height > 0) {
+                            val pad = dp(8).toFloat()
+                            val minTx = pad - v.left
+                            val maxTx = (parent.width - pad) - v.right
+                            val minTy = pad - v.top
+                            val maxTy = (parent.height - pad) - v.bottom
+                            v.translationX = (startTransX + dx).coerceIn(minOf(minTx, maxTx), maxOf(minTx, maxTx))
+                            v.translationY = (startTransY + dy).coerceIn(minOf(minTy, maxTy), maxOf(minTy, maxTy))
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!dragging) {
+                        v.performClick()
+                    }
+                    dragging = false
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
     private fun openNetworkBypassDialog(onAfterSaved: (() -> Unit)? = null) {
         NetworkBypassManager.showSettingsDialog(this) { updated ->
             onAfterSaved?.invoke()
@@ -847,8 +960,8 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                    if (browserLoadedOnce && activeTab == 0) {
-                        webView.loadUrl(currentBrowserUrl)
+                    if (browserLoadedOnce && activeTab == 0 && browserTabs.isNotEmpty()) {
+                        loadUrlInTab(activeBrowserTab, activeBrowserTab.url)
                     }
                 }
             }
@@ -900,15 +1013,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         pendingQuickSearchAfterNotifPerm = true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !notifPermRequestedOnce &&
-            shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
-        ) {
-            notifPermRequestedOnce = true
-            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            openSystemNotificationSettings()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val permPrefs = getSharedPreferences("urainada_perm_v1", Context.MODE_PRIVATE)
+            val askedBefore = permPrefs.getBoolean("notif_perm_asked", false)
+            if (!notifPermRequestedOnce &&
+                (!askedBefore || shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))
+            ) {
+                notifPermRequestedOnce = true
+                permPrefs.edit().putBoolean("notif_perm_asked", true).apply()
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
         }
+        openSystemNotificationSettings()
     }
 
     private fun openSettingsModal() {
@@ -980,6 +1097,9 @@ class MainActivity : AppCompatActivity() {
             intent.removeExtra(EXTRA_SEARCH_SITE)
             intent.removeExtra(EXTRA_AUTO_PLAY_TOP)
             intent.removeExtra(EXTRA_OPEN_BROWSER)
+            if (!autoPlayTop) {
+                browserBarsHidden = false
+            }
             selectTab(0, loadIfNeeded = false)
             if (siteName != null) {
                 performContextualSearch(searchQuery, ActiveSiteKind.fromName(siteName), autoPlayTop)
@@ -1001,7 +1121,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.take(2048)
             val url = DownloadFormatUtils.extractFirstHttpUrl(sharedText) ?: return
             selectTab(0, loadIfNeeded = false)
             loadUrlInBrowser(url)
@@ -1033,6 +1153,26 @@ class MainActivity : AppCompatActivity() {
             lastLine.take(maxLen)
         } else {
             "${t.javaClass.simpleName} (${root.javaClass.simpleName})".take(maxLen)
+        }
+    }
+
+    private fun cleanupOrphanedTempCaches() {
+        engineExecutor.execute {
+            runCatching {
+                if (activeDownloadJobId != null) return@runCatching
+                val cutoff = System.currentTimeMillis() - 2L * 60L * 60L * 1000L
+                val dlRoot = File(applicationContext.cacheDir, "urainada_dl")
+                dlRoot.listFiles()?.forEach { dir ->
+                    if (dir.lastModified() in 1 until cutoff) {
+                        runCatching { dir.deleteRecursively() }
+                    }
+                }
+                applicationContext.cacheDir.listFiles()?.forEach { f ->
+                    if (f.isDirectory && f.name.startsWith("urainada_direct_") && f.lastModified() in 1 until cutoff) {
+                        runCatching { f.deleteRecursively() }
+                    }
+                }
+            }
         }
     }
 
@@ -1101,27 +1241,29 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleAdaptiveBrowserDownload() {
-        if (!downloader.isAvailable) return
-        val currentUrl = webView.url?.takeIf { it.startsWith("http") }
+        if (!downloader.isAvailable || browserTabs.isEmpty()) return
+        val tab = activeBrowserTab
+        val currentUrl = tab.url.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            ?: tab.webView.url?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
             ?: etUrlBar.text?.toString()?.trim().orEmpty()
         if (currentUrl.isBlank()) {
             Toast.makeText(this, "Buka dulu halaman YouTube / audio yang mau diunduh.", Toast.LENGTH_SHORT).show()
             return
         }
         etDownloadUrl.setText(currentUrl)
-        prepareDownloadRequestContext(currentUrl, webView.title, currentUrl)
+        prepareDownloadRequestContext(currentUrl, tab.webView.title ?: tab.title, currentUrl)
 
         if (WebPageMediaScanner.isKnownVideoPlatform(currentUrl)) {
             startAnalyzeAndShowSheet(currentUrl, null)
             return
         }
 
-        webView.evaluateJavascript(WebPageMediaScanner.SCAN_PAGE_MEDIA_JS) { rawJson ->
+        tab.webView.evaluateJavascript(WebPageMediaScanner.SCAN_PAGE_MEDIA_JS) { rawJson ->
             if (isFinishing || isDestroyed) return@evaluateJavascript
             val scan = WebPageMediaScanner.parseJsScanOutput(
                 rawJsResult = rawJson,
                 pageUrl = currentUrl,
-                interceptedStreams = capturedPageStreams.values.toList()
+                interceptedStreams = tab.getCapturedStreamsNewestFirst()
             )
             val deduped = deduplicateDirectMedia(scan.directMedia)
             if (deduped.isEmpty()) {
@@ -1317,20 +1459,24 @@ class MainActivity : AppCompatActivity() {
 
         val cancelled = AtomicBoolean(false)
         val loadingDialog = buildFluteLoadingDialog { cancelled.set(true) }
+        activeLoadingDialog?.let { prev -> runCatching { if (prev.isShowing) prev.dismiss() } }
+        activeLoadingDialog = loadingDialog
         loadingDialog.show()
 
         analysisExecutor.execute {
             try {
                 val analysis = downloader.analyzeUrl(applicationContext, extracted)
                 runOnUiThread {
-                    if (loadingDialog.isShowing) loadingDialog.dismiss()
+                    if (activeLoadingDialog === loadingDialog) activeLoadingDialog = null
+                    runCatching { if (loadingDialog.isShowing) loadingDialog.dismiss() }
                     if (cancelled.get() || isFinishing || isDestroyed) return@runOnUiThread
                     openDownloadOptionsSheet(analysis)
                 }
             } catch (e: Throwable) {
                 val cleanErr = formatThrowableDetail(e, 220)
                 runOnUiThread {
-                    if (loadingDialog.isShowing) loadingDialog.dismiss()
+                    if (activeLoadingDialog === loadingDialog) activeLoadingDialog = null
+                    runCatching { if (loadingDialog.isShowing) loadingDialog.dismiss() }
                     if (cancelled.get() || isFinishing || isDestroyed) return@runOnUiThread
 
                     AlertDialog.Builder(this)
@@ -1500,7 +1646,9 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                 }
             } catch (e: Throwable) {
-                val cancelled = e is InterruptedException || e.javaClass.simpleName.contains("Canceled", true)
+                val cancelled = e is InterruptedException ||
+                    activeCustomCancelFlag.get() ||
+                    e.javaClass.simpleName.contains("Canceled", true)
                 val msg = if (cancelled) {
                     "Unduhan dibatalkan."
                 } else {
@@ -1740,6 +1888,10 @@ class MainActivity : AppCompatActivity() {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
             ) {
+                getSharedPreferences("urainada_perm_v1", Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean("notif_perm_asked", true)
+                    .apply()
                 notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
@@ -1750,7 +1902,7 @@ class MainActivity : AppCompatActivity() {
             val intent = Intent(this, FloatingFxService::class.java).apply {
                 action = FloatingFxService.ACTION_HIDE_OVERLAY
             }
-            startService(intent)
+            runCatching { startService(intent) }
             return
         }
 
@@ -1869,8 +2021,9 @@ class MainActivity : AppCompatActivity() {
         val onBrowser = activeTab == 0
         browserChromeContainer.visibility = if (onBrowser && !browserBarsHidden) View.VISIBLE else View.GONE
         btnRestoreBrowserBars.visibility = if (onBrowser && browserBarsHidden) View.VISIBLE else View.GONE
-        if (browserBarsHidden) {
-            btnRestoreBrowserBars.background = makePillBg(Color.argb(236, 20, 22, 29), pal.accentColor, 14)
+        if (onBrowser && browserBarsHidden) {
+            btnRestoreBrowserBars.text = if (isCurrentScreenLandscape()) "Tampilkan Bar" else "Bar"
+            btnRestoreBrowserBars.background = makePillBg(pal.accentSoftColor, pal.accentColor, 9)
             btnRestoreBrowserBars.setTextColor(pal.accentTextColor)
         }
     }
@@ -1947,21 +2100,30 @@ class MainActivity : AppCompatActivity() {
     private inner class WebMediaJsBridge(private val tabId: String) {
         @JavascriptInterface
         fun onMediaUpdate(rawJson: String?) {
-            if (rawJson.isNullOrBlank()) return
+            if (rawJson.isNullOrBlank() || rawJson.length > 8192) return
             runCatching {
                 val obj = JSONObject(rawJson)
                 val hasMedia = obj.optBoolean("hasMedia", false)
                 val isPlaying = obj.optBoolean("isPlaying", false)
-                val title = obj.optString("title", "").trim()
-                val artist = obj.optString("artist", "").trim()
-                val artwork = obj.optString("artwork", "").trim()
+                val now = System.currentTimeMillis()
+                val tab = synchronized(browserTabs) { browserTabs.firstOrNull { it.id == tabId } }
+                if (tab != null) {
+                    if (isPlaying == tab.lastBridgePlayingState && (now - tab.lastBridgeReportMs) < 120L) {
+                        return
+                    }
+                    tab.lastBridgeReportMs = now
+                    tab.lastBridgePlayingState = isPlaying
+                }
+
+                val title = obj.optString("title", "").trim().take(160)
+                val artist = obj.optString("artist", "").trim().take(110)
+                val artwork = obj.optString("artwork", "").trim().take(1024)
                 val durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L)
                 val positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L)
                 val loopOne = obj.optBoolean("loopOne", false)
-                val pageUrl = obj.optString("pageUrl", "").trim()
+                val pageUrl = obj.optString("pageUrl", "").trim().take(1024)
 
-                val tab = synchronized(browserTabs) { browserTabs.firstOrNull { it.id == tabId } }
-                if (tab != null && title.isNotEmpty()) {
+                if (tab != null && title.isNotEmpty() && !tab.isPendingPopup) {
                     tab.title = title
                 }
 
@@ -1991,6 +2153,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (shouldPublishMedia) {
+                    val safeBridgeUrl = tab?.url ?: ""
                     BrowserMediaBridge.updateWebMedia(
                         ActiveWebMedia(
                             hasMedia = hasMedia,
@@ -2001,36 +2164,40 @@ class MainActivity : AppCompatActivity() {
                             durationMs = durationMs,
                             positionMs = positionMs,
                             loopOne = loopOne,
-                            pageUrl = pageUrl,
-                            updatedAtMs = System.currentTimeMillis()
+                            pageUrl = if (!isDifferentSite(pageUrl, safeBridgeUrl)) pageUrl else safeBridgeUrl,
+                            updatedAtMs = now
                         )
                     )
                 }
 
                 val isHttpUrl = pageUrl.startsWith("http://", true) || pageUrl.startsWith("https://", true)
-                val urlChangedOnTab = tab != null && isHttpUrl && pageUrl != tab.url
-                if (urlChangedOnTab && tab != null) {
-                    tab.url = pageUrl
-                }
+                val candidateUrlChange = tab != null && !tab.isPendingPopup && isHttpUrl && pageUrl != tab.url
 
-                if (urlChangedOnTab || (isPlaying && !FloatingFxService.isServiceRunning)) {
+                if (candidateUrlChange || (isPlaying && !FloatingFxService.isServiceRunning)) {
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        if (urlChangedOnTab && tab != null) {
-                            recordTabHistory(tab, pageUrl)
-                            if (!FxRepository.getState().adBlockEnabled ||
-                                !AdBlockEngine.shouldBlockNavigation(Uri.parse(pageUrl), tab.url)
-                            ) {
-                                BrowserSessionStore.recordVisit(this@MainActivity, pageUrl, tab.title)
-                            }
-                            persistBrowserSession()
-                            if (browserTabs.isNotEmpty() && tab.id == activeBrowserTab.id) {
-                                currentBrowserUrl = pageUrl
-                                BrowserMediaBridge.updateBrowserUrl(pageUrl)
-                                if (!etUrlBar.hasFocus()) {
-                                    etUrlBar.setText(pageUrl)
+                        if (candidateUrlChange && tab != null && !tab.isPendingPopup) {
+                            // Anti-Phishing URL Bar Verification: only accept JS-reported pageUrl if same site as real WebView URL
+                            val realWebUrl = tab.webView.url.orEmpty()
+                            val prevTabUrl = tab.url
+                            val trustedSameSite = realWebUrl.isNotBlank() && !isDifferentSite(pageUrl, realWebUrl)
+                            if (trustedSameSite && pageUrl != prevTabUrl) {
+                                recordTabHistory(tab, pageUrl, prevTabUrl)
+                                tab.url = pageUrl
+                                if (!FxRepository.getState().adBlockEnabled ||
+                                    !AdBlockEngine.shouldBlockNavigation(Uri.parse(pageUrl), prevTabUrl)
+                                ) {
+                                    BrowserSessionStore.recordVisit(this@MainActivity, pageUrl, tab.title)
                                 }
-                                renderActiveBookmark(pageUrl, FxRepository.getState().palette)
+                                persistBrowserSession()
+                                if (browserTabs.isNotEmpty() && tab.id == activeBrowserTab.id) {
+                                    currentBrowserUrl = pageUrl
+                                    BrowserMediaBridge.updateBrowserUrl(pageUrl)
+                                    if (!etUrlBar.hasFocus()) {
+                                        etUrlBar.setText(pageUrl)
+                                    }
+                                    renderActiveBookmark(pageUrl, FxRepository.getState().palette)
+                                }
                             }
                         }
                         if (isPlaying && !FloatingFxService.isServiceRunning) {
@@ -2044,7 +2211,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun performContextualSearch(query: String, site: ActiveSiteKind, autoPlayTop: Boolean) {
         val trimmed = query.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() || browserTabs.isEmpty()) return
         val state = FxRepository.getState()
         val encoded = URLEncoder.encode(trimmed, "UTF-8")
 
@@ -2623,13 +2790,17 @@ class MainActivity : AppCompatActivity() {
             BrowserSessionStore.recordClosedTab(this, target.url, target.title)
         }
 
-        // If closing the only tab, cleanly reset it to a fresh YT Music tab
+        // If closing the only tab, cleanly reset it to a fresh YT Music tab with wiped back stack
         if (browserTabs.size == 1) {
             if (target.id == mediaOwnerTabId) {
                 mediaOwnerTabId = null
                 BrowserMediaBridge.clearWebMedia()
             }
             target.urlHistory.clear()
+            target.replacedAdUrls.clear()
+            target.clearCapturedStreams()
+            target.navigatingBackUntilMs = 0L
+            target.clearHistoryOnNextFinish = true
             target.title = "YT Music"
             loadUrlInTab(target, URL_YT_MUSIC)
             renderTabsBadge(FxRepository.getState().palette)
@@ -2673,20 +2844,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun recordTabHistory(tab: BrowserTab, rawUrl: String) {
+    private fun recordTabHistory(tab: BrowserTab, rawUrl: String, prevUrl: String = tab.url) {
         if (!rawUrl.startsWith("http://", true) && !rawUrl.startsWith("https://", true)) return
         if (FxRepository.getState().adBlockEnabled &&
-            AdBlockEngine.shouldBlockNavigation(Uri.parse(rawUrl), tab.url)
+            AdBlockEngine.shouldBlockNavigation(Uri.parse(rawUrl), prevUrl)
         ) {
             return
         }
-        if (tab.isNavigatingBack) {
-            tab.isNavigatingBack = false
+        val now = System.currentTimeMillis()
+        if (now < tab.navigatingBackUntilMs) {
+            tab.navigatingBackUntilMs = 0L
             val existingIdx = tab.urlHistory.lastIndexOf(rawUrl)
-            if (existingIdx >= 0 && existingIdx < tab.urlHistory.lastIndex) {
+            if (existingIdx >= 0) {
                 while (tab.urlHistory.size > existingIdx + 1) {
                     tab.urlHistory.removeAt(tab.urlHistory.lastIndex)
                 }
+            } else if (tab.urlHistory.lastOrNull() != rawUrl) {
+                tab.urlHistory.add(rawUrl)
             }
             return
         }
@@ -2715,16 +2889,20 @@ class MainActivity : AppCompatActivity() {
         val curUrl = bfList.currentItem?.url ?: tab.url
         val prevWebUrl = if (curIdx > 0) bfList.getItemAtIndex(curIdx - 1)?.url else null
 
-        // Drop current URL from our shadow history tail to inspect what real page preceded it
-        while (tab.urlHistory.isNotEmpty() && tab.urlHistory.last() == curUrl) {
-            tab.urlHistory.removeAt(tab.urlHistory.lastIndex)
+        // Non-destructively inspect shadow history before deciding whether Back will actually navigate
+        val expectedPrev = tab.urlHistory.lastOrNull { it != curUrl }
+
+        fun trimCurrentTailFromHistory() {
+            while (tab.urlHistory.size > 1 && tab.urlHistory.last() == curUrl) {
+                tab.urlHistory.removeAt(tab.urlHistory.lastIndex)
+            }
         }
-        val expectedPrev = tab.urlHistory.lastOrNull()
 
         // Case 1: Cross-domain ad redirect overwrote A/1 via location.replace() -> remember ad URL & restore A/1 directly!
         if (expectedPrev != null && isDifferentSite(expectedPrev, curUrl) && prevWebUrl != expectedPrev) {
             tab.replacedAdUrls.add(curUrl)
-            tab.isNavigatingBack = true
+            trimCurrentTailFromHistory()
+            tab.navigatingBackUntilMs = System.currentTimeMillis() + 1800L
             loadUrlInTab(tab, expectedPrev)
             return true
         }
@@ -2745,7 +2923,8 @@ class MainActivity : AppCompatActivity() {
                     break
                 }
             }
-            tab.isNavigatingBack = true
+            trimCurrentTailFromHistory()
+            tab.navigatingBackUntilMs = System.currentTimeMillis() + 1800L
             if (stepsBack == 1) wv.goBack() else wv.goBackOrForward(-stepsBack)
             return true
         }
@@ -2758,7 +2937,8 @@ class MainActivity : AppCompatActivity() {
 
         // Case 4: Same-tab location.replace() happened on very first page of tab (empty WebView stack)
         if (expectedPrev != null && expectedPrev != curUrl) {
-            tab.isNavigatingBack = true
+            trimCurrentTailFromHistory()
+            tab.navigatingBackUntilMs = System.currentTimeMillis() + 1800L
             loadUrlInTab(tab, expectedPrev)
             return true
         }
@@ -3290,13 +3470,11 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     return AdBlockEngine.emptyBlockedResponse()
                 }
-                if (downloader.isAvailable && request != null &&
-                    browserTabs.isNotEmpty() && tab.id == activeBrowserTab.id &&
-                    capturedPageStreams.size < 16
-                ) {
-                    val url = request.url?.toString().orEmpty()
-                    WebPageMediaScanner.detectDirectMediaFromUrl(url)?.let { detected ->
-                        capturedPageStreams[detected.url] = detected
+                // Thread-safe per-tab LRU stream capture (never touches UI-thread browserTabs list from Chromium IO thread)
+                if (downloader.isAvailable && request != null && !tab.isPendingPopup) {
+                    val reqUrl = request.url?.toString().orEmpty()
+                    WebPageMediaScanner.detectDirectMediaFromUrl(reqUrl)?.let { detected ->
+                        tab.recordCapturedStream(detected)
                     }
                 }
                 return super.shouldInterceptRequest(view, request)
@@ -3322,16 +3500,15 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                tab.clearCapturedStreams()
                 val isActiveTab = browserTabs.isNotEmpty() && tab.id == activeBrowserTab.id
-                if (isActiveTab) {
-                    capturedPageStreams.clear()
-                }
                 if (isHttp && url != null) {
+                    val prevTabUrl = tab.url
                     syncTabUaForUrl(tab, url)
+                    recordTabHistory(tab, url, prevTabUrl)
                     tab.url = url
                     tab.hasLoaded = true
                     browserLoadedOnce = true
-                    recordTabHistory(tab, url)
                     persistBrowserSession()
                     if (isActiveTab) {
                         currentBrowserUrl = url
@@ -3349,14 +3526,44 @@ class MainActivity : AppCompatActivity() {
                 pushStateToTab(tab, st, force = true)
             }
 
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                if (tab.isPendingPopup || isReload) return
+                if (url.isNullOrBlank() || (!url.startsWith("http://", true) && !url.startsWith("https://", true))) return
+                val prevTabUrl = tab.url
+                if (url == prevTabUrl) return
+                recordTabHistory(tab, url, prevTabUrl)
+                tab.url = url
+                tab.hasLoaded = true
+                if (!FxRepository.getState().adBlockEnabled ||
+                    !AdBlockEngine.shouldBlockNavigation(Uri.parse(url), prevTabUrl)
+                ) {
+                    BrowserSessionStore.recordVisit(this@MainActivity, url, tab.title)
+                }
+                persistBrowserSession()
+                if (browserTabs.isNotEmpty() && tab.id == activeBrowserTab.id) {
+                    currentBrowserUrl = url
+                    BrowserMediaBridge.updateBrowserUrl(url)
+                    if (!etUrlBar.hasFocus()) {
+                        etUrlBar.setText(url)
+                    }
+                    renderActiveBookmark(url, FxRepository.getState().palette)
+                }
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 if (tab.isPendingPopup) return
+                if (tab.clearHistoryOnNextFinish) {
+                    tab.clearHistoryOnNextFinish = false
+                    view?.clearHistory()
+                }
                 val isActiveTab = browserTabs.isNotEmpty() && tab.id == activeBrowserTab.id
+                val prevTabUrl = tab.url
                 if (!url.isNullOrBlank() && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
+                    recordTabHistory(tab, url, prevTabUrl)
                     tab.url = url
                     tab.hasLoaded = true
-                    recordTabHistory(tab, url)
                     if (isActiveTab) {
                         currentBrowserUrl = url
                         BrowserMediaBridge.updateBrowserUrl(url)
@@ -3369,7 +3576,7 @@ class MainActivity : AppCompatActivity() {
                 view?.title?.trim()?.takeIf { it.isNotEmpty() }?.let { tab.title = it }
                 if (!url.isNullOrBlank() && (url.startsWith("http://", true) || url.startsWith("https://", true))) {
                     if (!FxRepository.getState().adBlockEnabled ||
-                        !AdBlockEngine.shouldBlockNavigation(Uri.parse(url), tab.url)
+                        !AdBlockEngine.shouldBlockNavigation(Uri.parse(url), prevTabUrl)
                     ) {
                         BrowserSessionStore.recordVisit(this@MainActivity, url, tab.title)
                     }
@@ -3394,6 +3601,42 @@ class MainActivity : AppCompatActivity() {
                     }
                 }, 2200L)
             }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                if (view == null) return false
+                if (tab.isPendingPopup) {
+                    destroyPendingPopupTab(tab)
+                    return true
+                }
+                if (isFinishing || isDestroyed) return true
+                runCatching {
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    view.destroy()
+                }
+                val isActive = browserTabs.isNotEmpty() && tab.id == activeBrowserTab.id
+                val freshWv = BackgroundWebView(this@MainActivity).apply {
+                    allowBackgroundPlayback = FxRepository.getState().backgroundPlay
+                    setBackgroundColor(Color.parseColor("#0E0F12"))
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    visibility = if (isActive) View.VISIBLE else View.GONE
+                }
+                webViewHost.addView(freshWv)
+                tab.webView = freshWv
+                tab.lastPushedStateSig = null
+                tab.hasLoaded = false
+                configureTabWebView(tab)
+                // Only reload immediately if active or currently owning playback (prevents multi-tab OOM reload loops)
+                if (isActive || tab.id == mediaOwnerTabId) {
+                    val reloadUrl = tab.url.takeIf {
+                        it.startsWith("http://", true) || it.startsWith("https://", true)
+                    } ?: URL_YT_MUSIC
+                    loadUrlInTab(tab, reloadUrl)
+                }
+                return true
+            }
         }
 
         wv.webChromeClient = object : WebChromeClient() {
@@ -3414,11 +3657,16 @@ class MainActivity : AppCompatActivity() {
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
                 super.onReceivedTitle(view, title)
+                if (tab.isPendingPopup) return
                 val clean = title?.trim().orEmpty()
                 if (clean.isNotEmpty()) {
                     tab.title = clean
                     if (tab.url.startsWith("http://", true) || tab.url.startsWith("https://", true)) {
-                        BrowserSessionStore.recordVisit(this@MainActivity, tab.url, clean)
+                        if (!FxRepository.getState().adBlockEnabled ||
+                            !AdBlockEngine.shouldBlockNavigation(Uri.parse(tab.url), tab.url)
+                        ) {
+                            BrowserSessionStore.recordVisit(this@MainActivity, tab.url, clean)
+                        }
                     }
                     persistBrowserSession()
                 }
@@ -3524,18 +3772,32 @@ class MainActivity : AppCompatActivity() {
         }
 
         wv.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            if (!url.startsWith("http://") && !url.startsWith("https://")) return@setDownloadListener
-            runCatching {
-                val req = DownloadManager.Request(Uri.parse(url))
-                val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                req.setMimeType(mimeType)
-                req.addRequestHeader("User-Agent", userAgent)
-                req.setTitle(fileName)
-                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-                val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-                dm.enqueue(req)
-                Toast.makeText(this, "Mengunduh $fileName...", Toast.LENGTH_SHORT).show()
+            if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return@setDownloadListener
+            runWithStoragePermission {
+                runCatching {
+                    val req = DownloadManager.Request(Uri.parse(url))
+                    val rawName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                    val dot = rawName.lastIndexOf('.')
+                    val base = if (dot > 0) rawName.substring(0, dot) else rawName
+                    val ext = if (dot > 0) rawName.substring(dot + 1).replace(Regex("[^A-Za-z0-9]"), "").take(10) else ""
+                    val safeBase = DownloadFormatUtils.sanitizeFileName(base, 72)
+                    val fileName = if (ext.isNotEmpty()) "$safeBase.$ext" else safeBase
+                    req.setMimeType(mimeType)
+                    val cleanUa = userAgent?.replace("\r", "")?.replace("\n", "")?.trim()
+                    if (!cleanUa.isNullOrEmpty()) req.addRequestHeader("User-Agent", cleanUa)
+                    val cleanCookie = currentWebViewCookie(url)?.replace("\r", "")?.replace("\n", "")?.trim()
+                    if (!cleanCookie.isNullOrEmpty()) req.addRequestHeader("Cookie", cleanCookie)
+                    val cleanRef = tab.url.replace("\r", "").replace("\n", "").trim()
+                    if (cleanRef.startsWith("http://", true) || cleanRef.startsWith("https://", true)) {
+                        req.addRequestHeader("Referer", cleanRef)
+                    }
+                    req.setTitle(fileName)
+                    req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+                    val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+                    dm.enqueue(req)
+                    Toast.makeText(this, "Mengunduh $fileName...", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -3565,8 +3827,8 @@ class MainActivity : AppCompatActivity() {
         if (reloadIfLoaded && tab.hasLoaded) {
             val cur = wv.url ?: tab.url
             val target = rewriteUrlForDesktopMode(cur, desktop)
-            val isMediaActive = (tab.id == mediaOwnerTabId) &&
-                (BrowserMediaBridge.webMedia.isPlaying || BrowserMediaBridge.webMedia.hasMedia)
+            // Only skip reload if audio/video is actively PLAYING; if paused, reload cleanly back to Mobile layout!
+            val isMediaActive = (tab.id == mediaOwnerTabId) && BrowserMediaBridge.webMedia.isPlaying
 
             // Seamless 0ms switch whenever media is playing or URL host is identical:
             // adapt viewport live without reloading so audio/video never pauses or resets!
@@ -3809,6 +4071,9 @@ class MainActivity : AppCompatActivity() {
                   Object.defineProperty(document, 'webkitVisibilityState', { get: function() { return 'visible'; }, configurable: true });
                   document.hasFocus = function() { return true; };
                   var stopBgEvt = function(e) {
+                    if (e && e.type === 'blur' && e.target !== window && e.target !== document) {
+                      return;
+                    }
                     if (window.__URAINADA_APK_CFG__ && window.__URAINADA_APK_CFG__.bgKeep) {
                       e.stopImmediatePropagation();
                     }
@@ -4584,6 +4849,10 @@ class MainActivity : AppCompatActivity() {
         renderActiveBookmark(currentBrowserUrl, pal)
         renderTabsBadge(pal)
         fxBinder.render(state, isTempoAvailable = true)
+        webProgress.progressTintList = ColorStateList.valueOf(pal.accentTextColor)
+        pbActiveDl.progressTintList = ColorStateList.valueOf(pal.accentTextColor)
+        pbActiveDl.indeterminateTintList = ColorStateList.valueOf(pal.accentTextColor)
+        tvActiveDlStage.setTextColor(pal.accentTextColor)
 
         // Web vs Situs context-aware search scope toggle pill
         if (state.searchInSiteMode) {

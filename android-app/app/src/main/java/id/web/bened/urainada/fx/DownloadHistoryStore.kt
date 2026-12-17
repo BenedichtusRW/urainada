@@ -48,10 +48,17 @@ object DownloadHistoryStore {
     }
 
     fun openDownloadFolder(context: Context, locationRaw: String? = null) {
-        val cleanLoc = sanitizeLocation(locationRaw ?: FxRepository.getState().downloadLocation)
-        val relPath = when (cleanLoc) {
-            LOCATION_AUTO -> "Music/UraiNada"
-            else -> cleanLoc
+        val rawTrim = locationRaw?.trim().orEmpty()
+            .replace(Regex("[\\\\:*?\"<>|\\r\\n\\t]+"), "")
+            .replace("..", "")
+            .trim('/')
+        val relPath = when {
+            rawTrim.startsWith("Music/", ignoreCase = true) || rawTrim.equals("Music", ignoreCase = true) -> rawTrim
+            rawTrim.startsWith("Movies/", ignoreCase = true) || rawTrim.equals("Movies", ignoreCase = true) -> rawTrim
+            else -> {
+                val cleanLoc = sanitizeLocation(locationRaw ?: FxRepository.getState().downloadLocation)
+                if (cleanLoc == LOCATION_AUTO) "Music/UraiNada" else cleanLoc
+            }
         }
 
         // 1. Try opening the exact directory directly in Android Files (DocumentsUI)

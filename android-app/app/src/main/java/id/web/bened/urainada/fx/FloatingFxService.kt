@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -20,6 +21,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.media.audiofx.AudioEffect
 import android.os.Build
 import android.os.Handler
@@ -44,6 +46,11 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat as MediaNotificationCompat
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.URI
+import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -77,6 +84,7 @@ class FloatingFxService : Service() {
         private const val NOTIF_ID = 9101
         private const val SEARCH_NOTIF_ID = 9102
         private const val BUBBLE_IDLE_FADE_MS = 3000L
+        private const val MAX_ARTWORK_BYTES = 2 * 1024 * 1024
 
         @Volatile
         var isServiceRunning: Boolean = false
@@ -105,14 +113,16 @@ class FloatingFxService : Service() {
             val intent = Intent(context, FloatingFxService::class.java).apply {
                 action = ACTION_START_OVERLAY
             }
-            ContextCompat.startForegroundService(context, intent)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 
         fun startAudioKeepAlive(context: Context) {
+            // Avoid redundant startForegroundService calls on already-running service (prevents Android 12-15 5s FGS timer exception)
+            if (isServiceRunning) return
             val intent = Intent(context, FloatingFxService::class.java).apply {
                 action = ACTION_START_AUDIO_ONLY
             }
-            ContextCompat.startForegroundService(context, intent)
+            runCatching { ContextCompat.startForegroundService(context, intent) }
         }
 
         fun stopAll(context: Context) {
@@ -135,6 +145,7 @@ class FloatingFxService : Service() {
     private var panelBinder: FxPanelBinder? = null
     private var panelPowerBtn: TextView? = null
     private var panelStatusTv: TextView? = null
+    private var panelOpenAppBtn: TextView? = null
     private var bubbleStatusDot: View? = null
 
     private var mediaSession: MediaSessionCompat? = null
@@ -160,8 +171,18 @@ class FloatingFxService : Service() {
     private var lastQuickSearchSignature: String? = null
 
     private val sessionReceiver = AudioSessionReceiver()
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY &&
+                BrowserMediaBridge.webMedia.isPlaying
+            ) {
+                BrowserMediaBridge.dispatchCommand(WebMediaCommand.Pause)
+            }
+        }
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private var receiverRegistered = false
+    private var noisyReceiverRegistered = false
     private var wakeLock: PowerManager.WakeLock? = null
     private val releaseWakeLockRunnable = Runnable {
         if (!stopping) {
@@ -237,6 +258,18 @@ class FloatingFxService : Service() {
             receiverRegistered = true
         }
 
+        if (!noisyReceiverRegistered) {
+            runCatching {
+                ContextCompat.registerReceiver(
+                    this,
+                    noisyReceiver,
+                    IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                noisyReceiverRegistered = true
+            }
+        }
+
         AudioDspManager.start(FxRepository.getState())
         syncWakeLock(FxRepository.getState(), BrowserMediaBridge.webMedia)
         FxRepository.addListener(stateListener)
@@ -249,6 +282,7 @@ class FloatingFxService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        hideDismissTarget()
         reclampOverlaysForCurrentScreen()
     }
 
@@ -301,7 +335,9 @@ class FloatingFxService : Service() {
         }
         val st = FxRepository.getState()
         AudioDspManager.applyState(st)
-        syncNotifications(st, BrowserMediaBridge.webMedia)
+        // Always satisfy Android 12-15 5-second startForegroundService contract on every onStartCommand invocation
+        runCatching { startAsForeground(st, BrowserMediaBridge.webMedia) }
+        syncQuickSearchNotification(st)
         notifyServiceState()
         return START_STICKY
     }
@@ -319,6 +355,10 @@ class FloatingFxService : Service() {
             AudioDspManager.stopAll()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+        } else {
+            // MainActivity & its WebViews were swiped away: clear stale web track so no dead Lock Screen card remains
+            BrowserMediaBridge.clearWebMedia()
+            syncNotifications(st, BrowserMediaBridge.webMedia, forceMediaNotif = true)
         }
     }
 
@@ -331,6 +371,10 @@ class FloatingFxService : Service() {
         if (receiverRegistered) {
             runCatching { unregisterReceiver(sessionReceiver) }
             receiverRegistered = false
+        }
+        if (noisyReceiverRegistered) {
+            runCatching { unregisterReceiver(noisyReceiver) }
+            noisyReceiverRegistered = false
         }
         removeOverlayViews()
         cancelQuickSearchNotification()
@@ -459,6 +503,46 @@ class FloatingFxService : Service() {
         return out
     }
 
+    private fun isSafePublicArtworkUrl(urlStr: String): Boolean {
+        if (!urlStr.startsWith("https://", ignoreCase = true) && !urlStr.startsWith("http://", ignoreCase = true)) {
+            return false
+        }
+        val host = runCatching { URI(urlStr).host?.trim()?.lowercase(Locale.US) }.getOrNull().orEmpty()
+        if (host.isEmpty() || host == "localhost" || host.endsWith(".local")) return false
+        val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull() ?: return false
+        if (addrs.isEmpty()) return false
+        for (addr in addrs) {
+            if (addr.isLoopbackAddress ||
+                addr.isSiteLocalAddress ||
+                addr.isLinkLocalAddress ||
+                addr.isAnyLocalAddress ||
+                addr.isMulticastAddress
+            ) {
+                return false
+            }
+            val raw = addr.address
+            // Block IPv6 Unique Local Addresses (fc00::/7)
+            if (raw != null && raw.size == 16 && ((raw[0].toInt() and 0xFE) == 0xFC)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int = MAX_ARTWORK_BYTES): ByteArray? {
+        val out = ByteArrayOutputStream(32 * 1024)
+        val buf = ByteArray(8 * 1024)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     private fun maybeLoadArtwork(url: String) {
         val clean = url.trim()
         if (clean == cachedArtworkUrl) return
@@ -481,6 +565,7 @@ class FloatingFxService : Service() {
         }
         artworkExecutor.execute {
             val bmp = runCatching {
+                if (!isSafePublicArtworkUrl(clean)) return@runCatching null
                 val conn = NetworkBypassManager.openProxiedConnection(
                     urlStr = clean,
                     connectTimeoutMs = 5_000,
@@ -492,7 +577,10 @@ class FloatingFxService : Service() {
                 )
                 try {
                     if (conn.responseCode !in 200..299) return@runCatching null
-                    val raw = conn.inputStream.use { it.readBytes() }
+                    val len = conn.contentLengthLong
+                    if (len > MAX_ARTWORK_BYTES) return@runCatching null
+                    val raw = conn.inputStream.use { readBoundedBytes(it, MAX_ARTWORK_BYTES) }
+                        ?: return@runCatching null
                     if (raw.isEmpty()) return@runCatching null
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
@@ -679,8 +767,9 @@ class FloatingFxService : Service() {
         val appName = getString(R.string.app_name)
 
         val fxOn = state.enabled && state.hasAnyFx()
+        val session = mediaSession
         // Rich Lock Screen + Notification Shade 5-Button Media Card when Browser media is active
-        if (media.hasMedia && mediaSession != null) {
+        if (media.hasMedia && session != null) {
             val title = media.title.ifBlank { appName }
             val artist = media.artist.ifBlank { appName }
             val builder = NotificationCompat.Builder(this, CHANNEL_MEDIA_ID)
@@ -718,7 +807,7 @@ class FloatingFxService : Service() {
                 )
                 .setStyle(
                     MediaNotificationCompat.MediaStyle()
-                        .setMediaSession(mediaSession!!.sessionToken)
+                        .setMediaSession(session.sessionToken)
                         .setShowActionsInCompactView(1, 2, 3)
                 )
             cachedArtworkBitmap?.let { builder.setLargeIcon(it) }
@@ -891,6 +980,19 @@ class FloatingFxService : Service() {
     }
 
     private fun isBubbleOverDismissTarget(bubbleX: Int, bubbleY: Int, bubbleSize: Int, dm: DisplayMetrics): Boolean {
+        val bView = bubbleView
+        val dView = dismissTargetView
+        if (bView != null && dView != null && bView.width > 0 && dView.width > 0) {
+            val bLoc = IntArray(2)
+            val dLoc = IntArray(2)
+            bView.getLocationOnScreen(bLoc)
+            dView.getLocationOnScreen(dLoc)
+            val bCx = bLoc[0] + bView.width / 2f
+            val bCy = bLoc[1] + bView.height / 2f
+            val dCx = dLoc[0] + dView.width / 2f
+            val dCy = dLoc[1] + dView.height / 2f
+            return hypot((bCx - dCx).toDouble(), (bCy - dCy).toDouble()) <= dp(64)
+        }
         val bCx = bubbleX + bubbleSize / 2f
         val bCy = bubbleY + bubbleSize / 2f
         val targetCx = dm.widthPixels / 2f
@@ -901,10 +1003,10 @@ class FloatingFxService : Service() {
     private fun showBubble() {
         val wm = windowManager ?: return
         if (bubbleView != null) {
-            bubbleView?.visibility = View.VISIBLE
+            bubbleView?.visibility = if (panelView == null) View.VISIBLE else View.GONE
             isBubbleVisible = true
             reclampOverlaysForCurrentScreen()
-            scheduleBubbleAutoFade()
+            if (panelView == null) scheduleBubbleAutoFade()
             notifyServiceState()
             return
         }
@@ -1023,13 +1125,13 @@ class FloatingFxService : Service() {
             minOf(dp(336), dm.widthPixels - dp(20))
         }
         val scrollHeight = if (isLand) {
-            (dm.heightPixels - dp(116)).coerceIn(dp(140), dp(260))
+            (dm.heightPixels - dp(136)).coerceIn(dp(118), dp(210))
         } else {
             (dm.heightPixels * 0.60f).toInt().coerceIn(dp(220), dp(410))
         }
 
         params.width = targetWidth
-        params.y = if (isLand) dp(10) else dp(44)
+        params.y = if (isLand) dp(6) else dp(44)
         params.x = 0
 
         panelScrollView?.let { sv ->
@@ -1077,6 +1179,7 @@ class FloatingFxService : Service() {
         panelScrollView = view.findViewById(R.id.overlayScrollView)
         panelPowerBtn = view.findViewById(R.id.btnOverlayPower)
         panelStatusTv = view.findViewById(R.id.tvOverlayStatus)
+        panelOpenAppBtn = view.findViewById(R.id.btnOverlayOpenApp)
 
         // Modern AssistiveTouch gesture: tapping outside panel minimizes it back to the floating bubble
         view.setOnTouchListener { _, event ->
@@ -1170,6 +1273,7 @@ class FloatingFxService : Service() {
         panelBinder = null
         panelPowerBtn = null
         panelStatusTv = null
+        panelOpenAppBtn = null
         bubbleView?.visibility = View.VISIBLE
         reclampOverlaysForCurrentScreen()
         scheduleBubbleAutoFade()
@@ -1187,6 +1291,7 @@ class FloatingFxService : Service() {
         panelBinder = null
         panelPowerBtn = null
         panelStatusTv = null
+        panelOpenAppBtn = null
         bubbleView = null
         bubbleParams = null
         bubbleStatusDot = null
@@ -1216,6 +1321,7 @@ class FloatingFxService : Service() {
 
         val tempoAvailable = BrowserMediaBridge.isTempoControlAvailable(inFloatingOverlay = true)
         panelBinder?.render(state, isTempoAvailable = tempoAvailable)
+        panelOpenAppBtn?.setTextColor(pal.accentTextColor)
         panelStatusTv?.text = if (tempoAvailable) {
             "Browser UraiNada · Semua Efek Aktif"
         } else {

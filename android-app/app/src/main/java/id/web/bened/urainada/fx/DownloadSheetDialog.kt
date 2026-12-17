@@ -35,10 +35,11 @@ class DownloadSheetDialog(
 ) {
 
     private val pal = currentFxState.palette
-    private var selectedKind = DownloadMediaKind.AUDIO
     private var selectedOption: FormatOption =
         analysis.audioOptions.firstOrNull { it.id == "audio_mp3_128" }
-            ?: analysis.audioOptions.first()
+            ?: analysis.audioOptions.firstOrNull()
+            ?: analysis.videoOptions.first()
+    private var selectedKind = selectedOption.kind
     private var selectedVideoContainer = "mp4"
     private var applyFx = false
     private var selectedFxProfileId = "control" // "control" or FxPreset.id
@@ -133,7 +134,7 @@ class DownloadSheetDialog(
 
         // 2. Scrollable Body
         val scroll = ScrollView(context).apply {
-            val maxH = (dm.heightPixels * if (isLandscape) 0.56f else 0.58f).toInt().coerceAtLeast(dp(180))
+            val maxH = (dm.heightPixels * if (isLandscape) 0.48f else 0.58f).toInt().coerceAtLeast(dp(140))
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxH).apply {
                 topMargin = dp(10)
             }
@@ -159,7 +160,7 @@ class DownloadSheetDialog(
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 selectedKind = DownloadMediaKind.AUDIO
-                if (selectedOption.kind != DownloadMediaKind.AUDIO) {
+                if (selectedOption.kind != DownloadMediaKind.AUDIO && analysis.audioOptions.isNotEmpty()) {
                     selectedOption = analysis.audioOptions.firstOrNull { it.id == "audio_mp3_128" }
                         ?: analysis.audioOptions.first()
                 }
@@ -184,7 +185,11 @@ class DownloadSheetDialog(
                 renderAll(isLandscape)
             }
         }
-        tabRow.addView(tabAudio)
+        if (analysis.audioOptions.isNotEmpty()) {
+            tabRow.addView(tabAudio)
+        } else {
+            tabAudio.visibility = View.GONE
+        }
         if (analysis.videoOptions.isNotEmpty()) {
             tabRow.addView(tabVideo)
         } else {
@@ -216,6 +221,14 @@ class DownloadSheetDialog(
             }
         }
         containerRow.addView(lblContainer)
+        val containerScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val containerStrip = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         for (ext in listOf("mp4", "mov", "mkv", "webm")) {
             val pill = TextView(context).apply {
                 text = ext.uppercase(Locale.US)
@@ -234,8 +247,10 @@ class DownloadSheetDialog(
                 }
             }
             containerButtons[ext] = pill
-            containerRow.addView(pill)
+            containerStrip.addView(pill)
         }
+        containerScroll.addView(containerStrip)
+        containerRow.addView(containerScroll)
         body.addView(containerRow)
 
         // Format / Quality Option Grid

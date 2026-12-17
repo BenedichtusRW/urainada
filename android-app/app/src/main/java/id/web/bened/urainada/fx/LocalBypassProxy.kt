@@ -17,7 +17,9 @@ import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 
 /**
@@ -34,6 +36,7 @@ object LocalBypassProxy {
     private data class DnsCacheEntry(val ips: List<String>, val expiresAtMs: Long)
 
     private const val DNS_TTL_MS = 5 * 60 * 1000L
+    private const val MAX_DNS_CACHE_ENTRIES = 300
     private const val HEADER_READ_TIMEOUT_MS = 15_000
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val DOH_TIMEOUT_MS = 2_200
@@ -80,7 +83,13 @@ object LocalBypassProxy {
         boundPort = ss.localPort
         running = true
 
-        val pool = Executors.newCachedThreadPool()
+        val pool = ThreadPoolExecutor(
+            4,
+            64,
+            30L,
+            TimeUnit.SECONDS,
+            SynchronousQueue()
+        )
         workerPool = pool
 
         val t = Thread {
@@ -155,6 +164,16 @@ object LocalBypassProxy {
         }
     }
 
+    private fun isForbiddenLoopbackHost(rawHost: String): Boolean {
+        val h = rawHost.trim().lowercase(Locale.US).removeSurrounding("[", "]")
+        return h.isEmpty() ||
+            h == "localhost" ||
+            h == "0.0.0.0" ||
+            h == "::1" ||
+            h == "0:0:0:0:0:0:0:1" ||
+            h.startsWith("127.")
+    }
+
     private fun handleConnectTunnel(
         client: Socket,
         clientIn: InputStream,
@@ -162,7 +181,16 @@ object LocalBypassProxy {
         authority: String
     ) {
         val (host, port) = parseHostPort(authority, 443)
-        if (host.isEmpty()) return
+        if (host.isEmpty() || isForbiddenLoopbackHost(host)) {
+            runCatching {
+                clientOut.write(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .toByteArray(StandardCharsets.US_ASCII)
+                )
+                clientOut.flush()
+            }
+            return
+        }
 
         val candidateIps = resolveHostViaDoh(host)
         var remote: Socket? = null
@@ -270,17 +298,29 @@ object LocalBypassProxy {
         val hostHeader = lines.drop(1)
             .firstOrNull { it.startsWith("Host:", ignoreCase = true) }
             ?.substringAfter(":")?.trim()
+        val uriHost = uri?.host
         val hostPortStr = when {
-            !uri?.host.isNullOrBlank() -> if (uri!!.port > 0) "${uri.host}:${uri.port}" else uri.host
+            uri != null && !uriHost.isNullOrBlank() -> if (uri.port > 0) "$uriHost:${uri.port}" else uriHost
             !hostHeader.isNullOrBlank() -> hostHeader
             else -> return
         }
         val (host, port) = parseHostPort(hostPortStr, 80)
+        if (isForbiddenLoopbackHost(host)) {
+            runCatching {
+                clientOut.write(
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .toByteArray(StandardCharsets.US_ASCII)
+                )
+                clientOut.flush()
+            }
+            return
+        }
         val path = buildString {
             val p = uri?.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
             append(p)
-            if (!uri?.rawQuery.isNullOrEmpty()) {
-                append('?').append(uri!!.rawQuery)
+            val rawQ = uri?.rawQuery
+            if (!rawQ.isNullOrEmpty()) {
+                append('?').append(rawQ)
             }
         }
 
@@ -413,6 +453,13 @@ object LocalBypassProxy {
             val ips = queryDohEndpoint(dohProviders[idx](encoded))
             if (ips.isNotEmpty()) {
                 preferredDohIdx = idx
+                if (dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
+                    val expiredKeys = dnsCache.entries.filter { it.value.expiresAtMs <= now }.map { it.key }
+                    for (ek in expiredKeys) dnsCache.remove(ek)
+                    if (dnsCache.size >= MAX_DNS_CACHE_ENTRIES) {
+                        dnsCache.entries.minByOrNull { it.value.expiresAtMs }?.key?.let { dnsCache.remove(it) }
+                    }
+                }
                 dnsCache[clean] = DnsCacheEntry(ips, now + DNS_TTL_MS)
                 return ips
             }

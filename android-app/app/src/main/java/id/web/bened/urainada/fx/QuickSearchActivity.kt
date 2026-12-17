@@ -16,6 +16,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -68,6 +69,18 @@ class QuickSearchActivity : AppCompatActivity() {
             setOnClickListener { finish() }
         }
 
+        val cardWidth = minOf(dp(460), dm.widthPixels - dp(24)).coerceAtLeast(dp(260))
+        val cardScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            layoutParams = FrameLayout.LayoutParams(
+                cardWidth,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                topMargin = dp(10)
+            }
+        }
+
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = pillBg(Color.parseColor("#16181F"), Color.parseColor("#2A303C"), 16)
@@ -76,13 +89,8 @@ class QuickSearchActivity : AppCompatActivity() {
             isFocusable = true
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP
-            ).apply {
-                marginStart = dp(12)
-                marginEnd = dp(12)
-                topMargin = dp(14)
-            }
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
 
         // Top context row: Active site label + optional 1-tap switch between Site and Google Web
@@ -207,9 +215,12 @@ class QuickSearchActivity : AppCompatActivity() {
         btnRow.addView(btnPrimary)
         card.addView(btnRow)
 
-        backdrop.addView(card)
+        cardScroll.addView(card)
+        backdrop.addView(cardScroll)
         ViewCompat.setOnApplyWindowInsetsListener(backdrop) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
@@ -252,6 +263,13 @@ class QuickSearchActivity : AppCompatActivity() {
         }
     }
 
+    private fun looksLikeDirectWebAddress(raw: String): Boolean {
+        if (DownloadFormatUtils.extractFirstHttpUrl(raw) != null) return true
+        if (raw.contains(' ') || !raw.contains('.') || raw.startsWith('.') || raw.endsWith('.')) return false
+        val tld = raw.substringAfterLast('.').lowercase()
+        return tld.length in 2..12 && tld.all { it in 'a'..'z' }
+    }
+
     private fun submitSearch(autoPlayTop: Boolean) {
         val query = etQuery.text?.toString()?.trim().orEmpty()
         if (query.isEmpty()) {
@@ -259,18 +277,22 @@ class QuickSearchActivity : AppCompatActivity() {
             return
         }
 
+        // If user typed a direct URL or domain (e.g. tiktok.com), always open it directly in Browser
+        val effectiveSite = if (looksLikeDirectWebAddress(query)) ActiveSiteKind.WEB else selectedSite
+        val effectiveAutoPlay = autoPlayTop && effectiveSite.supportsAutoPlay
+
         // Background silent Search + Auto-Play Top Result WITHOUT bringing MainActivity over WA/Home!
-        if (autoPlayTop && selectedSite.supportsAutoPlay && BrowserMediaBridge.hasCommandHandler()) {
+        if (effectiveAutoPlay && BrowserMediaBridge.hasCommandHandler()) {
             BrowserMediaBridge.dispatchCommand(
                 WebMediaCommand.SearchInSite(
                     query = query,
-                    site = selectedSite,
+                    site = effectiveSite,
                     autoPlayTop = true
                 )
             )
             Toast.makeText(
                 this,
-                "Memutar '${query.take(32)}' di ${selectedSite.label}...",
+                "Memutar '${query.take(32)}' di ${effectiveSite.label}...",
                 Toast.LENGTH_SHORT
             ).show()
             finish()
@@ -283,8 +305,8 @@ class QuickSearchActivity : AppCompatActivity() {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(MainActivity.EXTRA_OPEN_BROWSER, true)
                 putExtra(MainActivity.EXTRA_SEARCH_QUERY, query)
-                putExtra(MainActivity.EXTRA_SEARCH_SITE, selectedSite.name)
-                putExtra(MainActivity.EXTRA_AUTO_PLAY_TOP, autoPlayTop && selectedSite.supportsAutoPlay)
+                putExtra(MainActivity.EXTRA_SEARCH_SITE, effectiveSite.name)
+                putExtra(MainActivity.EXTRA_AUTO_PLAY_TOP, effectiveAutoPlay)
             }
         )
         finish()

@@ -32,27 +32,54 @@ object DirectStreamDownloader {
         val tmpFile = File(tmpDir, "stream.$ext")
 
         var conn: HttpURLConnection? = null
+        val cleanRef = referer?.replace("\r", "")?.replace("\n", "")?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanCookie = cookie?.replace("\r", "")?.replace("\n", "")?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanUa = userAgent?.replace("\r", "")?.replace("\n", "")?.trim()?.takeIf { it.isNotEmpty() }
         try {
             onProgress(3, "Menghubungkan ke stream media...", media.label)
-            conn = NetworkBypassManager.openProxiedConnection(
-                urlStr = media.url,
-                referer = referer,
-                cookie = cookie,
-                userAgent = userAgent,
-                method = "GET",
-                connectTimeoutMs = 15_000,
-                readTimeoutMs = 30_000
-            )
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                throw IllegalStateException("Gagal mengunduh stream langsung (HTTP $code)")
+            var currentUrl = media.url.trim()
+            if (!currentUrl.startsWith("http://", true) && !currentUrl.startsWith("https://", true)) {
+                throw IllegalArgumentException("Skema URL stream tidak didukung.")
             }
-            val totalBytes = conn.contentLengthLong
+            var redirects = 0
+            while (true) {
+                val c = NetworkBypassManager.openProxiedConnection(
+                    urlStr = currentUrl,
+                    referer = cleanRef,
+                    cookie = cleanCookie,
+                    userAgent = cleanUa,
+                    method = "GET",
+                    connectTimeoutMs = 15_000,
+                    readTimeoutMs = 30_000
+                ).apply { instanceFollowRedirects = false }
+                conn = c
+
+                val code = c.responseCode
+                if (code in listOf(301, 302, 303, 307, 308) && redirects < 5) {
+                    val loc = c.getHeaderField("Location")?.trim().orEmpty()
+                    runCatching { c.disconnect() }
+                    if (loc.isEmpty()) throw IllegalStateException("Redirect stream kosong (HTTP $code)")
+                    val nextUrl = runCatching { java.net.URL(java.net.URL(currentUrl), loc).toString() }
+                        .getOrElse { loc }
+                    if (!nextUrl.startsWith("http://", true) && !nextUrl.startsWith("https://", true)) {
+                        throw IllegalStateException("Redirect stream tidak valid.")
+                    }
+                    currentUrl = nextUrl
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) {
+                    throw IllegalStateException("Gagal mengunduh stream langsung (HTTP $code)")
+                }
+                break
+            }
+            val activeConn = conn ?: throw IllegalStateException("Koneksi stream gagal.")
+            val totalBytes = activeConn.contentLengthLong
             var downloaded = 0L
             val buf = ByteArray(32 * 1024)
             var lastReportedPct = -1
 
-            conn.inputStream.use { inp ->
+            activeConn.inputStream.use { inp ->
                 FileOutputStream(tmpFile).use { out ->
                     while (true) {
                         if (isCancelled()) throw InterruptedException("Unduhan dibatalkan.")

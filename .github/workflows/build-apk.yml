@@ -99,7 +99,8 @@ jobs:
             4. **Perombakan Total Halaman Setelan Layar Penuh & Tab Unduhan Native:** Setelan layar penuh dengan saklar geser asli (`SwitchCompat`), titik warna tema, pengaturan **Lokasi Penyimpanan Unduhan** kustom, footer versi + `Built by ben_dev`, serta tab **Unduhan** datar rapi dengan **ikon Folder cepat**.
             5. **Pro — Pengunduh Anti-403 + Animasi Suling Nada + Cache Analisa `0 Detik` + Fix Stuck `2%`:** `yt-dlp` QuickJS EJS + `--concurrent-fragments 4`, cache analisa URL 15 menit, animasi suling mengeluarkan nada, dan render efek FFmpeg lokal.
             6. **Jendela Mengambang Pintar + Efek Tanpa Bunyi Klik:** auto-detect aplikasi native luar vs Browser UraiNada, gestur modern (Tap Luar / Geser ke `×` / Auto-Fade 3s), Smart Match Preset FX + EQ menyala bareng, serta pengaman tombol `Mati`/`Aktif` nonaktif saat belum ada efek dipilih (0% bunyi klik-klik DSP).
-            7. **Fix Fullscreen WebView (`Mode Landscape di Browser`) + TikTok Web Tanpa App + Anti-Blokir IPv4 `127.0.0.1` + Pintasan `Google`.**
+            7. **Multi-Tab Browser Persisten + Riwayat Halaman + Smart Back Anti-Redirect:** hingga 5 tab tersimpan otomatis walau aplikasi ditutup, daftar `Riwayat` & `Buka Tab Ditutup`, serta proteksi anti-popup/redirect iklan.
+            8. **Hardening Keamanan & Stabilitas Android 9–15:** proteksi anti-phishing URL bar, anti-SSRF, FFmpeg HLS aman + auto-detect stream, auto-pause cabut headset, proteksi crash WebView (`onRenderProcessGone`), FAB Unduh bisa digeser bebas, dan bebas tabrakan tombol `Bar` di Portrait & Landscape.
           EOF
           sed -i "s/__VER__/${APP_VERSION}/g" release_notes.md
 

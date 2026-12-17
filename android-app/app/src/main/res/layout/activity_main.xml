@@ -20,11 +20,11 @@
         android:background="@color/obsidian_panel"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="10dp">
+        android:paddingHorizontal="8dp">
 
         <ImageView
-            android:layout_width="24dp"
-            android:layout_height="24dp"
+            android:layout_width="22dp"
+            android:layout_height="22dp"
             android:contentDescription="@string/app_name"
             android:src="@drawable/ic_urainada_logo" />
 
@@ -32,11 +32,11 @@
             android:id="@+id/tvBrandTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="5dp"
             android:singleLine="true"
             android:text="UraiNada"
             android:textColor="@color/text_main"
-            android:textSize="13.5sp"
+            android:textSize="13sp"
             android:textStyle="bold" />
 
         <TextView
@@ -114,17 +114,36 @@
             android:layout_height="1dp"
             android:layout_weight="1" />
 
+        <!-- 1-tap Restore Browser URL Bar pill in Top Bar (never overlaps webpage content!) -->
+        <TextView
+            android:id="@+id/btnRestoreBrowserBars"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:layout_marginEnd="4dp"
+            android:background="@drawable/bg_pill"
+            android:clickable="true"
+            android:contentDescription="Tampilkan Bar Browser"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingHorizontal="8dp"
+            android:singleLine="true"
+            android:text="Bar"
+            android:textColor="@color/text_main"
+            android:textSize="10sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
         <!-- 1-tap Exit Desktop/Landscape pill (only shown when Mode Desktop is ON — zero need to open Setelan) -->
         <TextView
             android:id="@+id/btnExitLandscape"
             android:layout_width="wrap_content"
             android:layout_height="28dp"
-            android:layout_marginEnd="5dp"
+            android:layout_marginEnd="4dp"
             android:background="@drawable/bg_pill"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:paddingHorizontal="9dp"
+            android:paddingHorizontal="8dp"
             android:singleLine="true"
             android:text="Mode HP ×"
             android:textColor="@color/text_main"
@@ -137,12 +156,12 @@
             android:id="@+id/btnMainPower"
             android:layout_width="wrap_content"
             android:layout_height="28dp"
-            android:layout_marginEnd="5dp"
+            android:layout_marginEnd="4dp"
             android:background="@drawable/bg_pill"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"
-            android:paddingHorizontal="9dp"
+            android:paddingHorizontal="7dp"
             android:singleLine="true"
             android:text="Mati"
             android:textColor="@color/text_muted"
@@ -154,13 +173,13 @@
             android:id="@+id/btnQuickFloating"
             android:layout_width="wrap_content"
             android:layout_height="28dp"
-            android:layout_marginEnd="5dp"
+            android:layout_marginEnd="4dp"
             android:background="@drawable/bg_pill"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="8dp">
+            android:paddingHorizontal="7dp">
 
             <ImageView
                 android:id="@+id/ivQuickFloating"
@@ -191,13 +210,13 @@
         <!-- Single Settings Entry Point (Gear Icon) -->
         <ImageView
             android:id="@+id/btnOpenSettings"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
             android:background="@drawable/bg_pill"
             android:clickable="true"
             android:contentDescription="Setelan"
             android:focusable="true"
-            android:padding="6dp"
+            android:padding="5dp"
             android:src="@drawable/ic_settings" />
     </LinearLayout>
 
@@ -247,32 +266,32 @@
 
                         <ImageView
                             android:id="@+id/btnWebBack"
-                            android:layout_width="30dp"
-                            android:layout_height="30dp"
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
                             android:background="@drawable/bg_pill"
                             android:clickable="true"
                             android:contentDescription="Kembali"
                             android:focusable="true"
-                            android:padding="6dp"
+                            android:padding="5dp"
                             android:src="@drawable/ic_back" />
 
                         <ImageView
                             android:id="@+id/btnWebReload"
-                            android:layout_width="30dp"
-                            android:layout_height="30dp"
-                            android:layout_marginStart="5dp"
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
+                            android:layout_marginStart="4dp"
                             android:background="@drawable/bg_pill"
                             android:clickable="true"
                             android:contentDescription="Muat Ulang"
                             android:focusable="true"
-                            android:padding="7dp"
+                            android:padding="6dp"
                             android:src="@drawable/ic_reload" />
 
                         <!-- URL & Context-Aware Search Input (Web/Situs toggle + Clear X) -->
                         <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="32dp"
-                            android:layout_marginHorizontal="6dp"
+                            android:layout_marginHorizontal="5dp"
                             android:layout_weight="1"
                             android:background="@drawable/bg_input"
                             android:gravity="center_vertical"
@@ -326,22 +345,22 @@
 
                         <ImageView
                             android:id="@+id/btnUrlPaste"
-                            android:layout_width="30dp"
-                            android:layout_height="30dp"
-                            android:layout_marginEnd="5dp"
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
+                            android:layout_marginEnd="4dp"
                             android:background="@drawable/bg_pill"
                             android:clickable="true"
                             android:contentDescription="Tempel URL"
                             android:focusable="true"
-                            android:padding="7dp"
+                            android:padding="6dp"
                             android:src="@drawable/ic_paste" />
 
                         <!-- Compact Chrome/Brave-style Multi-Tab Counter Pill ([ 1 ]..[ 5 ]) -->
                         <TextView
                             android:id="@+id/btnBrowserTabs"
                             android:layout_width="28dp"
-                            android:layout_height="30dp"
-                            android:layout_marginEnd="5dp"
+                            android:layout_height="28dp"
+                            android:layout_marginEnd="4dp"
                             android:background="@drawable/bg_pill"
                             android:clickable="true"
                             android:contentDescription="Daftar Tab Browser"
@@ -356,13 +375,13 @@
 
                         <ImageView
                             android:id="@+id/btnToggleBrowserBars"
-                            android:layout_width="30dp"
-                            android:layout_height="30dp"
+                            android:layout_width="28dp"
+                            android:layout_height="28dp"
                             android:background="@drawable/bg_pill"
                             android:clickable="true"
                             android:contentDescription="Layar Penuh"
                             android:focusable="true"
-                            android:padding="7dp"
+                            android:padding="6dp"
                             android:src="@drawable/ic_fullscreen" />
                     </LinearLayout>
 
@@ -485,33 +504,14 @@
                         android:layout_height="match_parent"
                         android:background="@color/obsidian_bg" />
 
-                    <TextView
-                        android:id="@+id/btnRestoreBrowserBars"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="top|center_horizontal"
-                        android:layout_marginTop="6dp"
-                        android:background="@drawable/bg_pill"
-                        android:clickable="true"
-                        android:elevation="0dp"
-                        android:focusable="true"
-                        android:paddingHorizontal="12dp"
-                        android:paddingVertical="4dp"
-                        android:singleLine="true"
-                        android:text="Tampilkan Bar"
-                        android:textColor="@color/text_main"
-                        android:textSize="10sp"
-                        android:textStyle="bold"
-                        android:visibility="gone" />
-
-                    <!-- VidMate / GoTube-style Floating Circular Download Action Button (Pro Only) -->
+                    <!-- VidMate / GoTube-style Draggable Circular Download Action Button (Pro Only) -->
                     <FrameLayout
                         android:id="@+id/fabBrowserDownload"
-                        android:layout_width="54dp"
-                        android:layout_height="54dp"
+                        android:layout_width="46dp"
+                        android:layout_height="46dp"
                         android:layout_gravity="bottom|end"
-                        android:layout_marginEnd="16dp"
-                        android:layout_marginBottom="16dp"
+                        android:layout_marginEnd="14dp"
+                        android:layout_marginBottom="66dp"
                         android:clickable="true"
                         android:contentDescription="Unduh Audio atau Video"
                         android:elevation="10dp"
@@ -519,8 +519,8 @@
                         android:visibility="gone">
 
                         <ImageView
-                            android:layout_width="26dp"
-                            android:layout_height="26dp"
+                            android:layout_width="22dp"
+                            android:layout_height="22dp"
                             android:layout_gravity="center"
                             android:contentDescription="Unduh"
                             android:src="@drawable/ic_download_fab" />

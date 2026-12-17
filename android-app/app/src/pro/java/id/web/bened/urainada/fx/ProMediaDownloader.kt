@@ -35,30 +35,48 @@ object ProMediaDownloader : MediaDownloaderBackend {
     private val cancelledJobs = ConcurrentHashMap.newKeySet<String>()
     private val analysisCache = ConcurrentHashMap<String, Pair<Long, MediaAnalysis>>()
 
-    @Volatile private var reqReferer: String? = null
-    @Volatile private var reqCookie: String? = null
-    @Volatile private var reqUserAgent: String? = null
-    @Volatile private var reqPageTitle: String? = null
+    private data class RequestSnapshot(
+        val referer: String? = null,
+        val cookie: String? = null,
+        val userAgent: String? = null,
+        val pageTitle: String? = null
+    ) {
+        fun origin(): String? {
+            val ref = referer ?: return null
+            return runCatching {
+                val u = java.net.URI(ref)
+                if (u.scheme.isNullOrBlank() || u.authority.isNullOrBlank()) null else "${u.scheme}://${u.authority}"
+            }.getOrNull()
+        }
+    }
+
+    private fun cleanHeaderValue(raw: String?): String? =
+        raw?.replace("\r", "")?.replace("\n", "")?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun requireHttpUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+            throw IllegalArgumentException("Tautan unduhan wajib diawali http:// atau https://")
+        }
+        return trimmed
+    }
+
+    @Volatile
+    private var latestRequestSnapshot = RequestSnapshot()
 
     override fun setRequestContext(referer: String?, cookie: String?, userAgent: String?, pageTitle: String?) {
-        reqReferer = referer?.trim()?.takeIf { it.isNotEmpty() }
-        reqCookie = cookie?.trim()?.takeIf { it.isNotEmpty() }
-        reqUserAgent = userAgent?.trim()?.takeIf { it.isNotEmpty() }
-        reqPageTitle = pageTitle?.trim()?.takeIf { it.isNotEmpty() }
+        latestRequestSnapshot = RequestSnapshot(
+            referer = cleanHeaderValue(referer),
+            cookie = cleanHeaderValue(cookie),
+            userAgent = cleanHeaderValue(userAgent),
+            pageTitle = cleanHeaderValue(pageTitle)
+        )
     }
 
     private fun isHlsUrl(url: String): Boolean =
         url.lowercase(Locale.US).substringBefore('#').contains(".m3u8")
 
-    private fun refererOrigin(): String? {
-        val ref = reqReferer ?: return null
-        return runCatching {
-            val u = java.net.URI(ref)
-            "${u.scheme}://${u.authority}"
-        }.getOrNull()
-    }
-
-    private fun buildHlsFallbackAnalysis(url: String): MediaAnalysis {
+    private fun buildHlsFallbackAnalysis(url: String, snap: RequestSnapshot): MediaAnalysis {
         val host = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
         val videoOpt = FormatOption(
             id = "video_hls_best",
@@ -72,12 +90,15 @@ object ProMediaDownloader : MediaDownloaderBackend {
         )
         return MediaAnalysis(
             url = url,
-            title = reqPageTitle ?: "Stream HLS ${host}".trim(),
+            title = snap.pageTitle ?: "Stream HLS ${host}".trim(),
             uploader = host.ifBlank { "Web Media" },
             durationSec = 0,
             extractor = "HLS Langsung",
             audioOptions = buildAudioOptions(0, 0L),
-            videoOptions = listOf(videoOpt)
+            videoOptions = listOf(videoOpt),
+            requestReferer = snap.referer,
+            requestCookie = snap.cookie,
+            requestUserAgent = snap.userAgent
         )
     }
 
@@ -90,7 +111,7 @@ object ProMediaDownloader : MediaDownloaderBackend {
     }
 
     private fun normalizeTargetUrl(rawUrl: String): String {
-        val trimmed = rawUrl.trim()
+        val trimmed = requireHttpUrl(rawUrl)
         if (!isYouTubeUrl(trimmed)) return trimmed
         // Strip Mix/Radio &list=RD... params on watch URLs to avoid playlist-radio edge cases
         val vMatch = Regex("[?&]v=([A-Za-z0-9_-]{11})").find(trimmed)
@@ -110,6 +131,7 @@ object ProMediaDownloader : MediaDownloaderBackend {
         context: Context,
         req: YoutubeDLRequest,
         url: String,
+        snap: RequestSnapshot,
         playerClient: String? = null
     ) {
         req.addOption("--cache-dir", getYtdlpCacheDir(context).absolutePath)
@@ -128,10 +150,10 @@ object ProMediaDownloader : MediaDownloaderBackend {
         }
         if (!isYouTubeUrl(url)) {
             // Non-YouTube sites (HLS .m3u8 / generic players) reject requests without the browser session context
-            reqUserAgent?.let { req.addOption("--user-agent", it) }
-            reqReferer?.let { req.addOption("--referer", it) }
-            refererOrigin()?.let { req.addOption("--add-header", "Origin:$it") }
-            reqCookie?.let { req.addOption("--add-header", "Cookie:$it") }
+            snap.userAgent?.let { req.addOption("--user-agent", it) }
+            snap.referer?.let { req.addOption("--referer", it) }
+            snap.origin()?.let { req.addOption("--add-header", "Origin:$it") }
+            snap.cookie?.let { req.addOption("--add-header", "Cookie:$it") }
         }
         NetworkBypassManager.getActiveProxyUrl()?.let { proxyUrl ->
             req.addOption("--proxy", proxyUrl)
@@ -195,18 +217,28 @@ object ProMediaDownloader : MediaDownloaderBackend {
     }
 
     override fun peekCachedAnalysis(url: String): MediaAnalysis? {
-        val key = normalizeTargetUrl(url)
+        val key = runCatching { normalizeTargetUrl(url) }.getOrNull() ?: return null
         val entry = analysisCache[key] ?: return null
         if (System.currentTimeMillis() - entry.first > ANALYSIS_CACHE_TTL_MS) {
             analysisCache.remove(key)
             return null
         }
-        return entry.second
+        val snap = latestRequestSnapshot
+        return if (snap.referer != null || snap.cookie != null) {
+            entry.second.copy(
+                requestReferer = snap.referer ?: entry.second.requestReferer,
+                requestCookie = snap.cookie ?: entry.second.requestCookie,
+                requestUserAgent = snap.userAgent ?: entry.second.requestUserAgent
+            )
+        } else {
+            entry.second
+        }
     }
 
     override fun analyzeUrl(context: Context, url: String): MediaAnalysis {
         peekCachedAnalysis(url)?.let { return it }
 
+        val snap = latestRequestSnapshot
         val appCtx = context.applicationContext
         ensureInitialized(appCtx)
 
@@ -215,14 +247,14 @@ object ProMediaDownloader : MediaDownloaderBackend {
             return YoutubeDLRequest(cleanUrl).apply {
                 addOption("--no-warnings")
                 addOption("--no-write-subs")
-                applyCommonOptions(appCtx, this, cleanUrl, playerClient)
+                applyCommonOptions(appCtx, this, cleanUrl, snap, playerClient)
             }
         }
         val info = try {
             YoutubeDL.getInstance().getInfo(buildInfoReq(null))
         } catch (err1: Throwable) {
             if (!isYouTubeUrl(cleanUrl) && isHlsUrl(cleanUrl)) {
-                return buildHlsFallbackAnalysis(cleanUrl)
+                return buildHlsFallbackAnalysis(cleanUrl, snap)
             }
             if (!isYouTubeUrl(cleanUrl) || !isRetryableYouTube403(err1)) {
                 throw err1
@@ -250,7 +282,10 @@ object ProMediaDownloader : MediaDownloaderBackend {
             durationSec = duration,
             extractor = extractor,
             audioOptions = audioOptions,
-            videoOptions = videoOptions
+            videoOptions = videoOptions,
+            requestReferer = snap.referer,
+            requestCookie = snap.cookie,
+            requestUserAgent = snap.userAgent
         )
         val now = System.currentTimeMillis()
         if (analysisCache.size >= ANALYSIS_CACHE_MAX) {
@@ -532,6 +567,12 @@ object ProMediaDownloader : MediaDownloaderBackend {
             onProgress(-1, "Menyiapkan stream media...", option.qualityLabel)
 
             val dlUrl = normalizeTargetUrl(analysis.url)
+            val jobSnap = RequestSnapshot(
+                referer = cleanHeaderValue(analysis.requestReferer) ?: latestRequestSnapshot.referer,
+                cookie = cleanHeaderValue(analysis.requestCookie) ?: latestRequestSnapshot.cookie,
+                userAgent = cleanHeaderValue(analysis.requestUserAgent) ?: latestRequestSnapshot.userAgent,
+                pageTitle = analysis.title
+            )
             val outTemplate = File(workDir, "source.%(ext)s").absolutePath
             val dlWeight = if (shouldApplyFx || option.kind == DownloadMediaKind.AUDIO || targetExt == "mov") {
                 0.68f
@@ -546,7 +587,7 @@ object ProMediaDownloader : MediaDownloaderBackend {
                     addOption("--no-part")
                     addOption("--no-mtime")
                     addOption("--concurrent-fragments", 4)
-                    applyCommonOptions(appCtx, this, dlUrl, playerClient)
+                    applyCommonOptions(appCtx, this, dlUrl, jobSnap, playerClient)
                     if (option.kind == DownloadMediaKind.VIDEO) {
                         val mergeFmt = when (targetExt) {
                             "mkv" -> "mkv"
@@ -570,15 +611,21 @@ object ProMediaDownloader : MediaDownloaderBackend {
                 }
             }
 
-            val directHls = !isYouTubeUrl(dlUrl) && isHlsUrl(dlUrl)
+            val activeProxy = NetworkBypassManager.getActiveProxyUrl()
+            val isSocksProxy = activeProxy?.startsWith("socks", ignoreCase = true) == true
+            val directHls = !isYouTubeUrl(dlUrl) && isHlsUrl(dlUrl) && !isSocksProxy
             if (directHls) {
-                // HLS (.m3u8) on non-YouTube sites: FFmpeg with the browser Referer/Cookie/User-Agent (fixes index-v1-a1 404)
+                // HLS (.m3u8) on non-YouTube sites: FFmpeg with per-job browser Referer/Cookie/User-Agent + HTTP proxy
                 onProgress(-1, "Mengunduh stream HLS...", option.qualityLabel)
                 try {
                     runFfmpegHlsCapture(
                         context = appCtx,
                         jobId = jobId,
                         url = dlUrl,
+                        snap = jobSnap,
+                        httpProxyUrl = activeProxy?.takeIf {
+                            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+                        },
                         outputFile = File(workDir, "source.mp4"),
                         audioOnly = option.kind == DownloadMediaKind.AUDIO
                     ) { detail -> onProgress(-1, "Mengunduh stream HLS...", detail) }
@@ -810,10 +857,13 @@ object ProMediaDownloader : MediaDownloaderBackend {
         context: Context,
         jobId: String,
         url: String,
+        snap: RequestSnapshot,
+        httpProxyUrl: String?,
         outputFile: File,
         audioOnly: Boolean,
         onDetail: (String) -> Unit
     ) {
+        val safeUrl = requireHttpUrl(url)
         val binDir = File(context.applicationInfo.nativeLibraryDir)
         val ffmpegBin = File(binDir, "libffmpeg.so")
         val baseDir = File(context.noBackupFilesDir, YoutubeDL.baseName)
@@ -824,19 +874,23 @@ object ProMediaDownloader : MediaDownloaderBackend {
         ).joinToString(":")
 
         val headerBlock = StringBuilder()
-        reqReferer?.let { headerBlock.append("Referer: $it\r\n") }
-        refererOrigin()?.let { headerBlock.append("Origin: $it\r\n") }
-        reqCookie?.let { headerBlock.append("Cookie: $it\r\n") }
+        snap.referer?.let { headerBlock.append("Referer: $it\r\n") }
+        snap.origin()?.let { headerBlock.append("Origin: $it\r\n") }
+        snap.cookie?.let { headerBlock.append("Cookie: $it\r\n") }
         val timeRegex = Regex("time=(\\d+):(\\d+):(\\d+)")
 
         fun attempt(withAdtsFix: Boolean): Pair<Int, String> {
             if (outputFile.exists()) outputFile.delete()
             val cmd = ArrayList<String>()
             cmd.add(ffmpegBin.absolutePath)
-            cmd.addAll(listOf("-y", "-protocol_whitelist", "file,http,https,tcp,tls,crypto,data"))
-            reqUserAgent?.let { cmd.addAll(listOf("-user_agent", it)) }
+            // Keep 'data' for inline base64 AES-128 HLS keys, forbid 'file' on network input to block local file exfiltration
+            cmd.addAll(listOf("-y", "-protocol_whitelist", "http,https,tcp,tls,crypto,data"))
+            if (!httpProxyUrl.isNullOrBlank()) {
+                cmd.addAll(listOf("-http_proxy", httpProxyUrl))
+            }
+            snap.userAgent?.let { cmd.addAll(listOf("-user_agent", it)) }
             if (headerBlock.isNotEmpty()) cmd.addAll(listOf("-headers", headerBlock.toString()))
-            cmd.addAll(listOf("-i", url))
+            cmd.addAll(listOf("-i", safeUrl))
             if (audioOnly) cmd.add("-vn")
             cmd.addAll(listOf("-c", "copy"))
             if (withAdtsFix) cmd.addAll(listOf("-bsf:a", "aac_adtstoasc"))
@@ -848,6 +902,13 @@ object ProMediaDownloader : MediaDownloaderBackend {
             pb.environment().apply {
                 this["LD_LIBRARY_PATH"] = ldLibPath
                 this["TMPDIR"] = context.cacheDir.absolutePath
+                if (!httpProxyUrl.isNullOrBlank()) {
+                    this["http_proxy"] = httpProxyUrl
+                    this["https_proxy"] = httpProxyUrl
+                    this["HTTP_PROXY"] = httpProxyUrl
+                    this["HTTPS_PROXY"] = httpProxyUrl
+                    this["no_proxy"] = "127.0.0.1,localhost"
+                }
             }
             val proc = pb.start()
             activeFfmpegProcesses[jobId] = proc
