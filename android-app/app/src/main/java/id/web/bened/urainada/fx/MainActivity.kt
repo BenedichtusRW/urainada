@@ -794,10 +794,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setDesktopLandscapeMode(enabled: Boolean) {
+        if (!enabled) {
+            browserBarsHidden = false
+        }
         FxRepository.update(this) { it.copy(landscapeMode = enabled, desktopMode = enabled) }
         applyWebViewDesktopMode(enabled, reloadIfLoaded = true)
         applyOrientation(enabled)
         applyResponsiveLayout(enabled)
+        renderBrowserChromeToggle(FxRepository.getState().palette)
+        if (BrowserMediaBridge.webMedia.isPlaying) {
+            nudgeWebViewBackgroundKeepAlive()
+        }
     }
 
     private fun openSystemNotificationSettings() {
@@ -1717,8 +1724,8 @@ class MainActivity : AppCompatActivity() {
         browserChromeContainer.visibility = if (onBrowser && !browserBarsHidden) View.VISIBLE else View.GONE
         btnRestoreBrowserBars.visibility = if (onBrowser && browserBarsHidden) View.VISIBLE else View.GONE
         if (browserBarsHidden) {
-            btnRestoreBrowserBars.background = makePillBg(pal.accentColor, pal.accentColor, 10)
-            btnRestoreBrowserBars.setTextColor(Color.WHITE)
+            btnRestoreBrowserBars.background = makePillBg(Color.argb(236, 20, 22, 29), pal.accentColor, 14)
+            btnRestoreBrowserBars.setTextColor(pal.accentTextColor)
         }
     }
 
@@ -2340,12 +2347,34 @@ class MainActivity : AppCompatActivity() {
         if (reloadIfLoaded && browserLoadedOnce) {
             val cur = webView.url ?: URL_YT_MUSIC
             val target = rewriteUrlForDesktopMode(cur, desktop)
-            if (target == cur) {
-                webView.reload()
-            } else {
-                webView.loadUrl(target)
+            val isMediaActive = BrowserMediaBridge.webMedia.isPlaying || BrowserMediaBridge.webMedia.hasMedia
+
+            // Seamless 0ms switch whenever media is playing or URL host is identical:
+            // adapt viewport live without reloading so audio/video never pauses or resets!
+            if (isMediaActive || target == cur) {
+                if (desktop) {
+                    injectDesktopViewportOverride()
+                } else {
+                    restoreMobileViewportOverride()
+                }
+                return
             }
+            webView.loadUrl(target)
         }
+    }
+
+    private fun restoreMobileViewportOverride() {
+        val js = """
+            (function() {
+              try {
+                var meta = document.querySelector('meta[name="viewport"]');
+                if (meta) {
+                  meta.setAttribute('content', 'width=device-width, initial-scale=1.0, user-scalable=yes');
+                }
+              } catch (e) {}
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(js, null)
     }
 
     private fun injectDesktopViewportOverride() {
@@ -2874,6 +2903,37 @@ class MainActivity : AppCompatActivity() {
                 } catch (e) {}
               };
 
+              function dismissYouTubeAutoMute() {
+                try {
+                  var player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                  var adActive = !!(player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')));
+                  if (adActive) return;
+                  var unmuteBtns = document.querySelectorAll(
+                    '.ytp-unmute, .ytp-unmute-inner, button.ytp-unmute, .ytm-unmute-button, button[class*="unmute"]'
+                  );
+                  var sawAutoMuteUi = false;
+                  for (var u = 0; u < unmuteBtns.length; u++) {
+                    var ub = unmuteBtns[u];
+                    if (ub && ub.offsetParent !== null) {
+                      sawAutoMuteUi = true;
+                      if (typeof ub.click === 'function') ub.click();
+                    }
+                  }
+                  if (sawAutoMuteUi || (window.__URAINADA_FORCE_UNMUTE_UNTIL__ || 0) > Date.now()) {
+                    if (player) {
+                      if (typeof player.unMute === 'function') player.unMute();
+                      if (typeof player.setVolume === 'function') player.setVolume(100);
+                    }
+                    var vid = (player && player.querySelector('video')) || document.querySelector('video, audio');
+                    if (vid) {
+                      vid.defaultMuted = false;
+                      if (vid.muted) vid.muted = false;
+                      if (vid.volume < 0.05) vid.volume = 1.0;
+                    }
+                  }
+                } catch (e) {}
+              }
+
               function scanAll() {
                 var nodes = document.querySelectorAll('video, audio');
                 for (var i = 0; i < nodes.length; i++) {
@@ -2891,6 +2951,7 @@ class MainActivity : AppCompatActivity() {
                   hookEl(el);
                   applyToEl(el);
                 }
+                dismissYouTubeAutoMute();
                 window.__URAINADA_REPORT_MEDIA__(false);
               }
 
@@ -2901,6 +2962,7 @@ class MainActivity : AppCompatActivity() {
                 window.addEventListener('yt-navigate-finish', function() { setTimeout(function(){ scanAll(); window.__URAINADA_REPORT_MEDIA__(true); }, 300); });
                 setInterval(function() {
                   var c = window.__URAINADA_APK_CFG__;
+                  dismissYouTubeAutoMute();
                   if (c && c.active) scanAll();
                   else if (window.__URAINADA_HAD_MEDIA__) window.__URAINADA_REPORT_MEDIA__(false);
                 }, 650);
