@@ -615,9 +615,16 @@ class MainActivity : AppCompatActivity() {
             setDesktopLandscapeMode(false)
         }
 
-        // Top Bar Controls
+        // Top Bar Controls (disabled when no FX/preset is selected yet so tapping cannot pop DSP)
         btnMainPower.setOnClickListener {
-            val next = !FxRepository.getState().enabled
+            val cur = FxRepository.getState()
+            if (!cur.hasAnyFx()) {
+                if (cur.enabled) {
+                    FxRepository.update(this) { it.copy(enabled = false, bypassed = false) }
+                }
+                return@setOnClickListener
+            }
+            val next = !cur.enabled
             FxRepository.update(this) { it.copy(enabled = next, bypassed = false) }
             if (next) {
                 FloatingFxService.startAudioKeepAlive(this)
@@ -2899,8 +2906,13 @@ class MainActivity : AppCompatActivity() {
             badgeNetworkActive.setTextColor(emerald)
         }
 
-        // Consistent Aktif / Asli / Mati master power pill
-        if (state.enabled) {
+        // Master power pill: disabled & dimmed until user picks an FX preset or nudges a slider
+        val canToggleFx = state.hasAnyFx()
+        val fxActive = state.enabled && canToggleFx
+        btnMainPower.isEnabled = canToggleFx
+        btnMainPower.isClickable = canToggleFx
+        btnMainPower.alpha = if (canToggleFx) 1.0f else 0.42f
+        if (fxActive) {
             btnMainPower.text = if (state.bypassed) "Asli" else "Aktif"
             btnMainPower.background = makePillBg(pal.accentColor, pal.accentColor, 9)
             btnMainPower.setTextColor(Color.WHITE)

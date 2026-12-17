@@ -75,7 +75,7 @@ object AudioDspManager {
         }
 
         fun apply(state: FxState, activeForOutput: Boolean) {
-            val shouldRun = activeForOutput && state.enabled && !state.bypassed
+            val shouldRun = activeForOutput && state.enabled && !state.bypassed && state.hasAnyFx()
             val wet = state.reverbWet.coerceIn(0, 85)
             // Subtle warm room shelf when reverb is high so Konser / Slowed Reverb always feels spacious
             val roomWarmBass = if (wet >= 25) (wet / 35f) else 0f

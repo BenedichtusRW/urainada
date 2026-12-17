@@ -140,15 +140,14 @@ class FxPanelBinder(
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { marginEnd = dp(6) }
                 setOnClickListener {
-                    val isNeutral = preset.bass == 0 && preset.mid == 0 && preset.treble == 0
                     FxRepository.update(context) { cur ->
-                        cur.copy(
-                            enabled = if (isNeutral) cur.enabled else true,
+                        val updated = cur.copy(
                             bypassed = false,
                             bass = preset.bass,
                             mid = preset.mid,
                             treble = preset.treble
                         )
+                        updated.copy(enabled = updated.hasAnyFx())
                     }
                 }
             }
@@ -207,7 +206,11 @@ class FxPanelBinder(
 
         btnLimiter.setOnClickListener {
             FxRepository.update(context) { cur ->
-                cur.copy(enabled = true, bypassed = false, limiterEnabled = !cur.limiterEnabled)
+                cur.copy(
+                    enabled = cur.enabled && cur.hasAnyFx(),
+                    bypassed = false,
+                    limiterEnabled = !cur.limiterEnabled
+                )
             }
         }
 
@@ -243,36 +246,54 @@ class FxPanelBinder(
 
         sbBass.onUserChange { p ->
             val db = p - 12
-            FxRepository.update(context) { it.copy(enabled = true, bypassed = false, bass = db) }
+            FxRepository.update(context) { cur ->
+                val next = cur.copy(bypassed = false, bass = db)
+                next.copy(enabled = next.hasAnyFx())
+            }
         }
         sbMid.onUserChange { p ->
             val db = p - 12
-            FxRepository.update(context) { it.copy(enabled = true, bypassed = false, mid = db) }
+            FxRepository.update(context) { cur ->
+                val next = cur.copy(bypassed = false, mid = db)
+                next.copy(enabled = next.hasAnyFx())
+            }
         }
         sbTreble.onUserChange { p ->
             val db = p - 12
-            FxRepository.update(context) { it.copy(enabled = true, bypassed = false, treble = db) }
+            FxRepository.update(context) { cur ->
+                val next = cur.copy(bypassed = false, treble = db)
+                next.copy(enabled = next.hasAnyFx())
+            }
         }
         sbReverb.onUserChange { p ->
-            FxRepository.update(context) { it.copy(enabled = true, bypassed = false, reverbWet = p) }
+            FxRepository.update(context) { cur ->
+                val next = cur.copy(bypassed = false, reverbWet = p)
+                next.copy(enabled = next.hasAnyFx())
+            }
         }
         sbVolume.onUserChange { p ->
             val pct = 50 + p
-            FxRepository.update(context) { it.copy(enabled = true, bypassed = false, volumePct = pct) }
+            FxRepository.update(context) { cur ->
+                val next = cur.copy(bypassed = false, volumePct = pct)
+                next.copy(enabled = next.hasAnyFx())
+            }
         }
         sbSpeed.onUserChange { p ->
             val sp = (50 + p) / 100f
-            FxRepository.update(context) { it.copy(enabled = true, bypassed = false, speed = sp) }
+            FxRepository.update(context) { cur ->
+                val next = cur.copy(bypassed = false, speed = sp)
+                next.copy(enabled = next.hasAnyFx())
+            }
         }
         sbPitch.onUserChange { p ->
             val st = (p - 12) * 0.5f
             FxRepository.update(context) { cur ->
-                cur.copy(
-                    enabled = true,
+                val next = cur.copy(
                     bypassed = false,
                     pitch = st,
                     preservesPitch = if (abs(st) > 0.01f) false else cur.preservesPitch
                 )
+                next.copy(enabled = next.hasAnyFx())
             }
         }
     }

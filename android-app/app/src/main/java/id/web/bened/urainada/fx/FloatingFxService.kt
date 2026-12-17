@@ -245,7 +245,10 @@ class FloatingFxService : Service() {
                 }
             }
             ACTION_MEDIA_TOGGLE_FX -> {
-                FxRepository.update(this) { it.copy(enabled = !it.enabled, bypassed = false) }
+                FxRepository.update(this) { cur ->
+                    if (!cur.hasAnyFx()) cur.copy(enabled = false, bypassed = false)
+                    else cur.copy(enabled = !cur.enabled, bypassed = false)
+                }
             }
             ACTION_MEDIA_PREV -> {
                 BrowserMediaBridge.dispatchCommand(WebMediaCommand.Previous)
@@ -325,8 +328,9 @@ class FloatingFxService : Service() {
             override fun onCustomAction(action: String?, extras: android.os.Bundle?) {
                 when (action) {
                     CUSTOM_ACTION_TOGGLE_FX -> {
-                        FxRepository.update(this@FloatingFxService) {
-                            it.copy(enabled = !it.enabled, bypassed = false)
+                        FxRepository.update(this@FloatingFxService) { cur ->
+                            if (!cur.hasAnyFx()) cur.copy(enabled = false, bypassed = false)
+                            else cur.copy(enabled = !cur.enabled, bypassed = false)
                         }
                     }
                     CUSTOM_ACTION_TOGGLE_LOOP -> {
@@ -497,10 +501,11 @@ class FloatingFxService : Service() {
             PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
             PlaybackStateCompat.ACTION_SEEK_TO
 
+        val fxOn = state.enabled && state.hasAnyFx()
         val fxAction = PlaybackStateCompat.CustomAction.Builder(
             CUSTOM_ACTION_TOGGLE_FX,
-            if (state.enabled) "Efek ON" else "Efek Mati",
-            if (state.enabled) R.drawable.ic_media_fx_on else R.drawable.ic_media_fx_off
+            if (fxOn) "Efek ON" else "Efek Mati",
+            if (fxOn) R.drawable.ic_media_fx_on else R.drawable.ic_media_fx_off
         ).build()
 
         val loopAction = PlaybackStateCompat.CustomAction.Builder(
@@ -533,6 +538,7 @@ class FloatingFxService : Service() {
 
         val appName = getString(R.string.app_name)
 
+        val fxOn = state.enabled && state.hasAnyFx()
         // Rich Lock Screen + Notification Shade 5-Button Media Card when Browser media is active
         if (media.hasMedia && mediaSession != null) {
             val title = media.title.ifBlank { appName }
@@ -546,8 +552,8 @@ class FloatingFxService : Service() {
                 .setOngoing(media.isPlaying)
                 .setSilent(true)
                 .addAction(
-                    if (state.enabled) R.drawable.ic_media_fx_on else R.drawable.ic_media_fx_off,
-                    if (state.enabled) "Efek ON" else "Efek Mati",
+                    if (fxOn) R.drawable.ic_media_fx_on else R.drawable.ic_media_fx_off,
+                    if (fxOn) "Efek ON" else "Efek Mati",
                     servicePendingIntent(ACTION_MEDIA_TOGGLE_FX, 11)
                 )
                 .addAction(
@@ -580,7 +586,7 @@ class FloatingFxService : Service() {
         }
 
         // Clean minimal 1-line standby notification (no developer DSP jargon)
-        val standbyTitle = if (state.enabled) "$appName Aktif" else "$appName Siap"
+        val standbyTitle = if (fxOn) "$appName Aktif" else "$appName Siap"
         val standbySub = if (isBubbleVisible) "Jendela mengambang aktif" else "Ketuk untuk buka"
         return NotificationCompat.Builder(this, CHANNEL_MEDIA_ID)
             .setSmallIcon(R.drawable.ic_stat_urainada)
@@ -942,7 +948,10 @@ class FloatingFxService : Service() {
         }
 
         panelPowerBtn?.setOnClickListener {
-            FxRepository.update(this) { cur -> cur.copy(enabled = !cur.enabled, bypassed = false) }
+            FxRepository.update(this) { cur ->
+                if (!cur.hasAnyFx()) cur.copy(enabled = false, bypassed = false)
+                else cur.copy(enabled = !cur.enabled, bypassed = false)
+            }
         }
         view.findViewById<View>(R.id.btnOverlayCollapse).setOnClickListener {
             collapsePanel()
@@ -1046,12 +1055,14 @@ class FloatingFxService : Service() {
 
     private fun updateOverlayVisuals(state: FxState) {
         val pal = state.palette
+        val canToggleFx = state.hasAnyFx()
+        val fxActive = state.enabled && canToggleFx
         bubbleStatusDot?.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(
                 when {
-                    state.enabled && !state.bypassed -> Color.parseColor("#10B981")
-                    state.enabled && state.bypassed -> pal.accentTextColor
+                    fxActive && !state.bypassed -> Color.parseColor("#10B981")
+                    fxActive && state.bypassed -> pal.accentTextColor
                     else -> Color.parseColor("#6B7280")
                 }
             )
@@ -1059,7 +1070,7 @@ class FloatingFxService : Service() {
         bubbleView?.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.parseColor("#18181B"))
-            setStroke(dp(2), if (state.enabled) pal.accentTextColor else Color.parseColor("#353B47"))
+            setStroke(dp(2), if (fxActive) pal.accentTextColor else Color.parseColor("#353B47"))
         }
 
         val tempoAvailable = BrowserMediaBridge.isTempoControlAvailable(inFloatingOverlay = true)
@@ -1070,11 +1081,14 @@ class FloatingFxService : Service() {
             "Aplikasi Luar · EQ/Bass/Reverb Aktif (Tempo di Browser)"
         }
         panelPowerBtn?.let { btn ->
-            btn.text = if (state.enabled) "Aktif" else "Mati"
+            btn.isEnabled = canToggleFx
+            btn.isClickable = canToggleFx
+            btn.alpha = if (canToggleFx) 1.0f else 0.42f
+            btn.text = if (fxActive) "Aktif" else "Mati"
             btn.background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(8).toFloat()
-                if (state.enabled) {
+                if (fxActive) {
                     setColor(pal.accentColor)
                     setStroke(dp(1), pal.accentColor)
                 } else {
@@ -1082,7 +1096,7 @@ class FloatingFxService : Service() {
                     setStroke(dp(1), Color.parseColor("#353B47"))
                 }
             }
-            btn.setTextColor(if (state.enabled) Color.WHITE else Color.parseColor("#9CA3AF"))
+            btn.setTextColor(if (fxActive) Color.WHITE else Color.parseColor("#9CA3AF"))
         }
     }
 }

@@ -605,17 +605,28 @@ object SettingsSheetDialog {
         }
         body.addView(groupStorage)
 
-        // Subtle Footer Version Info
+        // Subtle Footer Version & Author Info (no SociaBuzz)
+        val edition = if (isPro) "UraiNada Pro" else "UraiNada Lite"
         body.addView(TextView(context).apply {
-            val edition = if (isPro) "UraiNada Pro" else "UraiNada Lite"
-            text = "$edition · v${BuildConfig.VERSION_NAME} · 100% Lokal di HP"
+            text = "$edition · v${BuildConfig.VERSION_NAME}"
+            setTextColor(textSub)
+            textSize = 11.5f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(24) }
+        })
+        body.addView(TextView(context).apply {
+            text = "Built by ben_dev"
             setTextColor(textFaint)
             textSize = 11f
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(22) }
+            ).apply { topMargin = dp(3) }
         })
 
         scroll.addView(body)

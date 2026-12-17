@@ -82,7 +82,7 @@ jobs:
             UraiNada-Pro-v*.apk
           retention-days: 30
 
-      - name: Publish Versioned Release (Latest) & sync android-latest alias
+      - name: Publish Versioned Release (Latest) & prune intermediate releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -92,43 +92,35 @@ jobs:
           cat <<'EOF' > release_notes.md
           Rilis resmi Android Native Kotlin UraiNada v__VER__ (100% Lokal di HP, Rp 0 Server):
 
-          - **Perbaikan & Upgrade v__VER__ (Lite & Pro):**
-            1. **Blokir Iklan 3 Lapis (AdBlock YouTube, YT Music & Web — Tanpa Login):** blokir jaringan iklan, bersihkan payload iklan `/youtubei/v1/player`, auto-skip `< 50 ms`, sembunyikan banner/promo, auto-tutup popup *"Masih menonton?"*, dilengkapi saklar ON/OFF di `Setelan -> Jaringan & Blokir Iklan`.
-            2. **Fix Crash `UI Sistem telah berhenti` + Bar `Pencarian Cepat` Adaptif + Putar Latar Belakang:** menghapus `RemoteInput` & logo ganda (kini 1 baris tipis anti-crash yang otomatis menyesuaikan situs aktif — *"Cari lagu di YT Music..."*, *"Cari di YouTube..."*, atau *"Cari di Google atau situs..."*). Ketuk bar memunculkan kotak cari melayang transparan di atas WA/Beranda dengan opsi **`Putar Teratas`** (langsung ganti lagu di latar belakang tanpa keluar dari aplikasi yang sedang dibuka) atau **`Lihat Daftar`**, serta menghentikan spam refresh notifikasi tiap 1 detik.
-            3. **Fix Judul, Artis/Channel, & Thumbnail Asli di Kartu Media Lock Screen:** membaca langsung live player (`ytmusic-player-bar`, `#movie_player.getVideoData()`, DOM YouTube/Spotify/SoundCloud/TikTok/IG, serta HD thumbnail `w544-h544` / `i.ytimg.com/vi/{id}/hqdefault.jpg`) dan memfilter judul/logo generik `"YouTube Music"`.
-            4. **Pro — Animasi Suling Mengeluarkan Nada + Cache Analisa Instan (`0 Detik`) + Fix Stuck `2%`:** mengganti dialog teks panjang dengan animasi suling nada + *"Tunggu sebentar..."* (`Batal` kapan saja), cache analisa URL 15 menit (klik ulang pada lagu/video sama langsung terbuka instan tanpa loading ulang), fase persiapan animasi bergerak aktif (tidak diam di `2%`), plus `--concurrent-fragments 4` untuk unduhan lebih cepat.
-            5. **Perombakan Total UI Setelan & Tab Unduhan Native + Lokasi Unduhan Kustom:** halaman **Setelan** kini penuh ala Android Native modern dengan saklar geser asli (`SwitchCompat`), ikon baris bersih, titik warna tema, serta menu **Lokasi Penyimpanan Unduhan** (`Download/UraiNada`, `Download`, `Otomatis Music/Movies`, atau `Folder Kustom`). Tab **Unduhan** kini datar & rapi (tanpa kotak bertumpuk) dengan **ikon Folder cepat** untuk langsung membuka lokasi file di HP.
-            6. **Fix Mode Landscape Website (`requestFullscreen`) & Chip `Google`:** menambahkan dukungan native `WebChromeClient.onShowCustomView` agar tombol *Mode Landscape di Browser* pada website maupun fullscreen video YouTube berjalan mulus, serta mengganti pintasan *UraiNada Web* menjadi **`Google`**.
-          - **Seluruh Fitur Besar v1.4.x Tetap Lengkap:**
-            - Kartu Media 5 tombol (`Efek ON/OFF` · `Prev` · `Play/Pause` · `Next` · `Repeat 1 Lagu`), Auto-Detect Aplikasi Native vs Browser di Jendela Mengambang + gestur modern (Tap Luar / Geser ke `×` / Auto-Fade 3s), Smart Match Preset FX + EQ menyala bareng, TikTok Web langsung putar tanpa app, saklar `Web`/`Situs`, Anti-Blokir IPv4 `127.0.0.1` + SNI Split, Mode Desktop (Landscape), dan (Pro) pengunduh `yt-dlp` QuickJS EJS anti-403 + FFmpeg efek lokal.
+          - **Upgrade Utama v__VER__ (Lite & Pro):**
+            1. **Blokir Iklan 3 Lapis (AdBlock YouTube, YT Music & Web — Tanpa Login):** blokir jaringan iklan, bersihkan payload `/youtubei/v1/player`, auto-skip `< 50 ms`, sembunyikan banner/promo, auto-tutup popup *"Masih menonton?"*, dengan saklar ON/OFF di `Setelan -> Privasi & Jaringan`.
+            2. **Kartu Media Native 5 Tombol di Lock Screen + Judul & Thumbnail HD Asli:** menampilkan cover album/thumbnail asli, Judul, Channel/Artis/`@username`, Seekbar berjalan, serta 5 tombol (`Efek ON/OFF` · `Prev` · `Play/Pause` · `Next` · `Repeat 1 Lagu`).
+            3. **Bar `Pencarian Cepat` Adaptif + Putar Latar Belakang (Anti-Crash SystemUI):** 1 baris bersih otomatis menyesuaikan situs aktif (*YT Music / YouTube / SoundCloud / Google Web*) dengan kotak cari melayang transparan & opsi **`Putar Teratas`** tanpa keluar dari aplikasi yang sedang dibuka.
+            4. **Perombakan Total Halaman Setelan Layar Penuh & Tab Unduhan Native:** Setelan layar penuh dengan saklar geser asli (`SwitchCompat`), titik warna tema, pengaturan **Lokasi Penyimpanan Unduhan** kustom, footer versi + `Built by ben_dev`, serta tab **Unduhan** datar rapi dengan **ikon Folder cepat**.
+            5. **Pro — Pengunduh Anti-403 + Animasi Suling Nada + Cache Analisa `0 Detik` + Fix Stuck `2%`:** `yt-dlp` QuickJS EJS + `--concurrent-fragments 4`, cache analisa URL 15 menit, animasi suling mengeluarkan nada, dan render efek FFmpeg lokal.
+            6. **Jendela Mengambang Pintar + Efek Tanpa Bunyi Klik:** auto-detect aplikasi native luar vs Browser UraiNada, gestur modern (Tap Luar / Geser ke `×` / Auto-Fade 3s), Smart Match Preset FX + EQ menyala bareng, serta pengaman tombol `Mati`/`Aktif` nonaktif saat belum ada efek dipilih (0% bunyi klik-klik DSP).
+            7. **Fix Fullscreen WebView (`Mode Landscape di Browser`) + TikTok Web Tanpa App + Anti-Blokir IPv4 `127.0.0.1` + Pintasan `Google`.**
           EOF
           sed -i "s/__VER__/${APP_VERSION}/g" release_notes.md
 
-          # 1. Sync permanent android-latest alias (marked non-latest so versioned tag stays on top)
-          if gh release view android-latest >/dev/null 2>&1; then
-            OLD_ASSETS=$(gh release view android-latest --json assets -q '.assets[].name' || true)
-            for OLD in $OLD_ASSETS; do
-              if [ "$OLD" != "$LITE_APK" ] && [ "$OLD" != "$PRO_APK" ]; then
-                gh release delete-asset android-latest "$OLD" --yes >/dev/null 2>&1 || true
+          # Prune old intermediate releases/tags (keep v1.3.1 initial release untouched)
+          for OLD_TAG in v1.4.1 v1.4.0 v1.3.5 v1.3.4 v1.3.3 android-latest; do
+            if [ "$OLD_TAG" != "${RELEASE_TAG}" ]; then
+              if gh release view "$OLD_TAG" >/dev/null 2>&1; then
+                gh release delete "$OLD_TAG" --yes --cleanup-tag || true
+              else
+                git push origin ":refs/tags/${OLD_TAG}" >/dev/null 2>&1 || true
               fi
-            done
-            gh release edit android-latest \
-              --title "UraiNada Android ${RELEASE_TAG} (Alias Terbaru)" \
-              --notes-file release_notes.md \
-              --latest=false
-            gh release upload android-latest "$LITE_APK" "$PRO_APK" --clobber
-          fi
+            fi
+          done
 
-          # 2. Publish fresh versioned Release card (vX.Y.Z) as official Latest
+          # Recreate target versioned Release cleanly on current HEAD so tag & Latest badge stay exact
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release edit "${RELEASE_TAG}" \
-              --title "UraiNada Android ${RELEASE_TAG} (Lite & Pro)" \
-              --notes-file release_notes.md \
-              --latest
-            gh release upload "${RELEASE_TAG}" "$LITE_APK" "$PRO_APK" --clobber
-          else
-            gh release create "${RELEASE_TAG}" "$LITE_APK" "$PRO_APK" \
-              --title "UraiNada Android ${RELEASE_TAG} (Lite & Pro)" \
-              --notes-file release_notes.md \
-              --latest
+            gh release delete "${RELEASE_TAG}" --yes --cleanup-tag || true
+            sleep 2
           fi
+          gh release create "${RELEASE_TAG}" "$LITE_APK" "$PRO_APK" \
+            --target "${GITHUB_SHA}" \
+            --title "UraiNada Android ${RELEASE_TAG} (Lite & Pro)" \
+            --notes-file release_notes.md \
+            --latest
