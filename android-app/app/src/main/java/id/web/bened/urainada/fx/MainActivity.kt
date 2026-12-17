@@ -34,6 +34,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.JsResult
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -100,6 +101,11 @@ class MainActivity : AppCompatActivity() {
     private val engineExecutor = Executors.newSingleThreadExecutor()
     private val capturedPageStreams = ConcurrentHashMap<String, DetectedDirectMedia>()
     private var lastPushedWebStateSig: String? = null
+    private val darkVideoPoster: Bitmap by lazy {
+        Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.parseColor("#0E0F12"))
+        }
+    }
 
     // Top App Bar
     private lateinit var topHeaderBar: View
@@ -181,6 +187,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var downloadHistoryContainer: LinearLayout
 
     private var activeTab = 0 // 0 = Browser (Home), 1 = Efek, 2 = Unduhan (Pro)
+    @Volatile
     private var currentBrowserUrl: String = URL_YT_MUSIC
     private var browserLoadedOnce = false
     private var browserBarsHidden = false
@@ -1841,9 +1848,23 @@ class MainActivity : AppCompatActivity() {
                         updatedAtMs = System.currentTimeMillis()
                     )
                 )
-                if (isPlaying && !FloatingFxService.isServiceRunning) {
+                val urlChanged = pageUrl.isNotEmpty() &&
+                    (pageUrl.startsWith("http://", true) || pageUrl.startsWith("https://", true)) &&
+                    pageUrl != currentBrowserUrl
+                if (urlChanged) {
+                    currentBrowserUrl = pageUrl
+                    BrowserMediaBridge.updateBrowserUrl(pageUrl)
+                }
+                if (urlChanged || (isPlaying && !FloatingFxService.isServiceRunning)) {
                     runOnUiThread {
-                        if (!isFinishing && !isDestroyed) {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (urlChanged) {
+                            if (!etUrlBar.hasFocus()) {
+                                etUrlBar.setText(pageUrl)
+                            }
+                            renderActiveBookmark(pageUrl, FxRepository.getState().palette)
+                        }
+                        if (isPlaying && !FloatingFxService.isServiceRunning) {
                             FloatingFxService.startAudioKeepAlive(this@MainActivity)
                         }
                     }
@@ -1883,7 +1904,11 @@ class MainActivity : AppCompatActivity() {
 
         if (autoPlayTop && site.supportsAutoPlay) {
             pendingAutoPlayTopSite = site
-            pendingAutoPlayDeadlineMs = System.currentTimeMillis() + 15_000L
+            pendingAutoPlayDeadlineMs = System.currentTimeMillis() + 20_000L
+            webView.evaluateJavascript(
+                "(function(){ window.__URAINADA_USER_PAUSED__=false; window.__URAINADA_AUTOPLAY_RUNNING__=false; try{sessionStorage.setItem('__urainada_autonext_ts', String(Date.now()));}catch(e){} })();",
+                null
+            )
         } else {
             pendingAutoPlayTopSite = null
             pendingAutoPlayDeadlineMs = 0L
@@ -1995,29 +2020,48 @@ class MainActivity : AppCompatActivity() {
                   if (t >= 18) clearInterval(iv2);
                 }, 350);
               }
+              function isVisibleBox(node) {
+                if (!node) return false;
+                try {
+                  var r = node.getBoundingClientRect();
+                  if (r && (r.width > 4 || r.height > 4)) return true;
+                } catch (e) {}
+                return node.offsetParent !== null;
+              }
               function tryPlayTop() {
                 attempts++;
                 try {
                   if (siteKey === 'YT_MUSIC') {
+                    // 1. Primary "Putar / Play" CTA or play button on Top Result card or first song row
                     var playBtns = document.querySelectorAll(
-                      'ytmusic-card-shelf-renderer ytmusic-play-button-renderer, ytmusic-card-shelf-renderer #play-button, ytmusic-responsive-list-item-renderer ytmusic-play-button-renderer'
+                      'ytmusic-card-shelf-renderer yt-button-renderer button, ytmusic-card-shelf-renderer ytmusic-play-button-renderer, ytmusic-card-shelf-renderer #play-button, ytmusic-responsive-list-item-renderer ytmusic-play-button-renderer, ytmusic-responsive-list-item-renderer #play-button'
                     );
                     for (var i = 0; i < playBtns.length; i++) {
                       var b = playBtns[i];
-                      if (b && b.offsetParent !== null && !isAdContainer(b)) {
+                      if (!b || isAdContainer(b)) continue;
+                      if (b.tagName === 'BUTTON') {
+                        var lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.textContent || '')).toLowerCase();
+                        if (lbl.indexOf('putar') === -1 && lbl.indexOf('play') === -1) continue;
+                      }
+                      if (isVisibleBox(b)) {
                         b.click();
-                        var inner = b.querySelector('button, tp-yt-paper-icon-button, .icon');
+                        var inner = b.querySelector && b.querySelector('button, tp-yt-paper-icon-button, .icon');
                         if (inner) inner.click();
                         window.__URAINADA_AUTOPLAY_RUNNING__ = false;
+                        window.__URAINADA_USER_PAUSED__ = false;
                         kickSpaUnmute();
                         return true;
                       }
                     }
-                    var ymLinks = document.querySelectorAll('a[href*="watch?v="]');
+                    // 2. Fallback: first song title/watch link inside results
+                    var ymLinks = document.querySelectorAll(
+                      'ytmusic-card-shelf-renderer a[href*="watch?v="], ytmusic-responsive-list-item-renderer a[href*="watch?v="], a[href*="watch?v="]'
+                    );
                     for (var j = 0; j < ymLinks.length; j++) {
-                      if (!isAdContainer(ymLinks[j])) {
+                      if (!isAdContainer(ymLinks[j]) && isVisibleBox(ymLinks[j])) {
                         ymLinks[j].click();
                         window.__URAINADA_AUTOPLAY_RUNNING__ = false;
+                        window.__URAINADA_USER_PAUSED__ = false;
                         kickSpaUnmute();
                         return true;
                       }
@@ -2030,21 +2074,24 @@ class MainActivity : AppCompatActivity() {
                       var a = ytLinks[k];
                       if (a && a.href && !isAdContainer(a)) {
                         window.__URAINADA_AUTOPLAY_RUNNING__ = false;
+                        window.__URAINADA_USER_PAUSED__ = false;
+                        try { sessionStorage.setItem('__urainada_autonext_ts', String(Date.now())); } catch (e) {}
                         location.href = a.href;
                         return true;
                       }
                     }
                   } else if (siteKey === 'SOUNDCLOUD') {
-                    var scBtn = document.querySelector('.sc-button-play, button[aria-label*="Play"], a.soundTitle__title');
+                    var scBtn = document.querySelector('.sc-button-play, button[aria-label*="Play" i], a.soundTitle__title');
                     if (scBtn) {
                       scBtn.click();
                       window.__URAINADA_AUTOPLAY_RUNNING__ = false;
+                      window.__URAINADA_USER_PAUSED__ = false;
                       kickSpaUnmute();
                       return true;
                     }
                   }
                 } catch (e) {}
-                if (attempts >= 24) {
+                if (attempts >= 32) {
                   window.__URAINADA_AUTOPLAY_RUNNING__ = false;
                   return true;
                 }
@@ -2136,9 +2183,12 @@ class MainActivity : AppCompatActivity() {
             is WebMediaCommand.Next -> """
                 (function(){
                   window.__URAINADA_USER_PAUSED__ = false;
-                  window.__URAINADA_AUTONEXT_UNTIL__ = Date.now() + 18000;
-                  window.__URAINADA_FORCE_UNMUTE_UNTIL__ = Date.now() + 7000;
-                  var sels = ['.next-button', 'tp-yt-paper-icon-button.next-button', '.ytp-next-button', '.ytp-autonav-endscreen-upnext-play-button', 'button[aria-label*="Next"]', 'button[aria-label*="Berikutnya"]', '[data-testid="control-button-skip-forward"]', '.skipControl__next'];
+                  window.__URAINADA_AUTONEXT_UNTIL__ = Date.now() + 20000;
+                  window.__URAINADA_FORCE_UNMUTE_UNTIL__ = Date.now() + 8000;
+                  if (typeof window.__URAINADA_SKIP_NEXT__ === 'function') {
+                    if (window.__URAINADA_SKIP_NEXT__(true)) return;
+                  }
+                  var sels = ['.next-button', 'tp-yt-paper-icon-button.next-button', '.ytp-next-button', '.ytp-autonav-endscreen-upnext-play-button', '.ytm-autonav-play-button', 'button[aria-label*="next video" i]', 'button[aria-label*="video berikutnya" i]', 'button[aria-label*="lagu berikutnya" i]', '[data-testid="control-button-skip-forward"]', '.skipControl__next'];
                   for (var i = 0; i < sels.length; i++) {
                     var b = document.querySelector(sels[i]);
                     if (b && !b.disabled) { b.click(); return; }
@@ -2153,11 +2203,11 @@ class MainActivity : AppCompatActivity() {
             is WebMediaCommand.Previous -> """
                 (function(){
                   window.__URAINADA_USER_PAUSED__ = false;
-                  window.__URAINADA_AUTONEXT_UNTIL__ = Date.now() + 18000;
-                  window.__URAINADA_FORCE_UNMUTE_UNTIL__ = Date.now() + 7000;
+                  window.__URAINADA_AUTONEXT_UNTIL__ = Date.now() + 20000;
+                  window.__URAINADA_FORCE_UNMUTE_UNTIL__ = Date.now() + 8000;
                   var el = window.__URAINADA_ACTIVE_EL__ || document.querySelector('video, audio');
                   if (el && el.currentTime > 4) { el.currentTime = 0; if (window.__URAINADA_REPORT_MEDIA__) window.__URAINADA_REPORT_MEDIA__(true); return; }
-                  var sels = ['.previous-button', 'tp-yt-paper-icon-button.previous-button', '.ytp-prev-button', 'button[aria-label*="Previous"]', 'button[aria-label*="Sebelumnya"]', '[data-testid="control-button-skip-back"]', '.skipControl__previous'];
+                  var sels = ['.previous-button', 'tp-yt-paper-icon-button.previous-button', '.ytp-prev-button', 'button[aria-label*="previous" i]', 'button[aria-label*="sebelumnya" i]', '[data-testid="control-button-skip-back"]', '.skipControl__previous'];
                   for (var i = 0; i < sels.length; i++) {
                     var b = document.querySelector(sels[i]);
                     if (b && !b.disabled) { b.click(); return; }
@@ -2308,6 +2358,21 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            // Eliminate Android WebView's giant grey Play-circle default video poster during video/ad transitions
+            override fun getDefaultVideoPoster(): Bitmap = darkVideoPoster
+
+            // Auto-confirm beforeunload so YT Music / YouTube never blocks Quick Search or background navigation
+            // with the "Konfirmasi Navigasi / Yakin ingin menavigasi dari halaman ini?" dialog
+            override fun onJsBeforeUnload(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?
+            ): Boolean {
+                result?.confirm()
+                return true
+            }
+
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 webProgress.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
                 webProgress.progress = newProgress
@@ -2514,8 +2579,13 @@ class MainActivity : AppCompatActivity() {
         BrowserMediaBridge.updateBrowserUrl(normalized)
         etUrlBar.setText(normalized)
         renderActiveBookmark(normalized, FxRepository.getState().palette)
+        val st = FxRepository.getState()
+        if (st.backgroundPlay) {
+            webView.onResume()
+            webView.resumeTimers()
+        }
         webView.loadUrl(normalized)
-        if (FxRepository.getState().backgroundPlay || FxRepository.getState().enabled) {
+        if (st.backgroundPlay || (st.enabled && st.hasAnyFx())) {
             FloatingFxService.startAudioKeepAlive(this)
         }
     }
@@ -2591,6 +2661,17 @@ class MainActivity : AppCompatActivity() {
               var cfg = { active: $active, rate: $rate, preserve: $preserve, bgKeep: $bgKeep };
               window.__URAINADA_APK_CFG__ = cfg;
 
+              // Resume auto-play & sound seamlessly after a full-page auto-next / Quick Search navigation
+              try {
+                var anTs = parseInt(sessionStorage.getItem('__urainada_autonext_ts') || '0', 10);
+                if (anTs && (Date.now() - anTs) < 22000) {
+                  sessionStorage.removeItem('__urainada_autonext_ts');
+                  window.__URAINADA_USER_PAUSED__ = false;
+                  window.__URAINADA_AUTONEXT_UNTIL__ = Date.now() + 18000;
+                  window.__URAINADA_FORCE_UNMUTE_UNTIL__ = Date.now() + 10000;
+                }
+              } catch (e) {}
+
               if (!window.__URAINADA_TAP_TRACKED__) {
                 window.__URAINADA_TAP_TRACKED__ = true;
                 window.__URAINADA_LAST_TAP__ = 0;
@@ -2645,45 +2726,225 @@ class MainActivity : AppCompatActivity() {
                 return !!(p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting')));
               }
 
+              function isAtTrackEnd(el) {
+                if (!el) return false;
+                if (el.ended) return true;
+                return !!(el.paused && isFinite(el.duration) && el.duration > 8 && el.currentTime >= el.duration - 0.55);
+              }
+
+              function getCurrentYtVideoId() {
+                try {
+                  var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                  if (p && typeof p.getVideoData === 'function') {
+                    var vd = p.getVideoData();
+                    if (vd && vd.video_id) return String(vd.video_id);
+                  }
+                  var qv = new URLSearchParams(location.search).get('v');
+                  if (qv) return qv;
+                } catch (e) {}
+                return '';
+              }
+
+              function extractWatchVid(href) {
+                if (!href) return '';
+                var m = String(href).match(/[?&]v=([A-Za-z0-9_-]{11})/);
+                return m && m[1] ? m[1] : '';
+              }
+
+              function isPromotedNode(node) {
+                return !!(node && node.closest && node.closest('ytm-promoted-video-renderer, ytm-promoted-sparkles-web-renderer, ytd-ad-slot-renderer, ytd-promoted-sparkles-web-renderer'));
+              }
+
+              function clickSafeNextButton() {
+                var directSels = [
+                  '.ytp-autonav-endscreen-upnext-play-button',
+                  '.ytm-autonav-play-button',
+                  '.autonav-endscreen-upnext-play-button',
+                  'ytmusic-player-bar .next-button',
+                  '.next-button',
+                  'tp-yt-paper-icon-button.next-button',
+                  '.ytp-next-button',
+                  '[data-testid="control-button-skip-forward"]',
+                  '.skipControl__next'
+                ];
+                for (var i = 0; i < directSels.length; i++) {
+                  var btn = document.querySelector(directSels[i]);
+                  if (btn && !btn.disabled && typeof btn.click === 'function') {
+                    btn.click();
+                    return true;
+                  }
+                }
+                var allBtns = document.querySelectorAll('button[aria-label], [role="button"][aria-label]');
+                for (var j = 0; j < allBtns.length; j++) {
+                  var b = allBtns[j];
+                  if (!b || b.disabled) continue;
+                  var lbl = String(b.getAttribute('aria-label') || '').toLowerCase().trim();
+                  if (!lbl) continue;
+                  if (/antrean|queue|tambahkan|\badd\b|simpan|\bsave\b|bagikan|share|lainnya|more|subscribe/.test(lbl)) continue;
+                  if (lbl === 'next' || lbl === 'berikutnya' ||
+                      lbl.indexOf('next video') !== -1 || lbl.indexOf('next track') !== -1 ||
+                      lbl.indexOf('video berikutnya') !== -1 || lbl.indexOf('lagu berikutnya') !== -1 ||
+                      lbl.indexOf('putar berikutnya') !== -1 || lbl.indexOf('skip forward') !== -1) {
+                    b.click();
+                    return true;
+                  }
+                }
+                return false;
+              }
+
+              function findNextWatchLink() {
+                var host = (location.hostname || '').toLowerCase();
+                if (host.indexOf('youtube.com') === -1 && host !== 'youtu.be') return null;
+                var curVid = getCurrentYtVideoId();
+                var played = window.__URAINADA_PLAYED_VIDS__ || {};
+
+                // 1. Exact next item in active Mix / Playlist DOM (prevents jumping back to track #1)
+                var plLinks = document.querySelectorAll(
+                  'ytm-playlist-panel-renderer a[href*="/watch?v="], ytd-playlist-panel-renderer a[href*="/watch?v="], #playlist-items a[href*="/watch?v="]'
+                );
+                if (plLinks.length > 1) {
+                  var curIdx = -1;
+                  for (var p = 0; p < plLinks.length; p++) {
+                    if (extractWatchVid(plLinks[p].href) === curVid) { curIdx = p; break; }
+                  }
+                  if (curIdx >= 0) {
+                    for (var n = curIdx + 1; n < plLinks.length; n++) {
+                      var nv = extractWatchVid(plLinks[n].href);
+                      if (nv && nv !== curVid) return plLinks[n];
+                    }
+                  }
+                }
+
+                // 2. Up-Next / Autoplay / Related cards (prefer unplayed tracks so it never ping-pongs A <-> B)
+                var groups = [
+                  'ytm-playlist-panel-video-renderer[selected] ~ ytm-playlist-panel-video-renderer a[href*="/watch?v="]',
+                  'ytd-playlist-panel-video-renderer[selected] ~ ytd-playlist-panel-video-renderer a[href*="/watch?v="]',
+                  'ytm-autonav-bar-renderer a[href*="/watch?v="]',
+                  'ytd-compact-autoplay-renderer a[href*="/watch?v="]',
+                  'ytm-compact-autoplay-renderer a[href*="/watch?v="]',
+                  'ytm-video-with-context-renderer a[href*="/watch?v="]',
+                  'ytm-compact-video-renderer a[href*="/watch?v="]',
+                  'ytd-compact-video-renderer a[href*="/watch?v="]'
+                ];
+                var fallbackLink = null;
+                for (var g = 0; g < groups.length; g++) {
+                  var links = document.querySelectorAll(groups[g]);
+                  for (var k = 0; k < links.length; k++) {
+                    var a = links[k];
+                    if (!a || !a.href || isPromotedNode(a)) continue;
+                    var vid = extractWatchVid(a.href);
+                    if (!vid || vid === curVid) continue;
+                    if (!played[vid]) return a;
+                    if (!fallbackLink) fallbackLink = a;
+                  }
+                }
+                return fallbackLink;
+              }
+
+              window.__URAINADA_SKIP_NEXT__ = function(allowDirectNav) {
+                try {
+                  if (clickSafeNextButton()) return true;
+                  var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                  if (p) {
+                    if (typeof p.getPlaylist === 'function' && typeof p.getPlaylistIndex === 'function' && typeof p.playVideoAt === 'function') {
+                      var pl = p.getPlaylist();
+                      var idx = p.getPlaylistIndex();
+                      if (pl && pl.length > 0 && idx >= 0 && idx + 1 < pl.length) {
+                        p.playVideoAt(idx + 1);
+                        return true;
+                      }
+                    }
+                    if (typeof p.nextVideo === 'function') {
+                      var beforeVid = getCurrentYtVideoId();
+                      p.nextVideo();
+                      if (!allowDirectNav) return true;
+                      if (getCurrentYtVideoId() !== beforeVid) return true;
+                    }
+                  }
+                  if (allowDirectNav) {
+                    var nextA = findNextWatchLink();
+                    if (nextA && nextA.href) {
+                      try { sessionStorage.setItem('__urainada_autonext_ts', String(Date.now())); } catch (e) {}
+                      nextA.click();
+                      setTimeout(function() {
+                        if (getCurrentYtVideoId() === extractWatchVid(location.href) && nextA.href && location.href !== nextA.href) {
+                          location.href = nextA.href;
+                        }
+                      }, 900);
+                      return true;
+                    }
+                  }
+                } catch (e) {}
+                return false;
+              };
+
               function tryAutoAdvanceEnded(el) {
                 try {
                   var c = window.__URAINADA_APK_CFG__;
                   if (!c || !c.bgKeep || window.__URAINADA_USER_PAUSED__) return;
                   if (window.__URAINADA_LOOP_ONE__) {
                     el.loop = true;
-                    el.currentTime = 0;
+                    try { el.currentTime = 0; } catch (e) {}
                     el.play().catch(function(){});
                     return;
                   }
                   if (isAdShowing()) return;
                   var now = Date.now();
                   var endedAt = window.__URAINADA_ENDED_AT__ || 0;
-                  if (!endedAt || (now - endedAt) < 2600 || now > (window.__URAINADA_AUTONEXT_UNTIL__ || 0)) return;
-                  var key = (el.currentSrc || el.src || '') + '|' + location.href;
-                  if (window.__URAINADA_AUTONEXT_KICKED__ === key) return;
-                  window.__URAINADA_AUTONEXT_KICKED__ = key;
-                  window.__URAINADA_FORCE_UNMUTE_UNTIL__ = now + 7000;
-
-                  // Prefer YouTube up-next endscreen / playlist next button so background Mix never stalls
-                  var nextSels = [
-                    '.ytp-autonav-endscreen-upnext-play-button',
-                    'ytmusic-player-bar .next-button',
-                    '.next-button',
-                    'tp-yt-paper-icon-button.next-button',
-                    '.ytp-next-button',
-                    'button[aria-label*="Next"]',
-                    'button[aria-label*="Berikutnya"]'
-                  ];
-                  for (var i = 0; i < nextSels.length; i++) {
-                    var btn = document.querySelector(nextSels[i]);
-                    if (btn && !btn.disabled && typeof btn.click === 'function') {
-                      btn.click();
-                      return;
-                    }
+                  if (!endedAt || now > (window.__URAINADA_AUTONEXT_UNTIL__ || 0)) return;
+                  var elapsed = now - endedAt;
+                  var key = getCurrentYtVideoId() || (el.currentSrc || el.src || '') + '|' + location.href;
+                  if (window.__URAINADA_AUTONEXT_KEY__ !== key) {
+                    window.__URAINADA_AUTONEXT_KEY__ = key;
+                    window.__URAINADA_AUTONEXT_STAGE__ = 0;
                   }
-                  var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
-                  if (p && typeof p.nextVideo === 'function') {
-                    p.nextVideo();
+                  var stage = window.__URAINADA_AUTONEXT_STAGE__ || 0;
+
+                  // Stage 1 (1.5s): Try native player Next / Up-Next button + playlist API
+                  if (stage < 1 && elapsed >= 1500) {
+                    window.__URAINADA_AUTONEXT_STAGE__ = 1;
+                    window.__URAINADA_FORCE_UNMUTE_UNTIL__ = now + 8000;
+                    if (!clickSafeNextButton()) {
+                      var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                      if (p) {
+                        var jumped = false;
+                        if (typeof p.getPlaylist === 'function' && typeof p.getPlaylistIndex === 'function' && typeof p.playVideoAt === 'function') {
+                          var pl = p.getPlaylist();
+                          var idx = p.getPlaylistIndex();
+                          if (pl && pl.length > 0 && idx >= 0 && idx + 1 < pl.length) {
+                            p.playVideoAt(idx + 1);
+                            jumped = true;
+                          }
+                        }
+                        if (!jumped && typeof p.nextVideo === 'function') {
+                          p.nextVideo();
+                        }
+                      }
+                    }
+                    return;
+                  }
+
+                  // Stage 2 (3.4s): If still stuck on ended track, SPA-click the real Mix/Up-Next watch link
+                  if (stage < 2 && elapsed >= 3400) {
+                    window.__URAINADA_AUTONEXT_STAGE__ = 2;
+                    window.__URAINADA_FORCE_UNMUTE_UNTIL__ = now + 9000;
+                    var link2 = findNextWatchLink();
+                    if (link2) {
+                      try { sessionStorage.setItem('__urainada_autonext_ts', String(now)); } catch (e) {}
+                      link2.click();
+                    }
+                    return;
+                  }
+
+                  // Stage 3 (5.6s): Hard-navigate to next watch URL so locked-screen playback never stays dead
+                  if (stage < 3 && elapsed >= 5600) {
+                    window.__URAINADA_AUTONEXT_STAGE__ = 3;
+                    window.__URAINADA_FORCE_UNMUTE_UNTIL__ = now + 10000;
+                    var link3 = findNextWatchLink();
+                    if (link3 && link3.href) {
+                      try { sessionStorage.setItem('__urainada_autonext_ts', String(now)); } catch (e) {}
+                      location.href = link3.href;
+                    }
                   }
                 } catch (e) {}
               }
@@ -2694,8 +2955,13 @@ class MainActivity : AppCompatActivity() {
                   if (!el || !c || !c.bgKeep || window.__URAINADA_USER_PAUSED__) return;
                   var now = Date.now();
                   var inWindow = now < (window.__URAINADA_AUTONEXT_UNTIL__ || 0) || now < (window.__URAINADA_BG_UNTIL__ || 0);
-                  if (inWindow && el.paused && !el.ended && el.readyState >= 1) {
+                  if (inWindow && el.paused && !isAtTrackEnd(el) && el.readyState >= 1) {
                     el.__urainadaShouldPlay = true;
+                    if (!isAdShowing() && (window.__URAINADA_FORCE_UNMUTE_UNTIL__ || 0) > now) {
+                      el.defaultMuted = false;
+                      if (el.muted) el.muted = false;
+                      if (el.volume < 0.05) el.volume = 1.0;
+                    }
                     el.play().catch(function(){});
                     var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
                     if (p && typeof p.playVideo === 'function' && !isAdShowing()) {
@@ -2714,8 +2980,14 @@ class MainActivity : AppCompatActivity() {
                   if (!isAdShowing()) {
                     window.__URAINADA_USER_PAUSED__ = false;
                     window.__URAINADA_ENDED_AT__ = 0;
-                    window.__URAINADA_AUTONEXT_KICKED__ = '';
+                    window.__URAINADA_AUTONEXT_STAGE__ = 0;
+                    window.__URAINADA_AUTONEXT_KEY__ = '';
                     el.__urainadaShouldPlay = true;
+                    var pv = getCurrentYtVideoId();
+                    if (pv) {
+                      if (!window.__URAINADA_PLAYED_VIDS__) window.__URAINADA_PLAYED_VIDS__ = {};
+                      window.__URAINADA_PLAYED_VIDS__[pv] = Date.now();
+                    }
                   }
                   applyToEl(el);
                 };
@@ -2740,14 +3012,15 @@ class MainActivity : AppCompatActivity() {
                     return;
                   }
                   if (c && c.bgKeep && !window.__URAINADA_USER_PAUSED__) {
-                    // Keep background auto-next alive for 20s so Mix/Playlist transitions smoothly when screen is off
+                    // Open 24s escalating auto-next window so Mix/Playlist transitions smoothly even when screen is off
                     el.__urainadaShouldPlay = true;
-                    window.__URAINADA_AUTONEXT_UNTIL__ = Date.now() + 20000;
+                    window.__URAINADA_AUTONEXT_UNTIL__ = Date.now() + 24000;
                     window.__URAINADA_ENDED_AT__ = Date.now();
+                    window.__URAINADA_AUTONEXT_STAGE__ = 0;
                     setTimeout(function() {
-                      if (el.ended) tryAutoAdvanceEnded(el);
+                      if (isAtTrackEnd(el)) tryAutoAdvanceEnded(el);
                       else maybeResumeAutoNext(el);
-                    }, 2800);
+                    }, 1600);
                   } else {
                     el.__urainadaShouldPlay = false;
                   }
@@ -3137,8 +3410,16 @@ class MainActivity : AppCompatActivity() {
                   }
                   hookEl(el);
                   applyToEl(el);
-                  if (el.ended) tryAutoAdvanceEnded(el);
-                  else maybeResumeAutoNext(el);
+                  if (isAtTrackEnd(el)) {
+                    var cEnd = window.__URAINADA_APK_CFG__;
+                    if (cEnd && cEnd.bgKeep && !window.__URAINADA_USER_PAUSED__ && !isAdShowing() && !window.__URAINADA_ENDED_AT__) {
+                      window.__URAINADA_ENDED_AT__ = Date.now();
+                      window.__URAINADA_AUTONEXT_UNTIL__ = Date.now() + 24000;
+                    }
+                    tryAutoAdvanceEnded(el);
+                  } else {
+                    maybeResumeAutoNext(el);
+                  }
                 }
                 dismissYouTubeAutoMute();
                 window.__URAINADA_REPORT_MEDIA__(false);
