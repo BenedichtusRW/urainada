@@ -20,4 +20,4 @@ Aplikasi Android Native Kotlin (minSdk 28 / Android 9+, targetSdk 35 / Android 1
 
 ## Cloud Build (0 MB SDK Lokal)
 
-Setiap push ke `main` pada folder `android-app/` otomatis membangun kedua APK (`UraiNada-Lite-v1.3.0.apk` & `UraiNada-Pro-v1.3.0.apk`) via GitHub Actions (`.github/workflows/build-apk.yml`) dan mempublikasikannya ke GitHub Release `android-latest`.
+Setiap push ke `main` pada folder `android-app/` otomatis membaca `versionName` dari `build.gradle.kts`, membangun kedua APK (`UraiNada-Lite-vX.Y.Z.apk` & `UraiNada-Pro-vX.Y.Z.apk`) via GitHub Actions (`.github/workflows/build-apk.yml`), dan menerbitkan kartu rilis versi baru (`vX.Y.Z`, bertanda `Latest`) sekaligus menyinkronkan alias `android-latest`.

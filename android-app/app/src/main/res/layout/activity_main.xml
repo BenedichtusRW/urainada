@@ -695,12 +695,13 @@
             android:layout_height="1dp"
             android:background="@color/obsidian_border" />
 
-        <!-- Hybrid Adaptive Navigation: Bottom Bar in Portrait <-> Left Rail (58dp) in Landscape -->
+        <!-- Hybrid Adaptive Navigation: Material 3 Pill Bottom Bar (Portrait) <-> Left Rail 58dp (Landscape) -->
         <LinearLayout
             android:id="@+id/bottomNavBar"
             android:layout_width="match_parent"
             android:layout_height="56dp"
             android:background="@color/obsidian_panel"
+            android:clipChildren="false"
             android:gravity="center"
             android:orientation="horizontal"
             android:paddingHorizontal="6dp">
@@ -712,22 +713,29 @@
                 android:layout_height="match_parent"
                 android:layout_weight="1"
                 android:clickable="true"
+                android:clipChildren="false"
                 android:focusable="true"
                 android:gravity="center"
                 android:orientation="vertical">
 
-                <View
-                    android:id="@+id/navIndicatorBrowser"
-                    android:layout_width="26dp"
-                    android:layout_height="3dp"
-                    android:layout_marginBottom="4dp" />
+                <FrameLayout
+                    android:layout_width="46dp"
+                    android:layout_height="28dp"
+                    android:clipChildren="false">
 
-                <ImageView
-                    android:id="@+id/ivNavBrowser"
-                    android:layout_width="20dp"
-                    android:layout_height="20dp"
-                    android:contentDescription="Browser"
-                    android:src="@drawable/ic_nav_browser" />
+                    <View
+                        android:id="@+id/navPillBrowser"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent" />
+
+                    <ImageView
+                        android:id="@+id/ivNavBrowser"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="Browser"
+                        android:src="@drawable/ic_nav_browser" />
+                </FrameLayout>
 
                 <TextView
                     android:id="@+id/tvNavBrowser"
@@ -748,22 +756,29 @@
                 android:layout_height="match_parent"
                 android:layout_weight="1"
                 android:clickable="true"
+                android:clipChildren="false"
                 android:focusable="true"
                 android:gravity="center"
                 android:orientation="vertical">
 
-                <View
-                    android:id="@+id/navIndicatorFx"
-                    android:layout_width="26dp"
-                    android:layout_height="3dp"
-                    android:layout_marginBottom="4dp" />
+                <FrameLayout
+                    android:layout_width="46dp"
+                    android:layout_height="28dp"
+                    android:clipChildren="false">
 
-                <ImageView
-                    android:id="@+id/ivNavFx"
-                    android:layout_width="20dp"
-                    android:layout_height="20dp"
-                    android:contentDescription="Efek Audio"
-                    android:src="@drawable/ic_nav_fx" />
+                    <View
+                        android:id="@+id/navPillFx"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent" />
+
+                    <ImageView
+                        android:id="@+id/ivNavFx"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="Efek Audio"
+                        android:src="@drawable/ic_nav_fx" />
+                </FrameLayout>
 
                 <TextView
                     android:id="@+id/tvNavFx"
@@ -784,23 +799,30 @@
                 android:layout_height="match_parent"
                 android:layout_weight="1"
                 android:clickable="true"
+                android:clipChildren="false"
                 android:focusable="true"
                 android:gravity="center"
                 android:orientation="vertical"
                 android:visibility="gone">
 
-                <View
-                    android:id="@+id/navIndicatorDownloads"
-                    android:layout_width="26dp"
-                    android:layout_height="3dp"
-                    android:layout_marginBottom="4dp" />
+                <FrameLayout
+                    android:layout_width="46dp"
+                    android:layout_height="28dp"
+                    android:clipChildren="false">
 
-                <ImageView
-                    android:id="@+id/ivNavDownloads"
-                    android:layout_width="20dp"
-                    android:layout_height="20dp"
-                    android:contentDescription="Unduhan"
-                    android:src="@drawable/ic_nav_downloads" />
+                    <View
+                        android:id="@+id/navPillDownloads"
+                        android:layout_width="match_parent"
+                        android:layout_height="match_parent" />
+
+                    <ImageView
+                        android:id="@+id/ivNavDownloads"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_gravity="center"
+                        android:contentDescription="Unduhan"
+                        android:src="@drawable/ic_nav_downloads" />
+                </FrameLayout>
 
                 <TextView
                     android:id="@+id/tvNavDownloads"

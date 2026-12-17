@@ -23,6 +23,8 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.URLUtil
@@ -99,9 +101,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var navBrowser: View
     private lateinit var navFx: View
     private lateinit var navDownloads: View
-    private lateinit var navIndicatorBrowser: View
-    private lateinit var navIndicatorFx: View
-    private lateinit var navIndicatorDownloads: View
+    private lateinit var navPillBrowser: View
+    private lateinit var navPillFx: View
+    private lateinit var navPillDownloads: View
     private lateinit var ivNavBrowser: ImageView
     private lateinit var ivNavFx: ImageView
     private lateinit var ivNavDownloads: ImageView
@@ -270,7 +272,7 @@ class MainActivity : AppCompatActivity() {
         applyOrientation(initial.landscapeMode)
         applyResponsiveLayout(initial.landscapeMode || isCurrentScreenLandscape())
         renderState(initial)
-        selectTab(0)
+        selectTab(0, animate = false)
 
         if (initial.enabled || initial.backgroundPlay) {
             FloatingFxService.startAudioKeepAlive(this)
@@ -519,9 +521,9 @@ class MainActivity : AppCompatActivity() {
         navBrowser = findViewById(R.id.navBrowser)
         navFx = findViewById(R.id.navFx)
         navDownloads = findViewById(R.id.navDownloads)
-        navIndicatorBrowser = findViewById(R.id.navIndicatorBrowser)
-        navIndicatorFx = findViewById(R.id.navIndicatorFx)
-        navIndicatorDownloads = findViewById(R.id.navIndicatorDownloads)
+        navPillBrowser = findViewById(R.id.navPillBrowser)
+        navPillFx = findViewById(R.id.navPillFx)
+        navPillDownloads = findViewById(R.id.navPillDownloads)
         ivNavBrowser = findViewById(R.id.ivNavBrowser)
         ivNavFx = findViewById(R.id.ivNavFx)
         ivNavDownloads = findViewById(R.id.ivNavDownloads)
@@ -1340,12 +1342,55 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun selectTab(index: Int) {
+    private fun selectTab(index: Int, animate: Boolean = true) {
         val safeIndex = if (index == 2 && !downloader.isAvailable) 0 else index
+        val previousTab = activeTab
+        val tabChanged = safeIndex != previousTab
         activeTab = safeIndex
-        panelBrowserTab.visibility = if (safeIndex == 0) View.VISIBLE else View.GONE
-        panelFxTab.visibility = if (safeIndex == 1) View.VISIBLE else View.GONE
-        panelDownloadsTab.visibility = if (safeIndex == 2 && downloader.isAvailable) View.VISIBLE else View.GONE
+
+        val allPanels = listOf(panelBrowserTab, panelFxTab, panelDownloadsTab)
+        val targetPanel = when (safeIndex) {
+            1 -> panelFxTab
+            2 -> if (downloader.isAvailable) panelDownloadsTab else panelBrowserTab
+            else -> panelBrowserTab
+        }
+
+        for (p in allPanels) {
+            p.animate().cancel()
+            if (p != targetPanel) {
+                p.visibility = View.GONE
+                p.alpha = 1f
+                p.translationX = 0f
+                p.translationY = 0f
+            }
+        }
+
+        targetPanel.visibility = View.VISIBLE
+        if (animate && tabChanged) {
+            val dir = if (safeIndex > previousTab) 1f else -1f
+            val offset = dp(14).toFloat() * dir
+            val isLand = lastNavLandscape ?: isCurrentScreenLandscape()
+            targetPanel.alpha = 0f
+            if (isLand) {
+                targetPanel.translationX = 0f
+                targetPanel.translationY = offset
+            } else {
+                targetPanel.translationX = offset
+                targetPanel.translationY = 0f
+            }
+            targetPanel.animate()
+                .alpha(1f)
+                .translationX(0f)
+                .translationY(0f)
+                .setDuration(180L)
+                .setInterpolator(DecelerateInterpolator(1.6f))
+                .start()
+        } else {
+            targetPanel.alpha = 1f
+            targetPanel.translationX = 0f
+            targetPanel.translationY = 0f
+        }
+
         if (safeIndex == 0 && !browserLoadedOnce) {
             loadUrlInBrowser(URL_YT_MUSIC)
         }
@@ -1353,7 +1398,7 @@ class MainActivity : AppCompatActivity() {
             renderDownloadHistory()
         }
         val pal = FxRepository.getState().palette
-        renderBottomNav(pal)
+        renderBottomNav(pal, animateSelection = animate && tabChanged)
         renderBrowserChromeToggle(pal)
     }
 
@@ -1367,25 +1412,55 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderBottomNav(pal: PaletteTheme) {
+    private fun renderBottomNav(pal: PaletteTheme, animateSelection: Boolean = false) {
         val muted = Color.parseColor("#8A93A4")
-        val transparent = Color.TRANSPARENT
 
-        fun styleItem(ind: View, iv: ImageView, tv: TextView, selected: Boolean) {
-            ind.background = if (selected) {
-                makePillBg(pal.accentColor, pal.accentColor, 4)
-            } else {
-                makePillBg(transparent, transparent, 4)
-            }
+        fun styleItem(pill: View, iv: ImageView, tv: TextView, selected: Boolean) {
+            pill.animate().cancel()
+            iv.animate().cancel()
             val color = if (selected) pal.accentTextColor else muted
             iv.imageTintList = ColorStateList.valueOf(color)
             tv.setTextColor(color)
+
+            if (selected) {
+                pill.background = makePillBg(pal.accentSoftColor, Color.TRANSPARENT, 14)
+                if (animateSelection) {
+                    pill.scaleX = 0.52f
+                    pill.alpha = 0f
+                    pill.animate()
+                        .scaleX(1f)
+                        .alpha(1f)
+                        .setDuration(180L)
+                        .setInterpolator(DecelerateInterpolator(1.6f))
+                        .start()
+
+                    iv.scaleX = 0.88f
+                    iv.scaleY = 0.88f
+                    iv.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(200L)
+                        .setInterpolator(OvershootInterpolator(2.0f))
+                        .start()
+                } else {
+                    pill.scaleX = 1f
+                    pill.alpha = 1f
+                    iv.scaleX = 1f
+                    iv.scaleY = 1f
+                }
+            } else {
+                pill.background = null
+                pill.scaleX = 1f
+                pill.alpha = 0f
+                iv.scaleX = 1f
+                iv.scaleY = 1f
+            }
         }
 
-        styleItem(navIndicatorBrowser, ivNavBrowser, tvNavBrowser, activeTab == 0)
-        styleItem(navIndicatorFx, ivNavFx, tvNavFx, activeTab == 1)
+        styleItem(navPillBrowser, ivNavBrowser, tvNavBrowser, activeTab == 0)
+        styleItem(navPillFx, ivNavFx, tvNavFx, activeTab == 1)
         if (downloader.isAvailable) {
-            styleItem(navIndicatorDownloads, ivNavDownloads, tvNavDownloads, activeTab == 2)
+            styleItem(navPillDownloads, ivNavDownloads, tvNavDownloads, activeTab == 2)
         }
     }
 

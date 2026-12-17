@@ -51,8 +51,16 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle -p android-app assembleLiteRelease assembleProRelease --no-daemon
 
-      - name: Prepare named Lite & Pro APKs
+      - name: Read app version & prepare named Lite & Pro APKs
         run: |
+          VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' android-app/app/build.gradle.kts | head -n 1)
+          if [ -z "$VER" ]; then
+            echo "Failed to read versionName from build.gradle.kts"
+            exit 1
+          fi
+          echo "APP_VERSION=$VER" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=v$VER" >> "$GITHUB_ENV"
+
           LITE_SRC="android-app/app/build/outputs/apk/lite/release/app-lite-release.apk"
           if [ ! -f "$LITE_SRC" ]; then
             LITE_SRC=$(find android-app/app/build/outputs/apk/lite/release -name "*.apk" | head -n 1)
@@ -61,43 +69,66 @@ jobs:
           if [ ! -f "$PRO_SRC" ]; then
             PRO_SRC=$(find android-app/app/build/outputs/apk/pro/release -name "*.apk" | head -n 1)
           fi
-          cp "$LITE_SRC" "UraiNada-Lite-v1.3.0.apk"
-          cp "$PRO_SRC" "UraiNada-Pro-v1.3.0.apk"
-          ls -lh "UraiNada-Lite-v1.3.0.apk" "UraiNada-Pro-v1.3.0.apk"
+          cp "$LITE_SRC" "UraiNada-Lite-v${VER}.apk"
+          cp "$PRO_SRC" "UraiNada-Pro-v${VER}.apk"
+          ls -lh "UraiNada-Lite-v${VER}.apk" "UraiNada-Pro-v${VER}.apk"
 
       - name: Upload APK build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: UraiNada-Android-APKs
           path: |
-            UraiNada-Lite-v1.3.0.apk
-            UraiNada-Pro-v1.3.0.apk
+            UraiNada-Lite-v*.apk
+            UraiNada-Pro-v*.apk
           retention-days: 30
 
-      - name: Publish Lite & Pro APKs to GitHub Release (android-latest)
+      - name: Publish Versioned Release (Latest) & sync android-latest alias
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          LITE_APK="UraiNada-Lite-v${APP_VERSION}.apk"
+          PRO_APK="UraiNada-Pro-v${APP_VERSION}.apk"
+
           cat <<'EOF' > release_notes.md
-          Rilis resmi Android Native Kotlin UraiNada v1.3.0 (100% Lokal di HP, Rp 0 Server):
+          Rilis resmi Android Native Kotlin UraiNada v__VER__ (100% Lokal di HP, Rp 0 Server):
 
-          - **Desain Baru Hybrid Adaptif + Splash Screen Animasi `U -> n` Native (Lite & Pro, 0 Duplikat):**
-            1. **Animasi Splash Screen Native 60-120fps:** port 1:1 animasi garis logo `U -> n` dari website `urainada.bened.web.id` (dengan transisi gelap mulus Android 12+ tanpa kedip ikon ganda).
-            2. **Navigasi Adaptif:** Bar Bawah 1-jempol di Portrait (`Browser` | `Efek` di Lite; `Browser` | `Efek` | `Unduhan` di Pro) yang otomatis berubah jadi **Rail Kiri Ramping (`58dp`)** di Mode Landscape agar video & kontrol 2-kolom dapat tinggi layar penuh.
-            3. **Tombol Unduh Bulat Mengambang (FAB) di Kanan Bawah Browser (Khusus Pro):** 100% fokus Audio (`MP3 48k-320k / M4A / OGG / WAV / FLAC`), Video (`MP4/MOV/MKV/WEBM 144p-1080p HD`), Render Efek UraiNada, dan Stream HTML5 — tetap tampil saat mode Layar Penuh.
-            4. **Header Bersih & 1 Pintu `Setelan` (Roda Gigi):** tombol `Aktif/Mati` & `Panel` (Panel Mengambang dengan mark `U-n` mulus tanpa kotak ganda) selalu siap di atas; seluruh pengaturan terpusat rapi di `Setelan`.
-          - **Perbaikan Kritis v1.3.0:**
-            1. **Fix Crash `yt-dlp` R8 (`Mesin belum siap: Error`):** aturan ProGuard penuh untuk `org.apache.commons.compress.**`, `commons.io.**`, `keep.xml`, plus pengaman `Throwable` anti force-close di seluruh jalur unduhan Pro.
-            2. **Fix DSP Audio & Panel Mengambang (Lite & Pro):** menambahkan efek ruang 3D *Insert* (`Virtualizer`), fallback hardware `Equalizer` klasik + `LoudnessEnhancer`, prioritas DSP tinggi, perbaikan bug sesi kadaluwarsa, watchdog `650ms` Slowed/Nightcore di YouTube mobile, `FLAG_NOT_FOCUSABLE`, serta pintasan `Buka Browser Musik` langsung ke tab Browser.
+          - **Navigasi Material 3 Native + Animasi Transisi Menu GPU 60-120fps (Lite & Pro):**
+            1. **Kapsul Lembut di Belakang Ikon Aktif:** garis datar kuning kaku dihapus total, diganti kapsul lembut transparan khas Material 3 native (Android 13-15) dengan animasi melebar & micro-bounce ikon (`180ms`, `0 KB` beban ekstra).
+            2. **Animasi Perpindahan Tab GPU (`180ms`):** layar `Browser`, `Efek`, dan `Unduhan` berpindah dengan cross-fade + geser halus searah navigasi (horizontal di Portrait Bottom Bar, vertikal di Landscape Left Rail) tanpa memutus musik YouTube.
+            3. **Kartu Rilis Berversi Otomatis (`v__VER__`):** tiap pembaruan kini terbit sebagai kartu rilis baru bertanda `Latest` agar langsung tampil di GitHub Mobile tanpa perlu refresh cache.
+          - **Seluruh Fitur Inti v1.3.x Tetap Lengkap:**
+            - Splash screen kinetik `U -> n` native (`60-120fps`) tanpa kedipan ikon ganda Android 12-15.
+            - Audio DSP Global (EQ 3-Band + Kurva Live + Virtualizer 3D + fallback hardware EQ + LoudnessEnhancer) & Panel Mengambang bersih.
+            - Browser Musik Background Play, Mode Desktop `1180px`, Anti-Blokir (`DoH 1.1.1.1 + SNI Split`) & Proxy Kustom.
+            - **Khusus Pro:** Tombol Unduh Bulat (FAB) kanan bawah Browser, `yt-dlp` self-update (`Stable`/`Nightly`) bebas crash R8, FFmpeg codec auto-fallback, `MP3 48k-320k` / `M4A` / `WAV` / `FLAC` & Video `144p-1080p HD` (`Original` / `Pakai Efek UraiNada`).
           EOF
+          sed -i "s/__VER__/${APP_VERSION}/g" release_notes.md
 
+          # 1. Sync permanent android-latest alias (marked non-latest so versioned tag stays on top)
           if gh release view android-latest >/dev/null 2>&1; then
-            gh release delete-asset android-latest "UraiNada-Lite-v1.2.1.apk" --yes >/dev/null 2>&1 || true
-            gh release delete-asset android-latest "UraiNada-Pro-v1.2.1.apk" --yes >/dev/null 2>&1 || true
-            gh release edit android-latest --title "UraiNada Android v1.3.0 (Lite & Pro)" --notes-file release_notes.md
-            gh release upload android-latest "UraiNada-Lite-v1.3.0.apk" "UraiNada-Pro-v1.3.0.apk" --clobber
+            OLD_ASSETS=$(gh release view android-latest --json assets -q '.assets[].name' || true)
+            for OLD in $OLD_ASSETS; do
+              if [ "$OLD" != "$LITE_APK" ] && [ "$OLD" != "$PRO_APK" ]; then
+                gh release delete-asset android-latest "$OLD" --yes >/dev/null 2>&1 || true
+              fi
+            done
+            gh release edit android-latest \
+              --title "UraiNada Android ${RELEASE_TAG} (Alias Terbaru)" \
+              --notes-file release_notes.md \
+              --latest=false
+            gh release upload android-latest "$LITE_APK" "$PRO_APK" --clobber
+          fi
+
+          # 2. Publish fresh versioned Release card (vX.Y.Z) as official Latest
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release edit "${RELEASE_TAG}" \
+              --title "UraiNada Android ${RELEASE_TAG} (Lite & Pro)" \
+              --notes-file release_notes.md \
+              --latest
+            gh release upload "${RELEASE_TAG}" "$LITE_APK" "$PRO_APK" --clobber
           else
-            gh release create android-latest "UraiNada-Lite-v1.3.0.apk" "UraiNada-Pro-v1.3.0.apk" \
-              --title "UraiNada Android v1.3.0 (Lite & Pro)" \
-              --notes-file release_notes.md
+            gh release create "${RELEASE_TAG}" "$LITE_APK" "$PRO_APK" \
+              --title "UraiNada Android ${RELEASE_TAG} (Lite & Pro)" \
+              --notes-file release_notes.md \
+              --latest
           fi
