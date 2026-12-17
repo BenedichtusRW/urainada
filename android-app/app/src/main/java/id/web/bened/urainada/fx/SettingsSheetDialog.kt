@@ -13,6 +13,7 @@ import android.view.Window
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.app.NotificationManagerCompat
 
 /**
  * Dedicated Settings modal triggered from the top-right Gear icon in both UraiNada Lite & Pro.
@@ -27,6 +28,7 @@ object SettingsSheetDialog {
         engineVersionText: String,
         onToggleDesktopLandscape: (Boolean) -> Unit,
         onToggleBackgroundPlay: (Boolean) -> Unit,
+        onToggleQuickSearchNotif: (Boolean) -> Unit,
         onOpenNetworkSettings: () -> Unit,
         onUpdateEngine: (nightly: Boolean) -> Unit,
         onClearCache: () -> Unit
@@ -103,6 +105,8 @@ object SettingsSheetDialog {
         val paletteBtns = LinkedHashMap<PaletteTheme, TextView>()
         lateinit var badgeDesktopLandscape: TextView
         lateinit var badgeBgPlay: TextView
+        lateinit var badgeQuickSearch: TextView
+        lateinit var tvQuickSearchDesc: TextView
         lateinit var badgeNetwork: TextView
         lateinit var tvNetDesc: TextView
         var btnNightlyRef: TextView? = null
@@ -216,6 +220,15 @@ object SettingsSheetDialog {
             styleBadge(badgeDesktopLandscape, st.landscapeMode, "AKTIF", "MATI", pal.accentColor)
             styleBadge(badgeBgPlay, st.backgroundPlay, "AKTIF", "MATI", pal.accentColor)
 
+            val notifAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
+            if (!notifAllowed) {
+                styleBadge(badgeQuickSearch, false, "AKTIF", "IZIN MATI", pal.accentColor)
+                tvQuickSearchDesc.text = "Izin notifikasi HP mati · Ketuk untuk membuka Pengaturan Notifikasi"
+            } else {
+                styleBadge(badgeQuickSearch, st.quickSearchNotif, "AKTIF", "MATI", pal.accentColor)
+                tvQuickSearchDesc.text = "Bilah cari cepat di panel notifikasi (tersembunyi di Layar Kunci)"
+            }
+
             val netOn = st.networkMode != NetworkBypassMode.OFF
             val netLabel = when (st.networkMode) {
                 NetworkBypassMode.OFF -> "NORMAL"
@@ -279,8 +292,8 @@ object SettingsSheetDialog {
             onToggleDesktopLandscape(next)
         }.first
 
-        // Section 2: Playback
-        addSectionTitle("Pemutaran")
+        // Section 2: Playback & Notification
+        addSectionTitle("Pemutaran & Notifikasi")
 
         badgeBgPlay = addToggleRow(
             "Putar di Latar Belakang (Layar Mati)",
@@ -290,6 +303,23 @@ object SettingsSheetDialog {
             onToggleBackgroundPlay(next)
             refreshUi()
         }.first
+
+        val qsPair = addToggleRow(
+            "Bar Pencarian Cepat di Notifikasi",
+            "Bilah cari cepat di panel notifikasi (tersembunyi di Layar Kunci)"
+        ) {
+            val notifAllowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
+            if (!notifAllowed) {
+                dialog.dismiss()
+                onToggleQuickSearchNotif(true)
+            } else {
+                val next = !FxRepository.getState().quickSearchNotif
+                onToggleQuickSearchNotif(next)
+                refreshUi()
+            }
+        }
+        badgeQuickSearch = qsPair.first
+        tvQuickSearchDesc = qsPair.second
 
         // Section 3: Network & Anti-Blokir
         addSectionTitle("Jaringan & Anti-Blokir")

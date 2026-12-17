@@ -268,7 +268,7 @@
                             android:padding="7dp"
                             android:src="@drawable/ic_reload" />
 
-                        <!-- URL & Google Search Input with built-in 1-tap Clear (X) button -->
+                        <!-- URL & Context-Aware Search Input (Web/Situs toggle + Clear X) -->
                         <LinearLayout
                             android:layout_width="0dp"
                             android:layout_height="32dp"
@@ -277,8 +277,24 @@
                             android:background="@drawable/bg_input"
                             android:gravity="center_vertical"
                             android:orientation="horizontal"
-                            android:paddingStart="10dp"
+                            android:paddingStart="4dp"
                             android:paddingEnd="4dp">
+
+                            <TextView
+                                android:id="@+id/btnSearchScope"
+                                android:layout_width="wrap_content"
+                                android:layout_height="24dp"
+                                android:layout_marginEnd="6dp"
+                                android:background="@drawable/bg_pill"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:gravity="center"
+                                android:paddingHorizontal="7dp"
+                                android:singleLine="true"
+                                android:text="Web"
+                                android:textColor="@color/text_muted"
+                                android:textSize="9.5sp"
+                                android:textStyle="bold" />
 
                             <EditText
                                 android:id="@+id/etUrlBar"

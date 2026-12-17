@@ -92,13 +92,15 @@ jobs:
           cat <<'EOF' > release_notes.md
           Rilis resmi Android Native Kotlin UraiNada v__VER__ (100% Lokal di HP, Rp 0 Server):
 
-          - **Perbaikan Kritis Unduhan YouTube `HTTP Error 403: Forbidden` (Khusus Pro v__VER__):**
-            1. **Aktifkan QuickJS EJS Solver (`--remote-components ejs:github` + `--cache-dir`):** mengizinkan runtime QuickJS bawaan `youtubedl-android 0.18.1` mengunduh & menyimpan solver tantangan JS YouTube agar tidak kena `403 Forbidden`.
-            2. **Kunci IPv4 (`--force-ipv4`) & Normalisasi URL Mix/Radio:** mencegah error `403` akibat beda IPv4/IPv6 pada jaringan seluler Indonesia dan membersihkan parameter `&list=RD...`.
-            3. **Pemulihan Otomatis 3-Tahap & Auto-Update `yt-dlp`:** otomatis memperbarui mesin `yt-dlp` bawaan (`2025.11.12`) ke versi terbaru secara senyap di latar belakang saat pertama dibuka (dan tiap 72 jam), plus fallback otomatis ke klien alternatif (`android_vr,tv,web_embedded,mweb`) jika YouTube mengembalikan `403`.
-          - **Seluruh Fitur & Perbaikan v1.3.x Tetap Lengkap (Lite & Pro):**
-            - Anti-Blokir bawaan IPv4 `127.0.0.1` (TCP SNI Split murni + sticky 5-provider DoH + popup 3 pilihan ringkas `Normal`/`Bawaan Aplikasi`/`Proxy Sendiri`).
-            - Satu saklar terpadu `Mode Desktop (Landscape)` + keluar 1-klik `Mode HP ×`, Browser pencarian Google bebas + tombol `×` hapus URL + penanda situs aktif, tombol tema selalu berwarna, tombol `Mengambang` jelas, navigasi Material 3 Pill + animasi tab GPU `180ms`, dan splash screen kinetik `U -> n`.
+          - **Update Besar v__VER__ (Lite & Pro):**
+            1. **Kartu Media Native Lock Screen & Notifikasi Atas (`MediaSessionCompat` + `MediaStyle`):** menampilkan Thumbnail asli, Judul, Nama Channel/Artis/Username, dan Seekbar berjalan otomatis dari YouTube, YT Music, Spotify Web, SoundCloud, TikTok Web, dan situs audio/video lainnya — lengkap dengan **5 tombol**: **`Efek ON/OFF`** · **`Prev`** · **`Play/Pause`** · **`Next`** · **`Repeat 1 Lagu (Loop)`**!
+            2. **Bar `Pencarian Cepat` di Panel Notifikasi (Tersembunyi di Lock Screen):** ketuk untuk langsung mencari di Browser atau ketik langsung lewat `RemoteInput`, dilengkapi saklar ON/OFF di `Setelan -> Pemutaran & Notifikasi` yang otomatis mengarah ke Pengaturan Notifikasi HP bila izin belum aktif.
+            3. **Auto-Detect Aplikasi Native vs Browser UraiNada di Jendela Mengambang:** otomatis menonaktifkan `Slowed Reverb`, `Nightcore`, `Lo-Fi`, `Tempo`, `Pitch`, dan `Nada Ikut Tempo` saat buka Spotify/YouTube Play Store/TikTok, dan otomatis menyala penuh lagi saat memutar dari Browser UraiNada (+ popup info singkat 1x saat pertama menyalakan `Mengambang`).
+            4. **Gestur Jendela Mengambang Modern:** ketuk di luar panel untuk mengecilkan balik jadi bola, seret bola ke zona merah `×` bawah tengah untuk menutup, dan auto-redup `55%` setelah 3 detik diam.
+            5. **Smart Match Preset Cepat & EQ Barengan:** `Slowed Reverb` + `Vokal Jernih` (atau geser EQ/Tempo manual) kini tetap menyala bersamaan dengan prediksi karakter terdekat.
+            6. **Fix TikTok Web Langsung Putar Tanpa Install App + Saklar Search `Web` / `Situs`:** khusus `tiktok.com` otomatis memakai User-Agent Web Desktop & memblokir lemparan Play Store, plus mode **`Situs`** untuk mencari langsung di dalam YouTube/YT Music/TikTok/SoundCloud/Instagram yang sedang dibuka.
+          - **Seluruh Fitur Inti Tetap Lengkap:**
+            - Anti-Blokir IPv4 `127.0.0.1` + TCP SNI Split + sticky DoH, Mode Desktop (Landscape) terpadu + keluar 1-klik `Mode HP ×`, Splash Screen kinetik `U -> n`, dan (Pro) pengunduh `yt-dlp` QuickJS EJS anti-403 + FFmpeg efek lokal.
           EOF
           sed -i "s/__VER__/${APP_VERSION}/g" release_notes.md
 

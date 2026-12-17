@@ -6,6 +6,7 @@ import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 enum class PaletteTheme(
     val id: String,
@@ -65,6 +66,9 @@ data class FxState(
     val desktopMode: Boolean = false,
     val landscapeMode: Boolean = false,
     val backgroundPlay: Boolean = true,
+    val quickSearchNotif: Boolean = true,
+    val searchInSiteMode: Boolean = false,
+    val floatingHintShown: Boolean = false,
     val networkMode: NetworkBypassMode = NetworkBypassMode.OFF,
     val customProxyUrl: String = ""
 ) {
@@ -143,6 +147,59 @@ object FxCatalog {
             state.treble == p.treble &&
             abs(state.reverbWet - p.reverbWet) <= 2
     }
+
+    /**
+     * Smart vibe prediction so Preset Cepat & Equalizer can highlight simultaneously
+     * and nudging Tempo/Reverb/Bass/Mid/Treble keeps the closest matching preset highlighted.
+     */
+    fun predictActiveFxPresetId(state: FxState): String {
+        if (!state.enabled || !state.hasAnyFx()) return "normal"
+        // Exact match takes top priority
+        for (p in FX_PRESETS) {
+            if (p.id != "normal" && matchesFxPreset(state, p)) return p.id
+        }
+        val speed = state.speed
+        val reverb = state.reverbWet
+        val bass = state.bass
+        val treble = state.treble
+        return when {
+            speed in 0.89f..0.96f && treble <= -4 -> "lofi"
+            speed <= 0.94f -> "slowed_reverb"
+            speed >= 1.08f -> "nightcore"
+            reverb >= 36 -> "concert"
+            bass >= 5 -> "bass_boost"
+            treble <= -5 && bass >= 2 -> "lofi"
+            reverb >= 18 -> "concert"
+            else -> ""
+        }
+    }
+
+    /**
+     * Smart nearest-EQ classifier: returns (presetName, isExactMatch).
+     * Allows Slowed Reverb + Vokal Jernih to light up together and preserves the nearest
+     * EQ character highlight when sliders are nudged manually.
+     */
+    fun predictActiveEqPreset(state: FxState): Pair<String?, Boolean> {
+        if (state.bass == 0 && state.mid == 0 && state.treble == 0) {
+            return Pair("Netral", true)
+        }
+        var best: EqPreset? = null
+        var bestDist = Double.MAX_VALUE
+        for (p in EQ_PRESETS) {
+            if (p.name == "Netral") continue
+            val db = (state.bass - p.bass).toDouble()
+            val dm = (state.mid - p.mid).toDouble()
+            val dt = (state.treble - p.treble).toDouble()
+            val dist = sqrt(db * db + dm * dm + dt * dt)
+            if (dist < bestDist) {
+                bestDist = dist
+                best = p
+            }
+        }
+        if (best == null) return Pair(null, false)
+        if (bestDist < 0.01) return Pair(best.name, true)
+        return if (bestDist <= 6.5) Pair(best.name, false) else Pair(null, false)
+    }
 }
 
 object FxRepository {
@@ -176,6 +233,9 @@ object FxRepository {
             desktopMode = prefs.getBoolean("desktopMode", false),
             landscapeMode = prefs.getBoolean("landscapeMode", false),
             backgroundPlay = prefs.getBoolean("backgroundPlay", true),
+            quickSearchNotif = prefs.getBoolean("quickSearchNotif", true),
+            searchInSiteMode = prefs.getBoolean("searchInSiteMode", false),
+            floatingHintShown = prefs.getBoolean("floatingHintShown", false),
             networkMode = NetworkBypassMode.fromId(prefs.getString("networkMode", "off")),
             customProxyUrl = prefs.getString("customProxyUrl", "") ?: ""
         )
@@ -225,6 +285,9 @@ object FxRepository {
             .putBoolean("desktopMode", s.desktopMode)
             .putBoolean("landscapeMode", s.landscapeMode)
             .putBoolean("backgroundPlay", s.backgroundPlay)
+            .putBoolean("quickSearchNotif", s.quickSearchNotif)
+            .putBoolean("searchInSiteMode", s.searchInSiteMode)
+            .putBoolean("floatingHintShown", s.floatingHintShown)
             .putString("networkMode", s.networkMode.id)
             .putString("customProxyUrl", s.customProxyUrl)
             .apply()

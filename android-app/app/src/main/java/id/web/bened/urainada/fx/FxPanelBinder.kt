@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import java.util.Locale
 import kotlin.math.abs
 
@@ -63,6 +64,8 @@ class FxPanelBinder(
     private val sbPitch: SeekBar = root.findViewById(R.id.sbPitch)
 
     private var updatingUi = false
+    private var tempoAvailable = true
+    private val tempoPresetIds = setOf("slowed_reverb", "nightcore", "lofi")
 
     init {
         buildEqChips()
@@ -157,6 +160,14 @@ class FxPanelBinder(
     private fun bindInteractions() {
         for (preset in FxCatalog.FX_PRESETS) {
             presetViews[preset.id]?.setOnClickListener {
+                if (!tempoAvailable && preset.id in tempoPresetIds) {
+                    Toast.makeText(
+                        context,
+                        "${preset.label} khusus Browser UraiNada — ketuk 'Buka Browser Musik' di bawah.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@setOnClickListener
+                }
                 FxRepository.update(context) { cur ->
                     if (preset.id == "normal") {
                         cur.copy(
@@ -201,6 +212,14 @@ class FxPanelBinder(
         }
 
         btnPitchLock.setOnClickListener {
+            if (!tempoAvailable) {
+                Toast.makeText(
+                    context,
+                    "Tempo & Pitch khusus Browser UraiNada (aplikasi luar dikunci Android).",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@setOnClickListener
+            }
             FxRepository.update(context) { cur ->
                 val nextPreserve = !cur.preservesPitch
                 cur.copy(
@@ -258,8 +277,9 @@ class FxPanelBinder(
         }
     }
 
-    fun render(state: FxState) {
+    fun render(state: FxState, isTempoAvailable: Boolean = true) {
         updatingUi = true
+        tempoAvailable = isTempoAvailable
         try {
             val pal = state.palette
             val bgApp = Color.parseColor("#0E0F12")
@@ -272,7 +292,11 @@ class FxPanelBinder(
             val rate = state.effectiveRate()
             val effSt = state.effectivePitchSemitones()
             val stStr = if (effSt > 0f) "+$effSt" else "$effSt"
-            tvRateBadge.text = String.format(Locale.US, "%.2fx · %s st", rate, stStr)
+            tvRateBadge.text = if (isTempoAvailable) {
+                String.format(Locale.US, "%.2fx · %s st", rate, stStr)
+            } else {
+                "Mode App Luar"
+            }
 
             // Non-destructive Original/FX compare button
             val showCompare = state.enabled && state.hasAnyFx()
@@ -287,27 +311,51 @@ class FxPanelBinder(
                 btnCompare.setTextColor(textMain)
             }
 
-            // 6 FX Presets
+            // 6 FX Presets (Smart prediction allows Slowed Reverb + Vokal Jernih to light up together)
+            val predictedFxId = FxCatalog.predictActiveFxPresetId(state)
             for (preset in FxCatalog.FX_PRESETS) {
                 val tv = presetViews[preset.id] ?: continue
-                val active = (state.enabled && FxCatalog.matchesFxPreset(state, preset)) ||
-                    (!state.enabled && preset.id == "normal")
-                if (active) {
-                    tv.background = makePillBg(pal.accentColor, pal.accentColor, 10)
-                    tv.setTextColor(Color.WHITE)
+                val lockedByExternal = !isTempoAvailable && preset.id in tempoPresetIds
+                val active = !lockedByExternal && (
+                    (state.enabled && preset.id == predictedFxId) ||
+                        (!state.enabled && preset.id == "normal")
+                    )
+                val exact = state.enabled && FxCatalog.matchesFxPreset(state, preset)
+                if (lockedByExternal) {
+                    tv.alpha = 0.36f
+                    tv.background = makePillBg(bgApp, border, 10)
+                    tv.setTextColor(textMuted)
+                } else if (active) {
+                    tv.alpha = 1.0f
+                    if (exact || !state.enabled) {
+                        tv.background = makePillBg(pal.accentColor, pal.accentColor, 10)
+                        tv.setTextColor(Color.WHITE)
+                    } else {
+                        // Smart predicted/combined vibe (e.g. Slowed Reverb + custom EQ)
+                        tv.background = makePillBg(pal.accentSoftColor, pal.accentColor, 10)
+                        tv.setTextColor(pal.accentTextColor)
+                    }
                 } else {
+                    tv.alpha = 1.0f
                     tv.background = makePillBg(bgApp, border, 10)
                     tv.setTextColor(textMain)
                 }
             }
 
-            // 5 EQ Presets
+            // 5 EQ Presets (Smart nearest-profile highlight so EQ stays visible when nudged)
+            val (predictedEqName, eqIsExact) = FxCatalog.predictActiveEqPreset(state)
             for ((eqp, tv) in eqChipViews) {
-                val active = state.bass == eqp.bass && state.mid == eqp.mid && state.treble == eqp.treble
-                if (active) {
+                val matched = eqp.name == predictedEqName
+                if (matched && eqIsExact) {
+                    tv.alpha = 1.0f
                     tv.background = makePillBg(pal.accentSoftColor, pal.accentColor, 8)
                     tv.setTextColor(pal.accentTextColor)
+                } else if (matched) {
+                    tv.alpha = 0.88f
+                    tv.background = makePillBg(bgApp, pal.accentColor, 8)
+                    tv.setTextColor(pal.accentTextColor)
                 } else {
+                    tv.alpha = 1.0f
                     tv.background = makePillBg(bgApp, border, 8)
                     tv.setTextColor(textMuted)
                 }
@@ -352,24 +400,42 @@ class FxPanelBinder(
             tvVolumeVal.setTextColor(pal.accentTextColor)
 
             val unlocked = !state.preservesPitch
-            btnPitchLock.background = if (unlocked) {
-                makePillBg(pal.accentSoftColor, pal.accentColor, 10)
+            val tempoAlpha = if (isTempoAvailable) 1.0f else 0.36f
+            sbSpeed.isEnabled = isTempoAvailable
+            sbPitch.isEnabled = isTempoAvailable
+            sbSpeed.alpha = tempoAlpha
+            sbPitch.alpha = tempoAlpha
+            tvSpeedVal.alpha = tempoAlpha
+            tvPitchVal.alpha = tempoAlpha
+            btnPitchLock.alpha = if (isTempoAvailable) 1.0f else 0.45f
+
+            if (!isTempoAvailable) {
+                btnPitchLock.background = makePillBg(bgApp, border, 10)
+                tvPitchLockTitle.text = "Tempo & Pitch Terkunci"
+                tvPitchLockDesc.text = "Khusus Browser UraiNada (aplikasi luar dikunci Android)"
+                tvPitchLockBadge.text = "BROWSER"
+                tvPitchLockBadge.background = makePillBg(bgSubtle, border, 6)
+                tvPitchLockBadge.setTextColor(textMuted)
             } else {
-                makePillBg(bgApp, border, 10)
+                btnPitchLock.background = if (unlocked) {
+                    makePillBg(pal.accentSoftColor, pal.accentColor, 10)
+                } else {
+                    makePillBg(bgApp, border, 10)
+                }
+                tvPitchLockTitle.text = if (unlocked) "Nada Ikut Tempo (Slowed / Vinyl)" else "Nada Terkunci"
+                tvPitchLockDesc.text = if (unlocked) {
+                    "Pelan jadi berat & cepat jadi cempreng (Browser Musik)"
+                } else {
+                    "Tempo berubah tanpa mengubah tinggi nada (Browser Musik)"
+                }
+                tvPitchLockBadge.text = if (unlocked) "BEBAS" else "KUNCI"
+                tvPitchLockBadge.background = if (unlocked) {
+                    makePillBg(pal.accentColor, pal.accentColor, 6)
+                } else {
+                    makePillBg(bgSubtle, border, 6)
+                }
+                tvPitchLockBadge.setTextColor(if (unlocked) Color.WHITE else textMuted)
             }
-            tvPitchLockTitle.text = if (unlocked) "Nada Ikut Tempo (Slowed / Vinyl)" else "Nada Terkunci"
-            tvPitchLockDesc.text = if (unlocked) {
-                "Pelan jadi berat & cepat jadi cempreng (Browser Musik)"
-            } else {
-                "Tempo berubah tanpa mengubah tinggi nada (Browser Musik)"
-            }
-            tvPitchLockBadge.text = if (unlocked) "BEBAS" else "KUNCI"
-            tvPitchLockBadge.background = if (unlocked) {
-                makePillBg(pal.accentColor, pal.accentColor, 6)
-            } else {
-                makePillBg(bgSubtle, border, 6)
-            }
-            tvPitchLockBadge.setTextColor(if (unlocked) Color.WHITE else textMuted)
 
             sbSpeed.progress = ((state.speed * 100).toInt() - 50).coerceIn(0, 100)
             tvSpeedVal.text = String.format(Locale.US, "%.2fx", state.speed)

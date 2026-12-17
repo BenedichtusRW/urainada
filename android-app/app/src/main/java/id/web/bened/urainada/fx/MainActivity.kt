@@ -30,6 +30,7 @@ import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -48,11 +49,13 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import org.json.JSONObject
 import java.net.URI
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -67,6 +70,8 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_OPEN_BROWSER = "id.web.bened.urainada.OPEN_BROWSER"
+        const val EXTRA_FOCUS_SEARCH = "id.web.bened.urainada.FOCUS_SEARCH"
+        const val EXTRA_SEARCH_QUERY = "id.web.bened.urainada.SEARCH_QUERY"
 
         @Volatile
         private var introPlayedThisProcess = false
@@ -130,6 +135,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnToggleBrowserBars: ImageView
     private lateinit var btnRestoreBrowserBars: TextView
     private lateinit var fabBrowserDownload: View
+    private lateinit var btnSearchScope: TextView
     private lateinit var btnUrlClear: ImageView
     private lateinit var btnUrlPaste: ImageView
     private lateinit var bmYtMusic: TextView
@@ -168,6 +174,9 @@ class MainActivity : AppCompatActivity() {
     private var browserLoadedOnce = false
     private var browserBarsHidden = false
     private var pendingBubbleAfterPermission = false
+    private var pendingQuickSearchAfterNotifPerm = false
+    private var notifPermRequestedOnce = false
+    private var usingTikTokDesktopUa = false
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
 
     @Volatile
@@ -202,8 +211,17 @@ class MainActivity : AppCompatActivity() {
         }
 
     private val notifPermLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
-            // Service still runs cleanly either way
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (pendingQuickSearchAfterNotifPerm) {
+                pendingQuickSearchAfterNotifPerm = false
+                if (granted || NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+                    FxRepository.update(this) { it.copy(quickSearchNotif = true) }
+                    FloatingFxService.startAudioKeepAlive(this)
+                    Toast.makeText(this, "Bar Pencarian Cepat & kontrol Layar Kunci aktif.", Toast.LENGTH_SHORT).show()
+                } else {
+                    openSystemNotificationSettings()
+                }
+            }
         }
 
     private val legacyStoragePermLauncher =
@@ -316,6 +334,13 @@ class MainActivity : AppCompatActivity() {
 
         FxRepository.addListener(stateListener)
         FloatingFxService.addServiceStateListener(serviceStateListener)
+        BrowserMediaBridge.setCommandHandler { cmd ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    executeWebMediaCommand(cmd)
+                }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -331,12 +356,19 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        BrowserMediaBridge.setAppForeground(true)
         webView.onResume()
         webView.resumeTimers()
         if (pendingBubbleAfterPermission && Settings.canDrawOverlays(this)) {
             pendingBubbleAfterPermission = false
             FloatingFxService.startWithBubble(this)
-            Toast.makeText(this, "Panel Mengambang ${getString(R.string.app_name)} aktif!", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Jendela Mengambang ${getString(R.string.app_name)} aktif!", Toast.LENGTH_SHORT).show()
+        }
+        if (pendingQuickSearchAfterNotifPerm && NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+            pendingQuickSearchAfterNotifPerm = false
+            FxRepository.update(this) { it.copy(quickSearchNotif = true) }
+            FloatingFxService.startAudioKeepAlive(this)
+            Toast.makeText(this, "Notifikasi & Bar Pencarian Cepat aktif!", Toast.LENGTH_SHORT).show()
         }
         applyResponsiveLayout(isCurrentScreenLandscape())
         renderServiceStatus(FxRepository.getState())
@@ -347,6 +379,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
+        BrowserMediaBridge.setAppForeground(false)
         val bg = FxRepository.getState().backgroundPlay
         webView.allowBackgroundPlayback = bg
         if (!bg) {
@@ -359,6 +392,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        BrowserMediaBridge.setAppForeground(false)
         if (FxRepository.getState().backgroundPlay && browserLoadedOnce) {
             FloatingFxService.startAudioKeepAlive(this)
             nudgeWebViewBackgroundKeepAlive()
@@ -366,6 +400,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        BrowserMediaBridge.setAppForeground(false)
+        BrowserMediaBridge.setCommandHandler(null)
+        BrowserMediaBridge.clearWebMedia()
         FxRepository.removeListener(stateListener)
         FloatingFxService.removeServiceStateListener(serviceStateListener)
         fileUploadCallback?.onReceiveValue(null)
@@ -514,6 +551,7 @@ class MainActivity : AppCompatActivity() {
         btnToggleBrowserBars = findViewById(R.id.btnToggleBrowserBars)
         btnRestoreBrowserBars = findViewById(R.id.btnRestoreBrowserBars)
         fabBrowserDownload = findViewById(R.id.fabBrowserDownload)
+        btnSearchScope = findViewById(R.id.btnSearchScope)
         btnUrlClear = findViewById(R.id.btnUrlClear)
         btnUrlPaste = findViewById(R.id.btnUrlPaste)
         bmYtMusic = findViewById(R.id.bmYtMusic)
@@ -594,6 +632,18 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<View>(R.id.btnWebReload).setOnClickListener {
             webView.reload()
+        }
+
+        // 1-tap toggle between Google Web search & Context-Aware Site search (YT/TikTok/IG/SC)
+        btnSearchScope.setOnClickListener {
+            val next = !FxRepository.getState().searchInSiteMode
+            FxRepository.update(this) { it.copy(searchInSiteMode = next) }
+            val msg = if (next) {
+                "Mode Cari Situs aktif (cari langsung di YouTube / TikTok / IG yang dibuka)"
+            } else {
+                "Mode Cari Web aktif (pencarian Google bebas)"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         }
 
         // URL Bar: auto-select all on focus + explicit 1-tap Clear (X) so typing never appends "/keyword"
@@ -718,6 +768,48 @@ class MainActivity : AppCompatActivity() {
         applyResponsiveLayout(enabled)
     }
 
+    private fun openSystemNotificationSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$packageName")
+            }
+        }
+        Toast.makeText(
+            this,
+            "Aktifkan 'Izinkan notifikasi' lalu tekan Kembali ke ${getString(R.string.app_name)}.",
+            Toast.LENGTH_LONG
+        ).show()
+        runCatching { startActivity(intent) }
+    }
+
+    private fun handleToggleQuickSearchNotif(enable: Boolean) {
+        if (!enable) {
+            FxRepository.update(this) { it.copy(quickSearchNotif = false) }
+            return
+        }
+        val notifAllowed = NotificationManagerCompat.from(this).areNotificationsEnabled()
+        if (notifAllowed) {
+            FxRepository.update(this) { it.copy(quickSearchNotif = true) }
+            FloatingFxService.startAudioKeepAlive(this)
+            return
+        }
+
+        pendingQuickSearchAfterNotifPerm = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !notifPermRequestedOnce &&
+            shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+        ) {
+            notifPermRequestedOnce = true
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            openSystemNotificationSettings()
+        }
+    }
+
     private fun openSettingsModal() {
         SettingsSheetDialog.show(
             context = this,
@@ -733,6 +825,9 @@ class MainActivity : AppCompatActivity() {
                     FloatingFxService.startAudioKeepAlive(this)
                 }
             },
+            onToggleQuickSearchNotif = { next ->
+                handleToggleQuickSearchNotif(next)
+            },
             onOpenNetworkSettings = {
                 openNetworkBypassDialog()
             },
@@ -746,8 +841,35 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun focusSearchBarNow() {
+        browserBarsHidden = false
+        renderBrowserChromeToggle(FxRepository.getState().palette)
+        etUrlBar.post {
+            etUrlBar.requestFocus()
+            etUrlBar.selectAll()
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(etUrlBar, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val searchQuery = intent.getStringExtra(EXTRA_SEARCH_QUERY)?.trim().orEmpty()
+        val focusSearch = intent.getBooleanExtra(EXTRA_FOCUS_SEARCH, false)
+        if (searchQuery.isNotEmpty()) {
+            intent.removeExtra(EXTRA_SEARCH_QUERY)
+            intent.removeExtra(EXTRA_OPEN_BROWSER)
+            selectTab(0)
+            navigateFromInput(searchQuery)
+            return
+        }
+        if (focusSearch) {
+            intent.removeExtra(EXTRA_FOCUS_SEARCH)
+            intent.removeExtra(EXTRA_OPEN_BROWSER)
+            selectTab(0)
+            focusSearchBarNow()
+            return
+        }
         if (intent.getBooleanExtra(EXTRA_OPEN_BROWSER, false)) {
             intent.removeExtra(EXTRA_OPEN_BROWSER)
             selectTab(0)
@@ -1338,19 +1460,38 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        if (!Settings.canDrawOverlays(this)) {
+        val state = FxRepository.getState()
+        val hasOverlayPerm = Settings.canDrawOverlays(this)
+
+        // Show crisp 1-time info dialog on first enable (combined cleanly with overlay permission if needed)
+        if (!state.floatingHintShown || !hasOverlayPerm) {
+            val permLine = if (!hasOverlayPerm) {
+                "\n\nAndroid juga mewajibkan izin 'Tampilkan di atas aplikasi lain' agar bola kontrol bisa melayang."
+            } else {
+                ""
+            }
             AlertDialog.Builder(this)
-                .setTitle("Aktifkan Jendela Mengambang")
+                .setTitle("Info Jendela Mengambang")
                 .setMessage(
-                    "Agar kontrol efek ${getString(R.string.app_name)} bisa melayang di atas Spotify, YouTube, atau TikTok, Android mewajibkan izin 'Tampilkan di atas aplikasi lain' serta notifikasi layanan di bilah status."
+                    "Di aplikasi luar (Spotify, YouTube, TikTok), fitur Tempo, Slowed & Nightcore otomatis nonaktif dan kualitas efek bergantung sistem HP. Untuk efek lengkap & kualitas terbaik, putar musik langsung lewat Browser UraiNada.$permLine"
                 )
-                .setPositiveButton("Buka Izin") { _, _ ->
-                    pendingBubbleAfterPermission = true
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    startActivity(intent)
+                .setPositiveButton("Mengerti, Aktifkan") { _, _ ->
+                    FxRepository.update(this) { it.copy(floatingHintShown = true) }
+                    if (!Settings.canDrawOverlays(this)) {
+                        pendingBubbleAfterPermission = true
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                        startActivity(intent)
+                    } else {
+                        FloatingFxService.startWithBubble(this)
+                        Toast.makeText(
+                            this,
+                            "Jendela Mengambang aktif! Ketuk bola di tepi layar atau seret ke × untuk menutup.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
                 .setNegativeButton("Batal", null)
                 .show()
@@ -1360,7 +1501,7 @@ class MainActivity : AppCompatActivity() {
         FloatingFxService.startWithBubble(this)
         Toast.makeText(
             this,
-            "Jendela Mengambang aktif! Ketuk bola UraiNada di tepi layar untuk atur efek.",
+            "Jendela Mengambang aktif! Ketuk bola di tepi layar atau seret ke × untuk menutup.",
             Toast.LENGTH_SHORT
         ).show()
     }
@@ -1504,6 +1645,136 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private inner class WebMediaJsBridge {
+        @JavascriptInterface
+        fun onMediaUpdate(rawJson: String?) {
+            if (rawJson.isNullOrBlank()) return
+            runCatching {
+                val obj = JSONObject(rawJson)
+                val hasMedia = obj.optBoolean("hasMedia", false)
+                val isPlaying = obj.optBoolean("isPlaying", false)
+                val title = obj.optString("title", "").trim()
+                val artist = obj.optString("artist", "").trim()
+                val artwork = obj.optString("artwork", "").trim()
+                val durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L)
+                val positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L)
+                val loopOne = obj.optBoolean("loopOne", false)
+                val pageUrl = obj.optString("pageUrl", "").trim()
+
+                BrowserMediaBridge.updateWebMedia(
+                    ActiveWebMedia(
+                        hasMedia = hasMedia,
+                        isPlaying = isPlaying,
+                        title = title,
+                        artist = artist,
+                        artworkUrl = artwork,
+                        durationMs = durationMs,
+                        positionMs = positionMs,
+                        loopOne = loopOne,
+                        pageUrl = pageUrl,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+                if (isPlaying && !FloatingFxService.isServiceRunning) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            FloatingFxService.startAudioKeepAlive(this@MainActivity)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun executeWebMediaCommand(cmd: WebMediaCommand) {
+        if (!browserLoadedOnce) return
+        val js = when (cmd) {
+            is WebMediaCommand.Play -> """
+                (function(){
+                  var el = window.__URAINADA_ACTIVE_EL__ || document.querySelector('video, audio');
+                  if (el) { el.__urainadaShouldPlay = true; el.play().catch(function(){}); }
+                  if (window.__URAINADA_REPORT_MEDIA__) window.__URAINADA_REPORT_MEDIA__(true);
+                })();
+            """.trimIndent()
+            is WebMediaCommand.Pause -> """
+                (function(){
+                  var el = window.__URAINADA_ACTIVE_EL__ || document.querySelector('video, audio');
+                  if (el) { el.__urainadaShouldPlay = false; el.pause(); }
+                  if (window.__URAINADA_REPORT_MEDIA__) window.__URAINADA_REPORT_MEDIA__(true);
+                })();
+            """.trimIndent()
+            is WebMediaCommand.TogglePlayPause -> """
+                (function(){
+                  var el = window.__URAINADA_ACTIVE_EL__ || document.querySelector('video, audio');
+                  if (el) {
+                    if (el.paused) { el.__urainadaShouldPlay = true; el.play().catch(function(){}); }
+                    else { el.__urainadaShouldPlay = false; el.pause(); }
+                  }
+                  if (window.__URAINADA_REPORT_MEDIA__) window.__URAINADA_REPORT_MEDIA__(true);
+                })();
+            """.trimIndent()
+            is WebMediaCommand.SeekTo -> {
+                val sec = (cmd.positionMs / 1000.0).coerceAtLeast(0.0)
+                """
+                (function(){
+                  var el = window.__URAINADA_ACTIVE_EL__ || document.querySelector('video, audio');
+                  if (el && isFinite($sec)) { try { el.currentTime = $sec; } catch(e){} }
+                  if (window.__URAINADA_REPORT_MEDIA__) window.__URAINADA_REPORT_MEDIA__(true);
+                })();
+                """.trimIndent()
+            }
+            is WebMediaCommand.ToggleLoopOne -> """
+                (function(){
+                  window.__URAINADA_LOOP_ONE__ = !window.__URAINADA_LOOP_ONE__;
+                  var nodes = document.querySelectorAll('video, audio');
+                  for (var i = 0; i < nodes.length; i++) { nodes[i].loop = !!window.__URAINADA_LOOP_ONE__; }
+                  if (window.__URAINADA_REPORT_MEDIA__) window.__URAINADA_REPORT_MEDIA__(true);
+                })();
+            """.trimIndent()
+            is WebMediaCommand.Next -> """
+                (function(){
+                  var sels = ['.next-button', 'tp-yt-paper-icon-button.next-button', '.ytp-next-button', 'button[aria-label*="Next"]', 'button[aria-label*="Berikutnya"]', '[data-testid="control-button-skip-forward"]', '.skipControl__next'];
+                  for (var i = 0; i < sels.length; i++) {
+                    var b = document.querySelector(sels[i]);
+                    if (b && !b.disabled) { b.click(); return; }
+                  }
+                  var el = window.__URAINADA_ACTIVE_EL__ || document.querySelector('video, audio');
+                  if (el && isFinite(el.duration) && el.duration > 5) { el.currentTime = Math.max(0, el.duration - 0.5); }
+                })();
+            """.trimIndent()
+            is WebMediaCommand.Previous -> """
+                (function(){
+                  var el = window.__URAINADA_ACTIVE_EL__ || document.querySelector('video, audio');
+                  if (el && el.currentTime > 4) { el.currentTime = 0; if (window.__URAINADA_REPORT_MEDIA__) window.__URAINADA_REPORT_MEDIA__(true); return; }
+                  var sels = ['.previous-button', 'tp-yt-paper-icon-button.previous-button', '.ytp-prev-button', 'button[aria-label*="Previous"]', 'button[aria-label*="Sebelumnya"]', '[data-testid="control-button-skip-back"]', '.skipControl__previous'];
+                  for (var i = 0; i < sels.length; i++) {
+                    var b = document.querySelector(sels[i]);
+                    if (b && !b.disabled) { b.click(); return; }
+                  }
+                  if (el) { el.currentTime = 0; }
+                })();
+            """.trimIndent()
+        }
+        webView.evaluateJavascript(js, null)
+    }
+
+    private fun isTikTokUrl(url: String?): Boolean {
+        val host = runCatching { URI(url.orEmpty()).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+        return host == "tiktok.com" || host.endsWith(".tiktok.com")
+    }
+
+    private fun syncWebViewUaForUrl(url: String) {
+        val needTikTokDesktop = isTikTokUrl(url)
+        val userDesktop = FxRepository.getState().desktopMode
+        val effectiveDesktop = userDesktop || needTikTokDesktop
+        if (needTikTokDesktop != usingTikTokDesktopUa || (effectiveDesktop && webView.settings.userAgentString != UA_DESKTOP)) {
+            usingTikTokDesktopUa = needTikTokDesktop
+            webView.settings.userAgentString = if (effectiveDesktop) UA_DESKTOP else UA_MOBILE_CLEAN
+            webView.settings.useWideViewPort = effectiveDesktop
+            webView.settings.loadWithOverviewMode = effectiveDesktop
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupWebView() {
         val settings = webView.settings
@@ -1516,6 +1787,7 @@ class MainActivity : AppCompatActivity() {
         settings.builtInZoomControls = true
         settings.displayZoomControls = false
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        webView.addJavascriptInterface(WebMediaJsBridge(), "UraiNadaBridge")
 
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
@@ -1526,11 +1798,27 @@ class MainActivity : AppCompatActivity() {
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val uri = request?.url ?: return false
-                val scheme = uri.scheme?.lowercase() ?: return false
-                if (scheme == "http" || scheme == "https") {
-                    return false
+                val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+                if (scheme != "http" && scheme != "https") {
+                    // Block forced app deep-links (snssdk1233://, intent://, market://) so TikTok stays in web
+                    return true
                 }
-                return true
+                val urlStr = uri.toString()
+                val low = urlStr.lowercase(Locale.US)
+                if (low.contains("play.google.com/store/apps/details?id=com.ss.android.ugc") ||
+                    low.contains("play.google.com/store/apps/details?id=com.zhiliaoapp.musically") ||
+                    low.contains("tiktok.com/download") ||
+                    low.contains("onelink.me")
+                ) {
+                    return true
+                }
+                // Auto-switch User-Agent to Desktop Web whenever navigating into TikTok so videos play without app
+                if (isTikTokUrl(urlStr) && !usingTikTokDesktopUa && !FxRepository.getState().desktopMode) {
+                    syncWebViewUaForUrl(urlStr)
+                    view?.loadUrl(urlStr.replace("://m.tiktok.com", "://www.tiktok.com"))
+                    return true
+                }
+                return false
             }
 
             override fun shouldInterceptRequest(
@@ -1673,6 +1961,25 @@ class MainActivity : AppCompatActivity() {
         webView.evaluateJavascript(js, null)
     }
 
+    private fun buildContextSearchUrl(query: String, state: FxState): String {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        if (!state.searchInSiteMode) {
+            return "https://www.google.com/search?q=$encoded"
+        }
+        val host = runCatching { URI(currentBrowserUrl).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+        return when {
+            host == "music.youtube.com" -> "https://music.youtube.com/search?q=$encoded"
+            host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be" -> {
+                val ytHost = if (state.desktopMode) "www.youtube.com" else "m.youtube.com"
+                "https://$ytHost/results?search_query=$encoded"
+            }
+            host == "tiktok.com" || host.endsWith(".tiktok.com") -> "https://www.tiktok.com/search?q=$encoded"
+            host == "soundcloud.com" || host.endsWith(".soundcloud.com") -> "https://soundcloud.com/search?q=$encoded"
+            host == "instagram.com" || host.endsWith(".instagram.com") -> "https://www.instagram.com/explore/search/keyword/?q=$encoded"
+            else -> "https://www.google.com/search?q=$encoded"
+        }
+    }
+
     private fun navigateFromInput(rawInput: String) {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return
@@ -1683,6 +1990,7 @@ class MainActivity : AppCompatActivity() {
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(etUrlBar.windowToken, 0)
 
+        val state = FxRepository.getState()
         val extracted = DownloadFormatUtils.extractFirstHttpUrl(trimmed)
         val looksLikeDomain = !trimmed.contains(" ") &&
             trimmed.contains(".") &&
@@ -1691,21 +1999,24 @@ class MainActivity : AppCompatActivity() {
         val rawTarget = when {
             extracted != null -> extracted
             looksLikeDomain -> "https://$trimmed"
-            else -> {
-                val encoded = URLEncoder.encode(trimmed, "UTF-8")
-                "https://www.google.com/search?q=$encoded"
-            }
+            else -> buildContextSearchUrl(trimmed, state)
         }
-        val finalTarget = rewriteUrlForDesktopMode(rawTarget, FxRepository.getState().desktopMode)
+        val finalTarget = rewriteUrlForDesktopMode(rawTarget, state.desktopMode)
         loadUrlInBrowser(finalTarget)
     }
 
     private fun loadUrlInBrowser(url: String) {
+        val normalized = if (isTikTokUrl(url)) {
+            url.replace("://m.tiktok.com", "://www.tiktok.com")
+        } else {
+            url
+        }
+        syncWebViewUaForUrl(normalized)
         browserLoadedOnce = true
-        currentBrowserUrl = url
-        etUrlBar.setText(url)
-        renderActiveBookmark(url, FxRepository.getState().palette)
-        webView.loadUrl(url)
+        currentBrowserUrl = normalized
+        etUrlBar.setText(normalized)
+        renderActiveBookmark(normalized, FxRepository.getState().palette)
+        webView.loadUrl(normalized)
         if (FxRepository.getState().backgroundPlay || FxRepository.getState().enabled) {
             FloatingFxService.startAudioKeepAlive(this)
         }
@@ -1860,22 +2171,119 @@ class MainActivity : AppCompatActivity() {
                 });
               }
 
+              function pickActiveMediaEl() {
+                var nodes = document.querySelectorAll('video, audio');
+                var playing = null, loaded = null;
+                for (var i = 0; i < nodes.length; i++) {
+                  var n = nodes[i];
+                  if (!n.paused && !n.ended && n.readyState >= 1) { playing = n; break; }
+                  if (!loaded && (n.currentSrc || n.src) && (n.duration > 0 || n.readyState >= 1)) { loaded = n; }
+                }
+                var chosen = playing || window.__URAINADA_ACTIVE_EL__ || loaded;
+                if (chosen && document.contains(chosen)) { window.__URAINADA_ACTIVE_EL__ = chosen; return chosen; }
+                return loaded || null;
+              }
+
+              function extractUniversalMetadata(el) {
+                var title = '', artist = '', artwork = '';
+                try {
+                  var ms = navigator.mediaSession && navigator.mediaSession.metadata;
+                  if (ms) {
+                    title = (ms.title || '').trim();
+                    artist = (ms.artist || ms.album || '').trim();
+                    if (ms.artwork && ms.artwork.length) {
+                      var best = ms.artwork[ms.artwork.length - 1];
+                      for (var i = 0; i < ms.artwork.length; i++) {
+                        if (ms.artwork[i] && ms.artwork[i].src) best = ms.artwork[i];
+                      }
+                      artwork = (best && best.src) ? String(best.src) : '';
+                    }
+                  }
+                } catch (e) {}
+                if (!title) {
+                  var ogT = document.querySelector('meta[property="og:title"]');
+                  title = (ogT && ogT.content ? ogT.content : document.title || '').replace(/\s*-\s*(YouTube|YouTube Music|TikTok|SoundCloud)\s*$/i, '').trim();
+                }
+                if (!artist) {
+                  var pathMatch = location.pathname.match(/\/(@[A-Za-z0-9._-]+)/);
+                  var metaAuthor = document.querySelector('meta[name="author"], meta[property="og:site_name"]');
+                  artist = (pathMatch && pathMatch[1]) ? pathMatch[1] : ((metaAuthor && metaAuthor.content) ? metaAuthor.content.trim() : location.hostname.replace(/^www\./, ''));
+                }
+                if (!artwork) {
+                  if (el && el.poster) artwork = el.poster;
+                  if (!artwork) {
+                    var ogImg = document.querySelector('meta[property="og:image"]');
+                    if (ogImg && ogImg.content) artwork = ogImg.content;
+                  }
+                }
+                return { title: title.slice(0, 140), artist: artist.slice(0, 90), artwork: artwork };
+              }
+
+              window.__URAINADA_REPORT_MEDIA__ = function(force) {
+                if (!window.UraiNadaBridge || !window.UraiNadaBridge.onMediaUpdate) return;
+                var now = Date.now();
+                if (!force && (now - (window.__URAINADA_LAST_REP__ || 0)) < 1100) return;
+                window.__URAINADA_LAST_REP__ = now;
+                try {
+                  var el = pickActiveMediaEl();
+                  if (!el) {
+                    if (window.__URAINADA_HAD_MEDIA__) {
+                      window.__URAINADA_HAD_MEDIA__ = false;
+                      window.UraiNadaBridge.onMediaUpdate(JSON.stringify({ hasMedia: false, isPlaying: false }));
+                    }
+                    return;
+                  }
+                  window.__URAINADA_HAD_MEDIA__ = true;
+                  if (typeof window.__URAINADA_LOOP_ONE__ === 'boolean') {
+                    el.loop = window.__URAINADA_LOOP_ONE__;
+                  }
+                  var meta = extractUniversalMetadata(el);
+                  var dur = (isFinite(el.duration) && el.duration > 0) ? Math.round(el.duration * 1000) : 0;
+                  var pos = (isFinite(el.currentTime) && el.currentTime >= 0) ? Math.round(el.currentTime * 1000) : 0;
+                  var isPlaying = !el.paused && !el.ended;
+                  window.UraiNadaBridge.onMediaUpdate(JSON.stringify({
+                    hasMedia: true,
+                    isPlaying: isPlaying,
+                    title: meta.title,
+                    artist: meta.artist,
+                    artwork: meta.artwork,
+                    durationMs: dur,
+                    positionMs: pos,
+                    loopOne: !!el.loop,
+                    pageUrl: location.href
+                  }));
+                } catch (e) {}
+              };
+
               function scanAll() {
                 var nodes = document.querySelectorAll('video, audio');
                 for (var i = 0; i < nodes.length; i++) {
-                  hookEl(nodes[i]);
-                  applyToEl(nodes[i]);
+                  var el = nodes[i];
+                  if (!el.__urainadaMediaEvents) {
+                    el.__urainadaMediaEvents = true;
+                    ['play', 'playing', 'pause', 'ended', 'loadedmetadata', 'seeked'].forEach(function(ev) {
+                      el.addEventListener(ev, function() {
+                        if (ev === 'play' || ev === 'playing') window.__URAINADA_ACTIVE_EL__ = el;
+                        window.__URAINADA_REPORT_MEDIA__(true);
+                      });
+                    });
+                    el.addEventListener('timeupdate', function() { window.__URAINADA_REPORT_MEDIA__(false); });
+                  }
+                  hookEl(el);
+                  applyToEl(el);
                 }
+                window.__URAINADA_REPORT_MEDIA__(false);
               }
 
               if (!window.__URAINADA_OBS__) {
                 window.__URAINADA_OBS__ = true;
                 var obs = new MutationObserver(scanAll);
                 obs.observe(document.documentElement, { childList: true, subtree: true });
-                window.addEventListener('yt-navigate-finish', function() { setTimeout(scanAll, 250); });
+                window.addEventListener('yt-navigate-finish', function() { setTimeout(function(){ scanAll(); window.__URAINADA_REPORT_MEDIA__(true); }, 300); });
                 setInterval(function() {
                   var c = window.__URAINADA_APK_CFG__;
                   if (c && c.active) scanAll();
+                  else if (window.__URAINADA_HAD_MEDIA__) window.__URAINADA_REPORT_MEDIA__(false);
                 }, 650);
               }
               scanAll();
@@ -1896,7 +2304,20 @@ class MainActivity : AppCompatActivity() {
         renderBottomNav(pal)
         renderBrowserChromeToggle(pal)
         renderActiveBookmark(currentBrowserUrl, pal)
-        fxBinder.render(state)
+        fxBinder.render(state, isTempoAvailable = true)
+
+        // Web vs Situs context-aware search scope toggle pill
+        if (state.searchInSiteMode) {
+            btnSearchScope.text = "Situs"
+            btnSearchScope.background = makePillBg(pal.accentSoftColor, pal.accentColor, 7)
+            btnSearchScope.setTextColor(pal.accentTextColor)
+            etUrlBar.hint = "Cari di situs aktif (YT / TikTok / IG)..."
+        } else {
+            btnSearchScope.text = "Web"
+            btnSearchScope.background = makePillBg(bgSubtle, border, 7)
+            btnSearchScope.setTextColor(textMuted)
+            etUrlBar.hint = "Cari di Google atau ketik situs..."
+        }
 
         // 1-tap Exit Landscape pill right in Top Bar whenever Landscape lock is active
         btnExitLandscape.visibility = if (state.landscapeMode) View.VISIBLE else View.GONE

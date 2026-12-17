@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="notif_channel_name">Layanan Audio &amp; Panel Mengambang</string>
-    <string name="notif_channel_desc">Menjaga efek audio EQ, Reverb, Bass Boost, dan pemutaran latar belakang tetap aktif.</string>
+    <string name="notif_channel_name">Pemutar Media &amp; Efek Audio</string>
+    <string name="notif_channel_desc">Kontrol pemutar media layar kunci, Repeat 1 Lagu, dan efek audio latar belakang.</string>
+    <string name="notif_search_channel_name">Bar Pencarian Cepat</string>
+    <string name="notif_search_channel_desc">Bilah pencarian cepat di panel notifikasi (tersembunyi di layar kunci).</string>
 </resources>
