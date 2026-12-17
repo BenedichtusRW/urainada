@@ -58,11 +58,10 @@
                     android:id="@+id/btnCompareOriginal"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginEnd="5dp"
                     android:background="@drawable/bg_pill"
                     android:clickable="true"
                     android:focusable="true"
-                    android:paddingHorizontal="7dp"
+                    android:paddingHorizontal="8dp"
                     android:paddingVertical="4dp"
                     android:singleLine="true"
                     android:text="Asli"
@@ -70,21 +69,6 @@
                     android:textSize="9.5sp"
                     android:textStyle="bold"
                     android:visibility="gone" />
-
-                <TextView
-                    android:id="@+id/btnResetFx"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:background="@drawable/bg_pill"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:paddingHorizontal="7dp"
-                    android:paddingVertical="4dp"
-                    android:singleLine="true"
-                    android:text="Reset"
-                    android:textColor="@color/text_main"
-                    android:textSize="9.5sp"
-                    android:textStyle="bold" />
             </LinearLayout>
 
             <!-- Row 1 of Presets -->

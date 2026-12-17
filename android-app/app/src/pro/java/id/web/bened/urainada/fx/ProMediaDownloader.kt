@@ -69,8 +69,9 @@ object ProMediaDownloader : MediaDownloaderBackend {
                 null ->
                     Pair(false, "Gagal memeriksa pembaruan mesin yt-dlp.")
             }
-        } catch (e: Exception) {
-            val msg = e.message?.take(140) ?: "Koneksi ke GitHub gagal"
+        } catch (t: Throwable) {
+            val root = t.cause ?: t
+            val msg = root.message?.take(140) ?: root.javaClass.simpleName
             Pair(false, "Gagal memperbarui yt-dlp: $msg")
         }
     }
@@ -300,7 +301,12 @@ object ProMediaDownloader : MediaDownloaderBackend {
             }
         }
 
-        if (options.isEmpty()) {
+        // Only synthesize fallback video resolutions if source actually has video (skip audio-only sites like SoundCloud)
+        val hasAnyVideoTrack = info.height > 0 || formats.any {
+            val vc = it.vcodec.orEmpty()
+            vc.isNotBlank() && !vc.equals("none", ignoreCase = true)
+        }
+        if (options.isEmpty() && hasAnyVideoTrack) {
             val maxH = info.height.takeIf { it > 0 } ?: 1080
             val fallbackHeights = listOf(144, 360, 720, 1080).filter { it <= maxH || it == 360 }
             for (h in fallbackHeights) {
@@ -423,7 +429,11 @@ object ProMediaDownloader : MediaDownloaderBackend {
                 ?: throw IllegalStateException("File hasil unduhan tidak ditemukan.")
 
             val downloadedExt = downloadedFile.extension.lowercase(Locale.US)
+            val forceLowBitrateMp3 = option.kind == DownloadMediaKind.AUDIO &&
+                targetExt == "mp3" &&
+                option.audioBitrateKbps in 1..64
             val needsFfmpeg = shouldApplyFx ||
+                forceLowBitrateMp3 ||
                 (option.kind == DownloadMediaKind.AUDIO && downloadedExt != targetExt) ||
                 (option.kind == DownloadMediaKind.VIDEO && downloadedExt != targetExt)
 
@@ -444,7 +454,7 @@ object ProMediaDownloader : MediaDownloaderBackend {
                     outputFile = renderedFile,
                     kind = option.kind,
                     targetExt = targetExt,
-                    audioBitrateKbps = option.audioBitrateKbps.coerceAtLeast(128),
+                    audioBitrateKbps = option.audioBitrateKbps.takeIf { it > 0 }?.coerceIn(32, 320) ?: 128,
                     applyFx = shouldApplyFx,
                     fxState = activeFx,
                     durationSec = analysis.durationSec
@@ -611,98 +621,115 @@ object ProMediaDownloader : MediaDownloaderBackend {
             File(packagesDir, "python/usr/lib").absolutePath
         ).joinToString(":")
 
-        val cmd = ArrayList<String>()
-        cmd.add(ffmpegBin.absolutePath)
-        cmd.add("-y")
-        cmd.add("-i")
-        cmd.add(inputFile.absolutePath)
+        fun buildCmd(useFallbackCodecs: Boolean): ArrayList<String> {
+            val cmd = ArrayList<String>()
+            cmd.add(ffmpegBin.absolutePath)
+            cmd.add("-y")
+            cmd.add("-i")
+            cmd.add(inputFile.absolutePath)
 
-        val audioFilter = if (applyFx) buildAudioFilterGraph(fxState) else ""
+            val audioFilter = if (applyFx) buildAudioFilterGraph(fxState) else ""
 
-        if (kind == DownloadMediaKind.AUDIO) {
-            cmd.add("-vn")
-            if (audioFilter.isNotEmpty()) {
-                cmd.add("-af")
-                cmd.add(audioFilter)
-            }
-            when (targetExt) {
-                "mp3" -> {
-                    cmd.addAll(listOf("-c:a", "libmp3lame", "-b:a", "${audioBitrateKbps}k", "-ar", "44100"))
+            if (kind == DownloadMediaKind.AUDIO) {
+                cmd.add("-vn")
+                if (audioFilter.isNotEmpty()) {
+                    cmd.add("-af")
+                    cmd.add(audioFilter)
                 }
-                "m4a" -> {
-                    cmd.addAll(listOf("-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-movflags", "+faststart"))
-                }
-                "ogg" -> {
-                    cmd.addAll(listOf("-c:a", "libvorbis", "-b:a", "160k", "-ar", "44100"))
-                }
-                "wav" -> {
-                    cmd.addAll(listOf("-c:a", "pcm_s16le", "-ar", "44100"))
-                }
-                "flac" -> {
-                    cmd.addAll(listOf("-c:a", "flac", "-ar", "44100"))
-                }
-                else -> {
-                    cmd.addAll(listOf("-c:a", "aac", "-b:a", "192k"))
-                }
-            }
-        } else {
-            val tempoFactor = if (applyFx) {
-                if (!fxState.preservesPitch) fxState.effectiveRate().toDouble() else fxState.speed.toDouble()
-            } else {
-                1.0
-            }
-            val tempoChanged = applyFx && abs(tempoFactor - 1.0) > 0.005
-
-            if (tempoChanged) {
-                cmd.add("-vf")
-                cmd.add(String.format(Locale.US, "setpts=PTS/%.4f", tempoFactor))
-                if (targetExt == "webm") {
-                    cmd.addAll(listOf("-c:v", "libvpx", "-b:v", "1500k", "-deadline", "realtime", "-cpu-used", "6"))
-                } else {
-                    cmd.addAll(listOf("-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"))
-                }
-            } else {
-                // Fast zero-loss video stream copy when video speed is unchanged
-                if (targetExt == "webm" && !inputFile.extension.equals("webm", ignoreCase = true)) {
-                    cmd.addAll(listOf("-c:v", "libvpx", "-b:v", "1500k", "-deadline", "realtime", "-cpu-used", "6"))
-                } else {
-                    cmd.addAll(listOf("-c:v", "copy"))
-                }
-            }
-
-            if (audioFilter.isNotEmpty()) {
-                cmd.add("-af")
-                cmd.add(audioFilter)
-                if (targetExt == "webm") {
-                    cmd.addAll(listOf("-c:a", "libvorbis", "-b:a", "160k"))
-                } else {
-                    cmd.addAll(listOf("-c:a", "aac", "-b:a", "192k"))
-                }
-            } else {
                 when (targetExt) {
-                    "mov" -> cmd.addAll(listOf("-c:a", "aac", "-b:a", "192k"))
-                    "webm" -> cmd.addAll(listOf("-c:a", "libvorbis", "-b:a", "160k"))
-                    else -> cmd.addAll(listOf("-c:a", "copy"))
+                    "mp3" -> {
+                        cmd.addAll(listOf("-c:a", "libmp3lame", "-b:a", "${audioBitrateKbps}k", "-ar", "44100"))
+                    }
+                    "m4a" -> {
+                        cmd.addAll(listOf("-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-movflags", "+faststart"))
+                    }
+                    "ogg" -> {
+                        if (useFallbackCodecs) {
+                            cmd.addAll(listOf("-c:a", "libopus", "-b:a", "160k", "-ar", "48000"))
+                        } else {
+                            cmd.addAll(listOf("-c:a", "libvorbis", "-b:a", "160k", "-ar", "44100"))
+                        }
+                    }
+                    "wav" -> {
+                        cmd.addAll(listOf("-c:a", "pcm_s16le", "-ar", "44100"))
+                    }
+                    "flac" -> {
+                        cmd.addAll(listOf("-c:a", "flac", "-ar", "44100"))
+                    }
+                    else -> {
+                        cmd.addAll(listOf("-c:a", "aac", "-b:a", "192k"))
+                    }
+                }
+            } else {
+                val tempoFactor = if (applyFx) {
+                    if (!fxState.preservesPitch) fxState.effectiveRate().toDouble() else fxState.speed.toDouble()
+                } else {
+                    1.0
+                }
+                val tempoChanged = applyFx && abs(tempoFactor - 1.0) > 0.005
+
+                if (tempoChanged) {
+                    cmd.add("-vf")
+                    cmd.add(String.format(Locale.US, "setpts=PTS/%.4f", tempoFactor))
+                    if (targetExt == "webm") {
+                        if (useFallbackCodecs) {
+                            cmd.addAll(listOf("-c:v", "libvpx-vp9", "-b:v", "1500k", "-deadline", "realtime", "-cpu-used", "8"))
+                        } else {
+                            cmd.addAll(listOf("-c:v", "libvpx", "-b:v", "1500k", "-deadline", "realtime", "-cpu-used", "6"))
+                        }
+                    } else if (useFallbackCodecs) {
+                        cmd.addAll(listOf("-c:v", "mpeg4", "-q:v", "4", "-pix_fmt", "yuv420p"))
+                    } else {
+                        cmd.addAll(listOf("-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"))
+                    }
+                } else {
+                    // Fast zero-loss video stream copy when video speed is unchanged
+                    if (targetExt == "webm" && !inputFile.extension.equals("webm", ignoreCase = true)) {
+                        if (useFallbackCodecs) {
+                            cmd.addAll(listOf("-c:v", "libvpx-vp9", "-b:v", "1500k", "-deadline", "realtime", "-cpu-used", "8"))
+                        } else {
+                            cmd.addAll(listOf("-c:v", "libvpx", "-b:v", "1500k", "-deadline", "realtime", "-cpu-used", "6"))
+                        }
+                    } else {
+                        cmd.addAll(listOf("-c:v", "copy"))
+                    }
+                }
+
+                if (audioFilter.isNotEmpty()) {
+                    cmd.add("-af")
+                    cmd.add(audioFilter)
+                    if (targetExt == "webm") {
+                        if (useFallbackCodecs) {
+                            cmd.addAll(listOf("-c:a", "libopus", "-b:a", "160k"))
+                        } else {
+                            cmd.addAll(listOf("-c:a", "libvorbis", "-b:a", "160k"))
+                        }
+                    } else {
+                        cmd.addAll(listOf("-c:a", "aac", "-b:a", "192k"))
+                    }
+                } else {
+                    when (targetExt) {
+                        "mov" -> cmd.addAll(listOf("-c:a", "aac", "-b:a", "192k"))
+                        "webm" -> {
+                            if (useFallbackCodecs) {
+                                cmd.addAll(listOf("-c:a", "libopus", "-b:a", "160k"))
+                            } else {
+                                cmd.addAll(listOf("-c:a", "libvorbis", "-b:a", "160k"))
+                            }
+                        }
+                        else -> cmd.addAll(listOf("-c:a", "copy"))
+                    }
+                }
+
+                if (targetExt == "mp4" || targetExt == "mov") {
+                    cmd.addAll(listOf("-movflags", "+faststart"))
                 }
             }
 
-            if (targetExt == "mp4" || targetExt == "mov") {
-                cmd.addAll(listOf("-movflags", "+faststart"))
-            }
+            cmd.add(outputFile.absolutePath)
+            return cmd
         }
 
-        cmd.add(outputFile.absolutePath)
-
-        val pb = ProcessBuilder(cmd)
-        pb.redirectErrorStream(true)
-        pb.environment().apply {
-            this["LD_LIBRARY_PATH"] = ldLibPath
-            this["TMPDIR"] = context.cacheDir.absolutePath
-        }
-
-        val proc = pb.start()
-        activeFfmpegProcesses[jobId] = proc
-        val logTail = StringBuilder()
         val timeRegex = Regex("time=(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)")
         val targetDuration = if (durationSec > 0) {
             val tempo = if (applyFx) {
@@ -711,34 +738,62 @@ object ProMediaDownloader : MediaDownloaderBackend {
             (durationSec.toDouble() / tempo.coerceIn(0.45, 1.90)).coerceAtLeast(1.0)
         } else 0.0
 
-        BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
-            var line: String? = reader.readLine()
-            while (line != null) {
-                if (logTail.length > 2000) logTail.delete(0, 1000)
-                logTail.append(line).append('\n')
-                if (targetDuration > 0.0) {
-                    val m = timeRegex.find(line)
-                    if (m != null) {
-                        val hh = m.groupValues[1].toDoubleOrNull() ?: 0.0
-                        val mm = m.groupValues[2].toDoubleOrNull() ?: 0.0
-                        val ss = m.groupValues[3].toDoubleOrNull() ?: 0.0
-                        val curSec = hh * 3600.0 + mm * 60.0 + ss
-                        val pct = ((curSec / targetDuration) * 100.0).toInt().coerceIn(0, 99)
-                        onPercent(pct)
-                    }
-                }
-                line = reader.readLine()
+        fun executeOnce(cmd: List<String>): Pair<Int, String> {
+            if (outputFile.exists()) outputFile.delete()
+            val pb = ProcessBuilder(cmd)
+            pb.redirectErrorStream(true)
+            pb.environment().apply {
+                this["LD_LIBRARY_PATH"] = ldLibPath
+                this["TMPDIR"] = context.cacheDir.absolutePath
             }
+            val proc = pb.start()
+            activeFfmpegProcesses[jobId] = proc
+            val logTail = StringBuilder()
+
+            BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                var line: String? = reader.readLine()
+                while (line != null) {
+                    if (logTail.length > 2000) logTail.delete(0, 1000)
+                    logTail.append(line).append('\n')
+                    if (targetDuration > 0.0) {
+                        val m = timeRegex.find(line)
+                        if (m != null) {
+                            val hh = m.groupValues[1].toDoubleOrNull() ?: 0.0
+                            val mm = m.groupValues[2].toDoubleOrNull() ?: 0.0
+                            val ss = m.groupValues[3].toDoubleOrNull() ?: 0.0
+                            val curSec = hh * 3600.0 + mm * 60.0 + ss
+                            val pct = ((curSec / targetDuration) * 100.0).toInt().coerceIn(0, 99)
+                            onPercent(pct)
+                        }
+                    }
+                    line = reader.readLine()
+                }
+            }
+            val code = proc.waitFor()
+            activeFfmpegProcesses.remove(jobId)
+            return Pair(code, logTail.toString())
         }
 
-        val exitCode = proc.waitFor()
-        activeFfmpegProcesses.remove(jobId)
+        var (exitCode, fullLog) = executeOnce(buildCmd(useFallbackCodecs = false))
+        if (cancelledJobs.contains(jobId)) {
+            throw InterruptedException("Unduhan dibatalkan.")
+        }
+        // Auto-retry with universal built-in codecs if primary encoder (e.g. libx264/libvorbis/libvpx) is unavailable
+        if (exitCode != 0 && (
+                fullLog.contains("Unknown encoder", ignoreCase = true) ||
+                fullLog.contains("Encoder", ignoreCase = true)
+            )
+        ) {
+            val retry = executeOnce(buildCmd(useFallbackCodecs = true))
+            exitCode = retry.first
+            fullLog = retry.second
+        }
 
         if (cancelledJobs.contains(jobId)) {
             throw InterruptedException("Unduhan dibatalkan.")
         }
         if (exitCode != 0 || !outputFile.exists() || outputFile.length() == 0L) {
-            val snippet = logTail.toString().takeLast(240).trim()
+            val snippet = fullLog.takeLast(240).trim()
             throw IllegalStateException("Konversi FFmpeg gagal (kode $exitCode): $snippet")
         }
         onPercent(100)

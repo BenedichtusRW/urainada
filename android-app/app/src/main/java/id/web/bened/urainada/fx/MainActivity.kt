@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -33,6 +34,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -43,7 +45,9 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -56,6 +60,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : AppCompatActivity() {
 
     companion object {
+        const val EXTRA_OPEN_BROWSER = "id.web.bened.urainada.OPEN_BROWSER"
+
+        @Volatile
+        private var introPlayedThisProcess = false
+
         private const val URL_YT_MUSIC = "https://music.youtube.com/"
         private const val URL_YOUTUBE = "https://m.youtube.com/"
         private const val URL_SOUNDCLOUD = "https://m.soundcloud.com/"
@@ -73,43 +82,61 @@ class MainActivity : AppCompatActivity() {
     private val engineExecutor = Executors.newSingleThreadExecutor()
     private val capturedPageStreams = ConcurrentHashMap<String, DetectedDirectMedia>()
 
+    // Top App Bar
     private lateinit var topHeaderBar: View
-    private lateinit var tvBrandTitle: TextView
     private lateinit var tvEditionBadge: TextView
-    private lateinit var paletteDotGroup: View
-    private lateinit var panelFxTab: View
-    private lateinit var panelBrowserTab: View
-    private lateinit var panelDownloadsTab: View
-    private lateinit var browserChromeContainer: View
-    private lateinit var btnToggleBrowserBars: TextView
-    private lateinit var tabFx: TextView
-    private lateinit var tabBrowser: TextView
-    private lateinit var tabDownloads: TextView
-    private lateinit var btnLandscape: TextView
     private lateinit var btnMainPower: TextView
-    private lateinit var btnToggleBubble: TextView
-    private lateinit var tvMainStatus: TextView
-    private lateinit var tvBgPlayBadge: TextView
-    private lateinit var btnBackgroundPlay: View
-    private lateinit var btnNetworkBypass: View
-    private lateinit var tvNetworkBadge: TextView
-    private lateinit var tvNetworkSub: TextView
-    private lateinit var bmNetworkBypass: TextView
-    private lateinit var bmPagePhotos: TextView
-    private lateinit var btnUrlPaste: TextView
-    private lateinit var btnBrowserDownload: TextView
-    private lateinit var btnDesktopMode: TextView
+    private lateinit var btnQuickFloating: View
+    private lateinit var ivQuickFloating: ImageView
+    private lateinit var tvQuickFloating: TextView
+    private lateinit var btnOpenSettings: ImageView
+
+    // Hybrid Portrait Bottom Bar <-> Landscape Left Rail containers
+    private lateinit var mainBodyContainer: LinearLayout
+    private lateinit var contentStack: View
+    private lateinit var navDivider: View
+    private lateinit var bottomNavBar: LinearLayout
+    private lateinit var navBrowser: View
+    private lateinit var navFx: View
+    private lateinit var navDownloads: View
+    private lateinit var navIndicatorBrowser: View
+    private lateinit var navIndicatorFx: View
+    private lateinit var navIndicatorDownloads: View
+    private lateinit var ivNavBrowser: ImageView
+    private lateinit var ivNavFx: ImageView
+    private lateinit var ivNavDownloads: ImageView
+    private lateinit var tvNavBrowser: TextView
+    private lateinit var tvNavFx: TextView
+    private lateinit var tvNavDownloads: TextView
+
+    // Tab Screens
+    private lateinit var panelBrowserTab: View
+    private lateinit var panelFxTab: View
+    private lateinit var panelDownloadsTab: View
+
+    // Browser Screen Controls
+    private lateinit var brandIntroOverlay: BrandIntroOverlayView
+    private lateinit var browserChromeContainer: View
+    private lateinit var btnToggleBrowserBars: ImageView
+    private lateinit var btnRestoreBrowserBars: TextView
+    private lateinit var fabBrowserDownload: View
+    private lateinit var btnUrlPaste: ImageView
+    private lateinit var badgeDesktopActive: TextView
+    private lateinit var badgeNetworkActive: TextView
     private lateinit var etUrlBar: EditText
     private lateinit var webProgress: ProgressBar
     private lateinit var webView: BackgroundWebView
 
-    // Pro Downloader tab views
+    // Efek Screen Controls
+    private lateinit var tvMainStatus: TextView
+    private lateinit var fxBinder: FxPanelBinder
+
+    // Pro Unduhan Screen Controls
     private lateinit var downloadsGridContainer: LinearLayout
     private lateinit var downloadsColLeft: LinearLayout
     private lateinit var downloadsColRight: LinearLayout
     private lateinit var etDownloadUrl: EditText
     private lateinit var btnDlPasteClipboard: TextView
-    private lateinit var btnDlFromBrowser: TextView
     private lateinit var btnDlAnalyze: TextView
     private lateinit var cardActiveDownload: View
     private lateinit var tvActiveDlTitle: TextView
@@ -117,21 +144,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pbActiveDl: ProgressBar
     private lateinit var tvActiveDlStage: TextView
     private lateinit var tvActiveDlDetail: TextView
-    private lateinit var tvEngineVersion: TextView
-    private lateinit var btnUpdateEngineStable: TextView
-    private lateinit var btnUpdateEngineNightly: TextView
     private lateinit var tvHistoryCount: TextView
     private lateinit var btnClearDlHistory: TextView
     private lateinit var tvHistoryEmpty: TextView
     private lateinit var downloadHistoryContainer: LinearLayout
 
-    private lateinit var dotGold: View
-    private lateinit var dotIndigo: View
-    private lateinit var dotTeal: View
-
-    private lateinit var fxBinder: FxPanelBinder
-
-    private var activeTab = 0 // 0 = Kontrol, 1 = Browser, 2 = Unduhan (Pro)
+    private var activeTab = 0 // 0 = Browser (Home), 1 = Efek, 2 = Unduhan (Pro)
+    private var lastNavLandscape: Boolean? = null
     private var browserLoadedOnce = false
     private var browserBarsHidden = false
     private var pendingBubbleAfterPermission = false
@@ -141,6 +160,7 @@ class MainActivity : AppCompatActivity() {
     private var activeDownloadJobId: String? = null
     private val activeCustomCancelFlag = AtomicBoolean(false)
     private var isUpdatingEngine = false
+    private var latestEngineVersionLabel = "Menyiapkan mesin lokal..."
     private var pendingStorageDownloadAction: (() -> Unit)? = null
 
     private val fileChooserLauncher =
@@ -189,6 +209,9 @@ class MainActivity : AppCompatActivity() {
 
     private val stateListener: (FxState) -> Unit = { state ->
         runOnUiThread {
+            if (state.enabled && !FloatingFxService.isServiceRunning) {
+                FloatingFxService.startAudioKeepAlive(this)
+            }
             renderState(state)
             pushStateToWebView(state)
         }
@@ -205,19 +228,38 @@ class MainActivity : AppCompatActivity() {
         FxRepository.init(this)
         setContentView(R.layout.activity_main)
 
-        // Android 15 (targetSdk 35) edge-to-edge safe system-bar inset padding
+        // Consistent edge-to-edge on Android 9-15 (eliminates Android 11-14 keyboard double-padding
+        // and lets the kinetic U->n intro curtain draw seamlessly behind status & nav bars)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
         val root = findViewById<View>(R.id.mainRoot)
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            insets
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val bottomInset = maxOf(bars.bottom, ime.bottom)
+            v.setPadding(bars.left, bars.top, bars.right, bottomInset)
+            if (::bottomNavBar.isInitialized && ::navDivider.isInitialized) {
+                val hideNavForKeyboard = ime.bottom > 0 && !isCurrentScreenLandscape()
+                val navVis = if (hideNavForKeyboard) View.GONE else View.VISIBLE
+                bottomNavBar.visibility = navVis
+                navDivider.visibility = navVis
+            }
+            WindowInsetsCompat.CONSUMED
         }
 
         val initial = FxRepository.getState()
-        // Apply Anti-Blokir / Custom Proxy before WebView starts loading
         NetworkBypassManager.applyFromState(this, initial)
 
         bindViews()
+        if (!introPlayedThisProcess) {
+            introPlayedThisProcess = true
+            brandIntroOverlay.visibility = View.VISIBLE
+            brandIntroOverlay.startAnimation(initial.palette.accentTextColor) {}
+        }
         configureEditionUi()
         setupWebView()
         setupInteractions()
@@ -318,6 +360,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun makeCircleBg(fillColor: Int, strokeColor: Int): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(fillColor)
+            setStroke(dp(2), strokeColor)
+        }
+    }
+
     private fun isCurrentScreenLandscape(): Boolean {
         val dm = resources.displayMetrics
         return resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
@@ -327,42 +377,89 @@ class MainActivity : AppCompatActivity() {
     private fun configureEditionUi() {
         tvEditionBadge.text = BuildConfig.EDITION_LABEL
         if (downloader.isAvailable) {
-            tabDownloads.visibility = View.VISIBLE
-            btnBrowserDownload.visibility = View.VISIBLE
-            bmPagePhotos.visibility = View.VISIBLE
+            navDownloads.visibility = View.VISIBLE
+            fabBrowserDownload.visibility = View.VISIBLE
         } else {
-            tabDownloads.visibility = View.GONE
-            btnBrowserDownload.visibility = View.GONE
-            bmPagePhotos.visibility = View.GONE
+            navDownloads.visibility = View.GONE
+            fabBrowserDownload.visibility = View.GONE
             panelDownloadsTab.visibility = View.GONE
         }
     }
 
+    /**
+     * Hybrid Adaptive Layout (YouTube / Spotify / GoTube standard):
+     * - Portrait: Bottom Navigation Bar (56dp) + 1-column Efek & Unduhan
+     * - Landscape: Slim Left Navigation Rail (58dp) + full vertical video height + 2-column Efek & Unduhan
+     */
     private fun applyResponsiveLayout(isLandscape: Boolean) {
-        val dm = resources.displayMetrics
-        val widthDp = dm.widthPixels / dm.density
-        val isPortraitPhone = !isLandscape && widthDp < 480f
-        val compactProPortrait = downloader.isAvailable && isPortraitPhone
-        val onBrowser = activeTab == 1
+        val topLp = topHeaderBar.layoutParams
+        topLp.height = dp(if (isLandscape) 38 else 48)
+        topHeaderBar.layoutParams = topLp
 
-        val lp = topHeaderBar.layoutParams
-        lp.height = dp(if (isLandscape) 38 else 48)
-        topHeaderBar.layoutParams = lp
-
-        // Keep top header spacious with zero crowding on 360dp-430dp phones:
-        // On Pro Portrait, iconic D1 logo + 3 tabs leaves generous breathing room for Penuh + Landscape.
-        tvBrandTitle.visibility = if (compactProPortrait) View.GONE else View.VISIBLE
-        tvEditionBadge.visibility = when {
-            isLandscape -> View.VISIBLE
-            compactProPortrait -> View.GONE
-            onBrowser && widthDp < 410f -> View.GONE
-            else -> View.VISIBLE
+        if (lastNavLandscape != isLandscape) {
+            lastNavLandscape = isLandscape
+            mainBodyContainer.removeAllViews()
+            if (isLandscape) {
+                mainBodyContainer.orientation = LinearLayout.HORIZONTAL
+                bottomNavBar.orientation = LinearLayout.VERTICAL
+                bottomNavBar.gravity = Gravity.CENTER_VERTICAL
+                bottomNavBar.setPadding(dp(4), dp(8), dp(4), dp(8))
+                bottomNavBar.layoutParams = LinearLayout.LayoutParams(
+                    dp(58),
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                navDivider.layoutParams = LinearLayout.LayoutParams(
+                    dp(1),
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                contentStack.layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    1f
+                )
+                listOf(navBrowser, navFx, navDownloads).forEach { nav ->
+                    nav.layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        dp(58)
+                    ).apply {
+                        bottomMargin = dp(4)
+                    }
+                }
+                mainBodyContainer.addView(bottomNavBar)
+                mainBodyContainer.addView(navDivider)
+                mainBodyContainer.addView(contentStack)
+            } else {
+                mainBodyContainer.orientation = LinearLayout.VERTICAL
+                bottomNavBar.orientation = LinearLayout.HORIZONTAL
+                bottomNavBar.gravity = Gravity.CENTER
+                bottomNavBar.setPadding(dp(6), 0, dp(6), 0)
+                contentStack.layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    0,
+                    1f
+                )
+                navDivider.layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(1)
+                )
+                bottomNavBar.layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(56)
+                )
+                listOf(navBrowser, navFx, navDownloads).forEach { nav ->
+                    nav.layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        1f
+                    ).apply {
+                        bottomMargin = 0
+                    }
+                }
+                mainBodyContainer.addView(contentStack)
+                mainBodyContainer.addView(navDivider)
+                mainBodyContainer.addView(bottomNavBar)
+            }
         }
-        paletteDotGroup.visibility = if (isPortraitPhone && onBrowser) View.GONE else View.VISIBLE
-
-        tabFx.text = "Kontrol"
-        tabDownloads.text = if (compactProPortrait && widthDp < 395f) "Unduh" else "Unduhan"
-        btnLandscape.text = "Landscape"
 
         fxBinder.setLandscapeLayout(isLandscape)
 
@@ -372,7 +469,7 @@ class MainActivity : AppCompatActivity() {
             downloadsColLeft.layoutParams = LinearLayout.LayoutParams(
                 0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f
+                0.92f
             ).apply {
                 marginEnd = dp(9)
                 topMargin = 0
@@ -380,7 +477,7 @@ class MainActivity : AppCompatActivity() {
             downloadsColRight.layoutParams = LinearLayout.LayoutParams(
                 0,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-                1.08f
+                1.15f
             ).apply {
                 marginEnd = 0
                 topMargin = 0
@@ -408,41 +505,54 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindViews() {
         topHeaderBar = findViewById(R.id.topHeaderBar)
-        tvBrandTitle = findViewById(R.id.tvBrandTitle)
         tvEditionBadge = findViewById(R.id.tvEditionBadge)
-        paletteDotGroup = findViewById(R.id.paletteDotGroup)
-        panelFxTab = findViewById(R.id.panelFxTab)
+        btnMainPower = findViewById(R.id.btnMainPower)
+        btnQuickFloating = findViewById(R.id.btnQuickFloating)
+        ivQuickFloating = findViewById(R.id.ivQuickFloating)
+        tvQuickFloating = findViewById(R.id.tvQuickFloating)
+        btnOpenSettings = findViewById(R.id.btnOpenSettings)
+
+        mainBodyContainer = findViewById(R.id.mainBodyContainer)
+        contentStack = findViewById(R.id.contentStack)
+        navDivider = findViewById(R.id.navDivider)
+        bottomNavBar = findViewById(R.id.bottomNavBar)
+        navBrowser = findViewById(R.id.navBrowser)
+        navFx = findViewById(R.id.navFx)
+        navDownloads = findViewById(R.id.navDownloads)
+        navIndicatorBrowser = findViewById(R.id.navIndicatorBrowser)
+        navIndicatorFx = findViewById(R.id.navIndicatorFx)
+        navIndicatorDownloads = findViewById(R.id.navIndicatorDownloads)
+        ivNavBrowser = findViewById(R.id.ivNavBrowser)
+        ivNavFx = findViewById(R.id.ivNavFx)
+        ivNavDownloads = findViewById(R.id.ivNavDownloads)
+        tvNavBrowser = findViewById(R.id.tvNavBrowser)
+        tvNavFx = findViewById(R.id.tvNavFx)
+        tvNavDownloads = findViewById(R.id.tvNavDownloads)
+
         panelBrowserTab = findViewById(R.id.panelBrowserTab)
+        panelFxTab = findViewById(R.id.panelFxTab)
         panelDownloadsTab = findViewById(R.id.panelDownloadsTab)
+
+        brandIntroOverlay = findViewById(R.id.brandIntroOverlay)
         browserChromeContainer = findViewById(R.id.browserChromeContainer)
         btnToggleBrowserBars = findViewById(R.id.btnToggleBrowserBars)
-        tabFx = findViewById(R.id.tabFx)
-        tabBrowser = findViewById(R.id.tabBrowser)
-        tabDownloads = findViewById(R.id.tabDownloads)
-        btnLandscape = findViewById(R.id.btnLandscape)
-        btnMainPower = findViewById(R.id.btnMainPower)
-        btnToggleBubble = findViewById(R.id.btnToggleBubble)
-        tvMainStatus = findViewById(R.id.tvMainStatus)
-        tvBgPlayBadge = findViewById(R.id.tvBgPlayBadge)
-        btnBackgroundPlay = findViewById(R.id.btnBackgroundPlay)
-        btnNetworkBypass = findViewById(R.id.btnNetworkBypass)
-        tvNetworkBadge = findViewById(R.id.tvNetworkBadge)
-        tvNetworkSub = findViewById(R.id.tvNetworkSub)
-        bmNetworkBypass = findViewById(R.id.bmNetworkBypass)
-        bmPagePhotos = findViewById(R.id.bmPagePhotos)
+        btnRestoreBrowserBars = findViewById(R.id.btnRestoreBrowserBars)
+        fabBrowserDownload = findViewById(R.id.fabBrowserDownload)
         btnUrlPaste = findViewById(R.id.btnUrlPaste)
-        btnBrowserDownload = findViewById(R.id.btnBrowserDownload)
-        btnDesktopMode = findViewById(R.id.btnDesktopMode)
+        badgeDesktopActive = findViewById(R.id.badgeDesktopActive)
+        badgeNetworkActive = findViewById(R.id.badgeNetworkActive)
         etUrlBar = findViewById(R.id.etUrlBar)
         webProgress = findViewById(R.id.webProgress)
         webView = findViewById(R.id.musicWebView)
+
+        tvMainStatus = findViewById(R.id.tvMainStatus)
+        fxBinder = FxPanelBinder(this, panelFxTab)
 
         downloadsGridContainer = findViewById(R.id.downloadsGridContainer)
         downloadsColLeft = findViewById(R.id.downloadsColLeft)
         downloadsColRight = findViewById(R.id.downloadsColRight)
         etDownloadUrl = findViewById(R.id.etDownloadUrl)
         btnDlPasteClipboard = findViewById(R.id.btnDlPasteClipboard)
-        btnDlFromBrowser = findViewById(R.id.btnDlFromBrowser)
         btnDlAnalyze = findViewById(R.id.btnDlAnalyze)
         cardActiveDownload = findViewById(R.id.cardActiveDownload)
         tvActiveDlTitle = findViewById(R.id.tvActiveDlTitle)
@@ -450,50 +560,21 @@ class MainActivity : AppCompatActivity() {
         pbActiveDl = findViewById(R.id.pbActiveDl)
         tvActiveDlStage = findViewById(R.id.tvActiveDlStage)
         tvActiveDlDetail = findViewById(R.id.tvActiveDlDetail)
-        tvEngineVersion = findViewById(R.id.tvEngineVersion)
-        btnUpdateEngineStable = findViewById(R.id.btnUpdateEngineStable)
-        btnUpdateEngineNightly = findViewById(R.id.btnUpdateEngineNightly)
         tvHistoryCount = findViewById(R.id.tvHistoryCount)
         btnClearDlHistory = findViewById(R.id.btnClearDlHistory)
         tvHistoryEmpty = findViewById(R.id.tvHistoryEmpty)
         downloadHistoryContainer = findViewById(R.id.downloadHistoryContainer)
-
-        dotGold = findViewById(R.id.dotGold)
-        dotIndigo = findViewById(R.id.dotIndigo)
-        dotTeal = findViewById(R.id.dotTeal)
-
-        fxBinder = FxPanelBinder(this, panelFxTab)
     }
 
     private fun setupInteractions() {
-        tabFx.setOnClickListener { selectTab(0) }
-        tabBrowser.setOnClickListener { selectTab(1) }
-        tabDownloads.setOnClickListener {
+        // Hybrid Navigation
+        navBrowser.setOnClickListener { selectTab(0) }
+        navFx.setOnClickListener { selectTab(1) }
+        navDownloads.setOnClickListener {
             if (downloader.isAvailable) selectTab(2)
         }
 
-        dotGold.setOnClickListener {
-            FxRepository.update(this) { it.copy(palette = PaletteTheme.GOLD) }
-        }
-        dotIndigo.setOnClickListener {
-            FxRepository.update(this) { it.copy(palette = PaletteTheme.INDIGO) }
-        }
-        dotTeal.setOnClickListener {
-            FxRepository.update(this) { it.copy(palette = PaletteTheme.TEAL) }
-        }
-
-        btnToggleBrowserBars.setOnClickListener {
-            browserBarsHidden = !browserBarsHidden
-            renderBrowserChromeToggle(FxRepository.getState().palette)
-        }
-
-        btnLandscape.setOnClickListener {
-            val next = !FxRepository.getState().landscapeMode
-            FxRepository.update(this) { it.copy(landscapeMode = next) }
-            applyOrientation(next)
-            applyResponsiveLayout(next)
-        }
-
+        // Top Bar Controls
         btnMainPower.setOnClickListener {
             val next = !FxRepository.getState().enabled
             FxRepository.update(this) { it.copy(enabled = next, bypassed = false) }
@@ -502,42 +583,23 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        btnToggleBubble.setOnClickListener {
-            toggleFloatingBubble()
+        btnQuickFloating.setOnClickListener { toggleFloatingBubble() }
+        btnOpenSettings.setOnClickListener { openSettingsModal() }
+
+        // Browser Chrome Toggle (Fullscreen <-> Show Bar)
+        btnToggleBrowserBars.setOnClickListener {
+            browserBarsHidden = true
+            renderBrowserChromeToggle(FxRepository.getState().palette)
+        }
+        btnRestoreBrowserBars.setOnClickListener {
+            browserBarsHidden = false
+            renderBrowserChromeToggle(FxRepository.getState().palette)
         }
 
-        findViewById<View>(R.id.btnOpenMusicBrowser).setOnClickListener {
-            selectTab(1)
-            loadUrlInBrowser(URL_YT_MUSIC)
-        }
-
-        btnBackgroundPlay.setOnClickListener {
-            val next = !FxRepository.getState().backgroundPlay
-            webView.allowBackgroundPlayback = next
-            FxRepository.update(this) { it.copy(backgroundPlay = next) }
-            if (next) {
-                FloatingFxService.startAudioKeepAlive(this)
-            }
-        }
-
-        val openNetworkDialog = {
-            NetworkBypassManager.showSettingsDialog(this) { updated ->
-                NetworkBypassManager.applyFromState(this, updated) { msg ->
-                    runOnUiThread {
-                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                        if (browserLoadedOnce && activeTab == 1) {
-                            webView.reload()
-                        }
-                    }
-                }
-            }
-        }
-        btnNetworkBypass.setOnClickListener { openNetworkDialog() }
-        bmNetworkBypass.setOnClickListener { openNetworkDialog() }
-
-        findViewById<View>(R.id.btnClearCache).setOnClickListener {
-            webView.clearCache(true)
-            Toast.makeText(this, "Cache browser berhasil dibersihkan.", Toast.LENGTH_SHORT).show()
+        // VidMate-style Bottom-Right Floating Download Action Button (Pro Only)
+        fabBrowserDownload.setOnClickListener {
+            if (!downloader.isAvailable) return@setOnClickListener
+            handleAdaptiveBrowserDownload()
         }
 
         // Mini-Browser controls
@@ -558,15 +620,8 @@ class MainActivity : AppCompatActivity() {
             navigateFromInput(url)
         }
 
-        btnBrowserDownload.setOnClickListener {
-            if (!downloader.isAvailable) return@setOnClickListener
-            handleAdaptiveBrowserDownload(forcePhotosOnly = false)
-        }
-
-        bmPagePhotos.setOnClickListener {
-            if (!downloader.isAvailable) return@setOnClickListener
-            handleAdaptiveBrowserDownload(forcePhotosOnly = true)
-        }
+        badgeDesktopActive.setOnClickListener { openSettingsModal() }
+        badgeNetworkActive.setOnClickListener { openNetworkBypassDialog() }
 
         etUrlBar.setOnEditorActionListener { _, actionId, event ->
             if (actionId == EditorInfo.IME_ACTION_GO ||
@@ -579,19 +634,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        btnDesktopMode.setOnClickListener {
-            val next = !FxRepository.getState().desktopMode
-            FxRepository.update(this) { it.copy(desktopMode = next) }
-            applyWebViewDesktopMode(next, reloadIfLoaded = true)
-        }
-
         findViewById<View>(R.id.bmYtMusic).setOnClickListener { loadUrlInBrowser(URL_YT_MUSIC) }
-        findViewById<View>(R.id.bmYouTube).setOnClickListener { loadUrlInBrowser(URL_YOUTUBE) }
-        findViewById<View>(R.id.bmSoundCloud).setOnClickListener { loadUrlInBrowser(URL_SOUNDCLOUD) }
+        findViewById<View>(R.id.bmYouTube).setOnClickListener {
+            val ytUrl = if (FxRepository.getState().desktopMode) "https://www.youtube.com/" else URL_YOUTUBE
+            loadUrlInBrowser(ytUrl)
+        }
+        findViewById<View>(R.id.bmSoundCloud).setOnClickListener {
+            val scUrl = if (FxRepository.getState().desktopMode) "https://soundcloud.com/" else URL_SOUNDCLOUD
+            loadUrlInBrowser(scUrl)
+        }
         findViewById<View>(R.id.bmUraiNadaWeb).setOnClickListener { loadUrlInBrowser(URL_URAINADA) }
-        findViewById<View>(R.id.bmQuickBubble).setOnClickListener { toggleFloatingBubble() }
 
-        // Pro Downloader tab controls
+        // Pro Unduhan Tab Controls
         btnDlPasteClipboard.setOnClickListener {
             val clipText = readClipboardText()
             if (clipText.isNullOrBlank()) {
@@ -600,16 +654,6 @@ class MainActivity : AppCompatActivity() {
             }
             val url = DownloadFormatUtils.extractFirstHttpUrl(clipText) ?: clipText
             etDownloadUrl.setText(url)
-        }
-
-        btnDlFromBrowser.setOnClickListener {
-            val cur = webView.url?.takeIf { it.startsWith("http") }
-                ?: etUrlBar.text?.toString()?.trim().orEmpty()
-            if (cur.isBlank()) {
-                Toast.makeText(this, "Tab Browser belum membuka tautan.", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            etDownloadUrl.setText(cur)
         }
 
         btnDlAnalyze.setOnClickListener {
@@ -634,14 +678,6 @@ class MainActivity : AppCompatActivity() {
             tvActiveDlStage.text = "Membatalkan unduhan..."
         }
 
-        btnUpdateEngineStable.setOnClickListener {
-            triggerEngineUpdate(nightly = false)
-        }
-
-        btnUpdateEngineNightly.setOnClickListener {
-            triggerEngineUpdate(nightly = true)
-        }
-
         btnClearDlHistory.setOnClickListener {
             AlertDialog.Builder(this)
                 .setTitle("Hapus Daftar Riwayat?")
@@ -655,18 +691,70 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openNetworkBypassDialog() {
+        NetworkBypassManager.showSettingsDialog(this) { updated ->
+            NetworkBypassManager.applyFromState(this, updated) { msg ->
+                runOnUiThread {
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    if (browserLoadedOnce && activeTab == 0) {
+                        webView.reload()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun openSettingsModal() {
+        SettingsSheetDialog.show(
+            context = this,
+            isPro = downloader.isAvailable,
+            engineVersionText = latestEngineVersionLabel,
+            onToggleLandscape = { next ->
+                FxRepository.update(this) { it.copy(landscapeMode = next) }
+                applyOrientation(next)
+                applyResponsiveLayout(next)
+            },
+            onToggleDesktop = { next ->
+                FxRepository.update(this) { it.copy(desktopMode = next) }
+                applyWebViewDesktopMode(next, reloadIfLoaded = true)
+            },
+            onToggleBackgroundPlay = { next ->
+                webView.allowBackgroundPlayback = next
+                FxRepository.update(this) { it.copy(backgroundPlay = next) }
+                if (next) {
+                    FloatingFxService.startAudioKeepAlive(this)
+                }
+            },
+            onOpenNetworkSettings = {
+                openNetworkBypassDialog()
+            },
+            onUpdateEngine = { nightly ->
+                triggerEngineUpdate(nightly = nightly)
+            },
+            onClearCache = {
+                webView.clearCache(true)
+                Toast.makeText(this, "Cache browser berhasil dibersihkan.", Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        if (intent.getBooleanExtra(EXTRA_OPEN_BROWSER, false)) {
+            intent.removeExtra(EXTRA_OPEN_BROWSER)
+            selectTab(0)
+            return
+        }
         if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             val url = DownloadFormatUtils.extractFirstHttpUrl(sharedText) ?: return
-            selectTab(1)
+            selectTab(0)
             loadUrlInBrowser(url)
             if (downloader.isAvailable) {
                 etDownloadUrl.setText(url)
                 Toast.makeText(
                     this,
-                    "Link dibuka di Browser. Ketuk Unduh di pojok kanan atas kapan saja.",
+                    "Link dibuka di Browser. Ketuk tombol Unduh bulat di kanan bawah kapan saja.",
                     Toast.LENGTH_LONG
                 ).show()
             } else {
@@ -682,18 +770,26 @@ class MainActivity : AppCompatActivity() {
         return clip.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
     }
 
+    private fun formatThrowableDetail(t: Throwable, maxLen: Int = 180): String {
+        val root = t.cause ?: t
+        val raw = root.message?.trim().orEmpty()
+        val lastLine = raw.lines().lastOrNull { it.isNotBlank() }?.trim().orEmpty()
+        return if (lastLine.isNotEmpty()) {
+            lastLine.take(maxLen)
+        } else {
+            "${t.javaClass.simpleName} (${root.javaClass.simpleName})".take(maxLen)
+        }
+    }
+
     private fun warmUpDownloaderEngine() {
         engineExecutor.execute {
             runCatching {
                 downloader.ensureInitialized(applicationContext)
                 val ver = downloader.getEngineVersion(applicationContext)
-                runOnUiThread {
-                    tvEngineVersion.text = "Versi yt-dlp: $ver · Siap auto-update"
-                }
+                latestEngineVersionLabel = "Versi yt-dlp: $ver · Siap"
             }.onFailure { err ->
-                runOnUiThread {
-                    tvEngineVersion.text = "Mesin belum siap: ${err.message?.take(60) ?: "Error"}"
-                }
+                val detail = formatThrowableDetail(err, 90)
+                latestEngineVersionLabel = "Mesin belum siap: $detail"
             }
         }
     }
@@ -702,22 +798,15 @@ class MainActivity : AppCompatActivity() {
         if (!downloader.isAvailable || isUpdatingEngine) return
         isUpdatingEngine = true
         val tag = if (nightly) "Nightly" else "Stable"
-        tvEngineVersion.text = "Memeriksa pembaruan yt-dlp ($tag) dari GitHub..."
-        btnUpdateEngineStable.isEnabled = false
-        btnUpdateEngineNightly.isEnabled = false
+        latestEngineVersionLabel = "Memeriksa pembaruan yt-dlp ($tag)..."
+        Toast.makeText(this, "Memeriksa pembaruan yt-dlp ($tag) dari GitHub...", Toast.LENGTH_SHORT).show()
 
         engineExecutor.execute {
             val (ok, msg) = downloader.updateEngine(applicationContext, nightly)
             val ver = downloader.getEngineVersion(applicationContext)
+            latestEngineVersionLabel = if (ok) "Versi yt-dlp: $ver · Siap" else "Versi yt-dlp: $ver"
             runOnUiThread {
                 isUpdatingEngine = false
-                btnUpdateEngineStable.isEnabled = true
-                btnUpdateEngineNightly.isEnabled = true
-                tvEngineVersion.text = if (ok) {
-                    "Versi yt-dlp: $ver · Siap"
-                } else {
-                    "Versi yt-dlp: $ver"
-                }
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             }
         }
@@ -729,97 +818,32 @@ class MainActivity : AppCompatActivity() {
     private fun currentWebViewUserAgent(): String =
         if (FxRepository.getState().desktopMode) UA_DESKTOP else UA_MOBILE_CLEAN
 
-    /**
-     * Pro adaptive Browser Download handler:
-     * 1) Scans live DOM photos & HTML5 media + intercepted streams
-     * 2) On YouTube/Medsos -> runs yt-dlp (with 1-tap Foto switch + automatic Photo fallback on photo-only posts)
-     * 3) On generic websites -> opens Photo Gallery or Direct Web Stream picker seamlessly!
-     */
-    private fun handleAdaptiveBrowserDownload(forcePhotosOnly: Boolean) {
+    private fun handleAdaptiveBrowserDownload() {
         if (!downloader.isAvailable) return
         val currentUrl = webView.url?.takeIf { it.startsWith("http") }
             ?: etUrlBar.text?.toString()?.trim().orEmpty()
         if (currentUrl.isBlank()) {
-            Toast.makeText(this, "Buka dulu halaman web yang mau diunduh.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Buka dulu halaman YouTube / audio yang mau diunduh.", Toast.LENGTH_SHORT).show()
             return
         }
         etDownloadUrl.setText(currentUrl)
 
+        if (WebPageMediaScanner.isKnownVideoPlatform(currentUrl)) {
+            startAnalyzeAndShowSheet(currentUrl, null)
+            return
+        }
+
         webView.evaluateJavascript(WebPageMediaScanner.SCAN_PAGE_MEDIA_JS) { rawJson ->
+            if (isFinishing || isDestroyed) return@evaluateJavascript
             val scan = WebPageMediaScanner.parseJsScanOutput(
                 rawJsResult = rawJson,
                 pageUrl = currentUrl,
                 interceptedStreams = capturedPageStreams.values.toList()
             )
-
-            if (forcePhotosOnly) {
-                if (scan.photos.isEmpty()) {
-                    Toast.makeText(
-                        this,
-                        "Tidak ada foto resolusi jelas yang terdeteksi di halaman ini. Coba gulir halaman atau tekan lama tepat di atas foto.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                } else {
-                    openPhotoGallery(scan)
-                }
-                return@evaluateJavascript
-            }
-
-            if (WebPageMediaScanner.isKnownVideoPlatform(currentUrl)) {
+            if (scan.directMedia.isNotEmpty()) {
+                showDirectMediaPicker(scan)
+            } else {
                 startAnalyzeAndShowSheet(currentUrl, scan)
-                return@evaluateJavascript
-            }
-
-            // Generic website: adapt seamlessly to direct HTML5 media and/or detected photos
-            when {
-                scan.directMedia.isNotEmpty() && scan.photos.isNotEmpty() -> {
-                    val items = arrayOf(
-                        "Unduh Video / Audio di Halaman (${scan.directMedia.size})",
-                        "Pilih Foto di Halaman (${scan.photos.size} Foto)",
-                        "Analisa URL via Mesin yt-dlp"
-                    )
-                    AlertDialog.Builder(this)
-                        .setTitle("Media Terdeteksi di Halaman")
-                        .setItems(items) { _, which ->
-                            when (which) {
-                                0 -> showDirectMediaPicker(scan)
-                                1 -> openPhotoGallery(scan)
-                                2 -> startAnalyzeAndShowSheet(currentUrl, scan)
-                            }
-                        }
-                        .setNegativeButton("Batal", null)
-                        .show()
-                }
-
-                scan.directMedia.isNotEmpty() -> {
-                    showDirectMediaPicker(scan)
-                }
-
-                scan.photos.isNotEmpty() -> {
-                    openPhotoGallery(scan)
-                }
-
-                else -> {
-                    startAnalyzeAndShowSheet(currentUrl, scan)
-                }
-            }
-        }
-    }
-
-    private fun openPhotoGallery(scan: PageScanResult) {
-        val ref = scan.pageUrl
-        val cookie = currentWebViewCookie(ref)
-        val ua = currentWebViewUserAgent()
-        PhotoGalleryDialog.showGalleryDialog(
-            context = this,
-            scanResult = scan,
-            referer = ref,
-            cookie = cookie,
-            userAgent = ua,
-            palette = FxRepository.getState().palette
-        ) { selectedPhotos ->
-            runWithStoragePermission {
-                startPhotoBatchDownload(selectedPhotos, scan.pageTitle, ref)
             }
         }
     }
@@ -836,7 +860,6 @@ class MainActivity : AppCompatActivity() {
             .setItems(labels) { _, which ->
                 val chosen = list[which]
                 if (chosen.url.lowercase(Locale.US).contains(".m3u8")) {
-                    // HLS streams merge cleanly via yt-dlp + FFmpeg (and support UraiNada FX!)
                     startAnalyzeAndShowSheet(chosen.url, scan)
                 } else {
                     runWithStoragePermission {
@@ -876,17 +899,10 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (loadingDialog.isShowing) loadingDialog.dismiss()
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    val photoCount = pageScan?.photos?.size ?: 0
                     DownloadSheetDialog(
                         context = this,
                         analysis = analysis,
-                        currentFxState = FxRepository.getState(),
-                        detectedPhotoCount = photoCount,
-                        onOpenPhotos = if (pageScan != null && photoCount > 0) {
-                            { openPhotoGallery(pageScan) }
-                        } else {
-                            null
-                        }
+                        currentFxState = FxRepository.getState()
                     ) { option, videoContainer, applyFx, fxState, fxLabel ->
                         runWithStoragePermission {
                             startDownloadJob(
@@ -900,23 +916,11 @@ class MainActivity : AppCompatActivity() {
                         }
                     }.show()
                 }
-            } catch (e: Exception) {
-                val rawErr = e.message?.trim().orEmpty().ifEmpty { "Tidak dapat membaca media dari tautan ini." }
-                val cleanErr = rawErr.lines().lastOrNull { it.isNotBlank() }?.take(220) ?: rawErr.take(220)
+            } catch (e: Throwable) {
+                val cleanErr = formatThrowableDetail(e, 220)
                 runOnUiThread {
                     if (loadingDialog.isShowing) loadingDialog.dismiss()
                     if (isFinishing || isDestroyed) return@runOnUiThread
-
-                    // If yt-dlp didn't find video (e.g. photo-only IG/Reddit/blog page), open detected photos automatically!
-                    if (pageScan != null && pageScan.photos.isNotEmpty()) {
-                        Toast.makeText(
-                            this,
-                            "Tidak ada video di tautan ini — menampilkan ${pageScan.photos.size} foto di halaman.",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        openPhotoGallery(pageScan)
-                        return@runOnUiThread
-                    }
 
                     AlertDialog.Builder(this)
                         .setTitle("Gagal Menganalisa Tautan")
@@ -924,7 +928,6 @@ class MainActivity : AppCompatActivity() {
                             "$cleanErr\n\nJika YouTube baru saja mengganti cipher, ketuk Update yt-dlp Nightly di bawah lalu coba lagi."
                         )
                         .setPositiveButton("Update yt-dlp Nightly") { _, _ ->
-                            selectTab(2)
                             triggerEngineUpdate(nightly = true)
                         }
                         .setNegativeButton("Tutup", null)
@@ -943,87 +946,6 @@ class MainActivity : AppCompatActivity() {
             legacyStoragePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
             action()
-        }
-    }
-
-    private fun startPhotoBatchDownload(photos: List<DetectedPhoto>, pageTitle: String, referer: String?) {
-        if (photos.isEmpty()) return
-        if (activeDownloadJobId != null) {
-            Toast.makeText(this, "Masih ada unduhan berjalan. Tunggu selesai atau batalkan dulu.", Toast.LENGTH_SHORT).show()
-            selectTab(2)
-            return
-        }
-
-        val jobId = "img_${UUID.randomUUID().toString().take(8)}"
-        activeDownloadJobId = jobId
-        activeCustomCancelFlag.set(false)
-        selectTab(2)
-
-        val total = photos.size
-        cardActiveDownload.visibility = View.VISIBLE
-        tvActiveDlTitle.text = if (total == 1) "Foto: $pageTitle" else "Mengunduh $total Foto: $pageTitle"
-        pbActiveDl.progress = 2
-        tvActiveDlStage.text = "Menyiapkan unduhan foto..."
-        tvActiveDlDetail.text = "0/$total"
-
-        val ua = currentWebViewUserAgent()
-        FloatingFxService.startAudioKeepAlive(this)
-
-        downloadExecutor.execute {
-            var savedCount = 0
-            var lastFileName = ""
-            try {
-                for (idx in photos.indices) {
-                    if (activeCustomCancelFlag.get()) {
-                        throw InterruptedException("Unduhan foto dibatalkan.")
-                    }
-                    val photo = photos[idx]
-                    val pctStart = ((idx * 100) / total).coerceIn(2, 95)
-                    runOnUiThread {
-                        pbActiveDl.progress = pctStart
-                        tvActiveDlStage.text = "Mengunduh foto ${idx + 1} dari $total..."
-                        tvActiveDlDetail.text = "${idx + 1}/$total"
-                    }
-                    val cookie = currentWebViewCookie(photo.url) ?: referer?.let { currentWebViewCookie(it) }
-                    val suffix = if (total > 1) "${idx + 1}" else ""
-                    val rec = WebPhotoDownloader.downloadOriginalPhoto(
-                        context = applicationContext,
-                        imageUrl = photo.url,
-                        pageTitle = photo.alt.ifBlank { pageTitle },
-                        indexSuffix = suffix,
-                        referer = referer,
-                        cookie = cookie,
-                        userAgent = ua
-                    )
-                    savedCount++
-                    lastFileName = rec.fileName
-                }
-
-                runOnUiThread {
-                    activeDownloadJobId = null
-                    cardActiveDownload.visibility = View.GONE
-                    renderDownloadHistory()
-                    val msg = if (savedCount == 1) {
-                        "Foto tersimpan di Download/UraiNada/$lastFileName"
-                    } else {
-                        "$savedCount foto asli tersimpan di Download/UraiNada!"
-                    }
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                }
-            } catch (e: Exception) {
-                val cancelled = e is InterruptedException || activeCustomCancelFlag.get()
-                val msg = if (cancelled) {
-                    if (savedCount > 0) "Dibatalkan ($savedCount foto sempat tersimpan)." else "Unduhan foto dibatalkan."
-                } else {
-                    "Unduhan foto gagal: ${e.message?.take(140) ?: "Error"}"
-                }
-                runOnUiThread {
-                    activeDownloadJobId = null
-                    cardActiveDownload.visibility = View.GONE
-                    renderDownloadHistory()
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                }
-            }
         }
     }
 
@@ -1051,7 +973,7 @@ class MainActivity : AppCompatActivity() {
 
         downloadExecutor.execute {
             try {
-                val rec = WebPhotoDownloader.downloadDirectStream(
+                val rec = DirectStreamDownloader.downloadDirectStream(
                     context = applicationContext,
                     media = media,
                     pageTitle = pageTitle,
@@ -1076,9 +998,9 @@ class MainActivity : AppCompatActivity() {
                         Toast.LENGTH_LONG
                     ).show()
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 val cancelled = e is InterruptedException || activeCustomCancelFlag.get()
-                val msg = if (cancelled) "Unduhan dibatalkan." else "Gagal mengunduh stream: ${e.message?.take(140) ?: "Error"}"
+                val msg = if (cancelled) "Unduhan dibatalkan." else "Gagal mengunduh stream: ${formatThrowableDetail(e, 140)}"
                 runOnUiThread {
                     activeDownloadJobId = null
                     cardActiveDownload.visibility = View.GONE
@@ -1147,12 +1069,12 @@ class MainActivity : AppCompatActivity() {
                         Toast.LENGTH_LONG
                     ).show()
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 val cancelled = e is InterruptedException || e.javaClass.simpleName.contains("Canceled", true)
                 val msg = if (cancelled) {
                     "Unduhan dibatalkan."
                 } else {
-                    "Unduhan gagal: ${e.message?.lines()?.lastOrNull { it.isNotBlank() }?.take(160) ?: "Kesalahan tidak diketahui"}"
+                    "Unduhan gagal: ${formatThrowableDetail(e, 160)}"
                 }
                 runOnUiThread {
                     activeDownloadJobId = null
@@ -1167,7 +1089,8 @@ class MainActivity : AppCompatActivity() {
         if (!downloader.isAvailable) return
         val pal = FxRepository.getState().palette
         val records = DownloadHistoryStore.getAll(this)
-        tvHistoryCount.text = "Riwayat Unduhan (${records.size})"
+        tvHistoryCount.text = "Riwayat (${records.size}) · Download/UraiNada"
+        tvNavDownloads.text = if (records.isEmpty()) "Unduhan" else "Unduh (${records.size})"
         btnClearDlHistory.visibility = if (records.isEmpty()) View.GONE else View.VISIBLE
         tvHistoryEmpty.visibility = if (records.isEmpty()) View.VISIBLE else View.GONE
 
@@ -1360,7 +1283,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupBackNavigation() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (activeTab == 1 && webView.canGoBack()) {
+                if (activeTab == 0 && webView.canGoBack()) {
                     webView.goBack()
                 } else if (activeTab != 0) {
                     selectTab(0)
@@ -1420,50 +1343,49 @@ class MainActivity : AppCompatActivity() {
     private fun selectTab(index: Int) {
         val safeIndex = if (index == 2 && !downloader.isAvailable) 0 else index
         activeTab = safeIndex
-        panelFxTab.visibility = if (safeIndex == 0) View.VISIBLE else View.GONE
-        panelBrowserTab.visibility = if (safeIndex == 1) View.VISIBLE else View.GONE
+        panelBrowserTab.visibility = if (safeIndex == 0) View.VISIBLE else View.GONE
+        panelFxTab.visibility = if (safeIndex == 1) View.VISIBLE else View.GONE
         panelDownloadsTab.visibility = if (safeIndex == 2 && downloader.isAvailable) View.VISIBLE else View.GONE
-        if (safeIndex == 1 && !browserLoadedOnce) {
+        if (safeIndex == 0 && !browserLoadedOnce) {
             loadUrlInBrowser(URL_YT_MUSIC)
         }
         if (safeIndex == 2 && downloader.isAvailable) {
             renderDownloadHistory()
         }
-        applyResponsiveLayout(isCurrentScreenLandscape())
-        renderTabButtons(FxRepository.getState().palette)
-        renderBrowserChromeToggle(FxRepository.getState().palette)
+        val pal = FxRepository.getState().palette
+        renderBottomNav(pal)
+        renderBrowserChromeToggle(pal)
     }
 
     private fun renderBrowserChromeToggle(pal: PaletteTheme) {
-        val onBrowser = activeTab == 1
-        btnToggleBrowserBars.visibility = if (onBrowser) View.VISIBLE else View.GONE
+        val onBrowser = activeTab == 0
         browserChromeContainer.visibility = if (onBrowser && !browserBarsHidden) View.VISIBLE else View.GONE
+        btnRestoreBrowserBars.visibility = if (onBrowser && browserBarsHidden) View.VISIBLE else View.GONE
         if (browserBarsHidden) {
-            btnToggleBrowserBars.text = "Bar"
-            btnToggleBrowserBars.background = makePillBg(pal.accentColor, pal.accentColor, 8)
-            btnToggleBrowserBars.setTextColor(Color.WHITE)
-        } else {
-            btnToggleBrowserBars.text = "Penuh"
-            btnToggleBrowserBars.background = makePillBg(Color.parseColor("#1E2128"), Color.parseColor("#252932"), 8)
-            btnToggleBrowserBars.setTextColor(Color.parseColor("#9CA3AF"))
+            btnRestoreBrowserBars.background = makePillBg(pal.accentColor, pal.accentColor, 10)
+            btnRestoreBrowserBars.setTextColor(Color.WHITE)
         }
     }
 
-    private fun renderTabButtons(pal: PaletteTheme) {
-        val muted = Color.parseColor("#9CA3AF")
-        fun styleTab(tv: TextView, selected: Boolean) {
-            if (selected) {
-                tv.background = makePillBg(pal.accentColor, pal.accentColor, 8)
-                tv.setTextColor(Color.WHITE)
+    private fun renderBottomNav(pal: PaletteTheme) {
+        val muted = Color.parseColor("#8A93A4")
+        val transparent = Color.TRANSPARENT
+
+        fun styleItem(ind: View, iv: ImageView, tv: TextView, selected: Boolean) {
+            ind.background = if (selected) {
+                makePillBg(pal.accentColor, pal.accentColor, 4)
             } else {
-                tv.background = null
-                tv.setTextColor(muted)
+                makePillBg(transparent, transparent, 4)
             }
+            val color = if (selected) pal.accentTextColor else muted
+            iv.imageTintList = ColorStateList.valueOf(color)
+            tv.setTextColor(color)
         }
-        styleTab(tabFx, activeTab == 0)
-        styleTab(tabBrowser, activeTab == 1)
+
+        styleItem(navIndicatorBrowser, ivNavBrowser, tvNavBrowser, activeTab == 0)
+        styleItem(navIndicatorFx, ivNavFx, tvNavFx, activeTab == 1)
         if (downloader.isAvailable) {
-            styleTab(tabDownloads, activeTab == 2)
+            styleItem(navIndicatorDownloads, ivNavDownloads, tvNavDownloads, activeTab == 2)
         }
     }
 
@@ -1485,37 +1407,6 @@ class MainActivity : AppCompatActivity() {
         cookies.setAcceptThirdPartyCookies(webView, true)
 
         applyWebViewDesktopMode(FxRepository.getState().desktopMode, reloadIfLoaded = false)
-
-        // Pro only: Long-press on any image inside Browser to download that exact single photo in original format
-        if (downloader.isAvailable) {
-            webView.setOnLongClickListener {
-                val hit = webView.hitTestResult
-                val extra = hit.extra?.trim().orEmpty()
-                val isImg = hit.type == WebView.HitTestResult.IMAGE_TYPE ||
-                    hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
-                if (isImg && (extra.startsWith("http://", true) || extra.startsWith("https://", true) || extra.startsWith("data:image/", true))) {
-                    val pageUrl = webView.url
-                    val pageTitle = webView.title?.takeIf { it.isNotBlank() } ?: "Foto_Web"
-                    val cookie = currentWebViewCookie(extra) ?: pageUrl?.let { currentWebViewCookie(it) }
-                    PhotoGalleryDialog.showSinglePhotoDialog(
-                        context = this,
-                        imageUrl = extra,
-                        pageTitle = pageTitle,
-                        referer = pageUrl,
-                        cookie = cookie,
-                        userAgent = currentWebViewUserAgent(),
-                        palette = FxRepository.getState().palette
-                    ) { singlePhoto ->
-                        runWithStoragePermission {
-                            startPhotoBatchDownload(listOf(singlePhoto), pageTitle, pageUrl)
-                        }
-                    }
-                    true
-                } else {
-                    false
-                }
-            }
-        }
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -1611,24 +1502,34 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun rewriteUrlForDesktopMode(url: String, desktop: Boolean): String {
+        return if (desktop) {
+            url.replace("://m.youtube.com", "://www.youtube.com")
+                .replace("://m.soundcloud.com", "://soundcloud.com")
+                .replace("://m.facebook.com", "://www.facebook.com")
+                .replace("://mobile.twitter.com", "://x.com")
+        } else {
+            url.replace("://www.youtube.com", "://m.youtube.com")
+                .replace("://soundcloud.com", "://m.soundcloud.com")
+                .replace("://www.facebook.com", "://m.facebook.com")
+        }
+    }
+
     private fun applyWebViewDesktopMode(desktop: Boolean, reloadIfLoaded: Boolean) {
         val settings = webView.settings
         settings.userAgentString = if (desktop) UA_DESKTOP else UA_MOBILE_CLEAN
         settings.useWideViewPort = desktop
         settings.loadWithOverviewMode = desktop
-        if (desktop) {
-            webView.setInitialScale(0)
-        }
+        settings.textZoom = if (desktop) 95 else 100
+        webView.setInitialScale(0)
         if (reloadIfLoaded && browserLoadedOnce) {
             val cur = webView.url ?: URL_YT_MUSIC
-            val target = if (desktop && cur.contains("://m.youtube.com")) {
-                cur.replace("://m.youtube.com", "://www.youtube.com")
-            } else if (!desktop && cur.contains("://www.youtube.com")) {
-                cur.replace("://www.youtube.com", "://m.youtube.com")
+            val target = rewriteUrlForDesktopMode(cur, desktop)
+            if (target == cur) {
+                webView.reload()
             } else {
-                cur
+                webView.loadUrl(target)
             }
-            webView.loadUrl(target)
         }
     }
 
@@ -1653,7 +1554,7 @@ class MainActivity : AppCompatActivity() {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return
         val extracted = DownloadFormatUtils.extractFirstHttpUrl(trimmed)
-        val target = when {
+        val rawTarget = when {
             extracted != null -> extracted
             trimmed.contains(".") && !trimmed.contains(" ") -> "https://$trimmed"
             else -> {
@@ -1661,7 +1562,8 @@ class MainActivity : AppCompatActivity() {
                 "https://music.youtube.com/search?q=$encoded"
             }
         }
-        loadUrlInBrowser(target)
+        val finalTarget = rewriteUrlForDesktopMode(rawTarget, FxRepository.getState().desktopMode)
+        loadUrlInBrowser(finalTarget)
     }
 
     private fun loadUrlInBrowser(url: String) {
@@ -1744,9 +1646,14 @@ class MainActivity : AppCompatActivity() {
                 var c = window.__URAINADA_APK_CFG__;
                 if (!c) return;
                 try {
+                  var preserveChanged = (el.__urainadaLastPreserve !== c.preserve);
+                  el.__urainadaLastPreserve = c.preserve;
                   el.preservesPitch = c.preserve;
                   if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = c.preserve;
-                  if (Math.abs(el.playbackRate - c.rate) > 0.004) {
+                  if (preserveChanged || Math.abs(el.playbackRate - c.rate) > 0.004) {
+                    if (preserveChanged && Math.abs(el.playbackRate - c.rate) <= 0.004) {
+                      el.playbackRate = (c.rate > 1.0 ? c.rate - 0.01 : c.rate + 0.01);
+                    }
                     el.playbackRate = c.rate;
                   }
                 } catch (e) {}
@@ -1805,6 +1712,10 @@ class MainActivity : AppCompatActivity() {
                 var obs = new MutationObserver(scanAll);
                 obs.observe(document.documentElement, { childList: true, subtree: true });
                 window.addEventListener('yt-navigate-finish', function() { setTimeout(scanAll, 250); });
+                setInterval(function() {
+                  var c = window.__URAINADA_APK_CFG__;
+                  if (c && c.active) scanAll();
+                }, 650);
               }
               scanAll();
             })();
@@ -1821,16 +1732,15 @@ class MainActivity : AppCompatActivity() {
         val textMuted = Color.parseColor("#9CA3AF")
         val emerald = Color.parseColor("#10B981")
 
-        renderTabButtons(pal)
+        renderBottomNav(pal)
         renderBrowserChromeToggle(pal)
         fxBinder.render(state)
 
-        // Edition badge accent
+        // Edition badge + Pro Download FAB & CTA
         if (downloader.isAvailable) {
             tvEditionBadge.background = makePillBg(pal.accentSoftColor, pal.accentColor, 6)
             tvEditionBadge.setTextColor(pal.accentTextColor)
-            btnBrowserDownload.background = makePillBg(pal.accentColor, pal.accentColor, 8)
-            btnBrowserDownload.setTextColor(Color.WHITE)
+            fabBrowserDownload.background = makeCircleBg(pal.accentColor, pal.accentTextColor)
             btnDlAnalyze.background = makePillBg(pal.accentColor, pal.accentColor, 9)
             btnDlAnalyze.setTextColor(Color.WHITE)
         } else {
@@ -1838,37 +1748,25 @@ class MainActivity : AppCompatActivity() {
             tvEditionBadge.setTextColor(textMuted)
         }
 
-        // Palette swatch circles
-        fun styleSwatch(view: View, fill: Int, selected: Boolean) {
-            view.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(fill)
-                setStroke(dp(if (selected) 2 else 1), if (selected) Color.WHITE else border)
-            }
-        }
-        styleSwatch(dotGold, Color.parseColor("#F59E0B"), pal == PaletteTheme.GOLD)
-        styleSwatch(dotIndigo, Color.parseColor("#6366F1"), pal == PaletteTheme.INDIGO)
-        styleSwatch(dotTeal, Color.parseColor("#14B8A6"), pal == PaletteTheme.TEAL)
+        // Settings gear tint
+        btnOpenSettings.imageTintList = ColorStateList.valueOf(textMain)
 
-        // Landscape button
-        if (state.landscapeMode) {
-            btnLandscape.background = makePillBg(pal.accentColor, pal.accentColor, 8)
-            btnLandscape.setTextColor(Color.WHITE)
-        } else {
-            btnLandscape.background = makePillBg(bgSubtle, border, 8)
-            btnLandscape.setTextColor(textMain)
-        }
-
-        // Desktop mode button
+        // Active-only Desktop & Anti-Blokir indicators in Browser strip (no clutter when OFF)
+        badgeDesktopActive.visibility = if (state.desktopMode) View.VISIBLE else View.GONE
         if (state.desktopMode) {
-            btnDesktopMode.background = makePillBg(pal.accentColor, pal.accentColor, 8)
-            btnDesktopMode.setTextColor(Color.WHITE)
-        } else {
-            btnDesktopMode.background = makePillBg(bgSubtle, border, 8)
-            btnDesktopMode.setTextColor(textMuted)
+            badgeDesktopActive.background = makePillBg(pal.accentSoftColor, pal.accentColor, 8)
+            badgeDesktopActive.setTextColor(pal.accentTextColor)
         }
 
-        // Main power pill
+        val netOn = state.networkMode != NetworkBypassMode.OFF
+        badgeNetworkActive.visibility = if (netOn) View.VISIBLE else View.GONE
+        if (netOn) {
+            badgeNetworkActive.text = if (state.networkMode == NetworkBypassMode.CUSTOM_PROXY) "Proxy ON" else "Anti-Blokir ON"
+            badgeNetworkActive.background = makePillBg(Color.parseColor("#1F10B981"), emerald, 8)
+            badgeNetworkActive.setTextColor(emerald)
+        }
+
+        // Consistent Aktif / Asli / Mati master power pill
         if (state.enabled) {
             btnMainPower.text = if (state.bypassed) "Asli" else "Aktif"
             btnMainPower.background = makePillBg(pal.accentColor, pal.accentColor, 9)
@@ -1879,57 +1777,6 @@ class MainActivity : AppCompatActivity() {
             btnMainPower.setTextColor(textMuted)
         }
 
-        // Background play toggle
-        btnBackgroundPlay.background = if (state.backgroundPlay) {
-            makePillBg(pal.accentSoftColor, pal.accentColor, 10)
-        } else {
-            makePillBg(Color.parseColor("#0E0F12"), border, 10)
-        }
-        tvBgPlayBadge.text = if (state.backgroundPlay) "AKTIF" else "MATI"
-        tvBgPlayBadge.background = if (state.backgroundPlay) {
-            makePillBg(pal.accentColor, pal.accentColor, 6)
-        } else {
-            makePillBg(bgSubtle, border, 6)
-        }
-        tvBgPlayBadge.setTextColor(if (state.backgroundPlay) Color.WHITE else textMuted)
-
-        // Anti-Blokir & Proxy Kustom status (Kontrol card + Browser quick pill)
-        val netOn = state.networkMode != NetworkBypassMode.OFF
-        btnNetworkBypass.background = if (netOn) {
-            makePillBg(Color.parseColor("#1F10B981"), emerald, 10)
-        } else {
-            makePillBg(Color.parseColor("#0E0F12"), border, 10)
-        }
-        tvNetworkBadge.text = when (state.networkMode) {
-            NetworkBypassMode.OFF -> "MATI"
-            NetworkBypassMode.ANTI_BLOCK -> "AKTIF"
-            NetworkBypassMode.CUSTOM_PROXY -> "PROXY"
-        }
-        tvNetworkBadge.background = if (netOn) {
-            makePillBg(emerald, emerald, 6)
-        } else {
-            makePillBg(bgSubtle, border, 6)
-        }
-        tvNetworkBadge.setTextColor(if (netOn) Color.WHITE else textMuted)
-        tvNetworkSub.text = when (state.networkMode) {
-            NetworkBypassMode.OFF -> "DoH 1.1.1.1 + SNI Split lokal atau Proxy luar negeri khusus UraiNada"
-            NetworkBypassMode.ANTI_BLOCK -> "DoH 1.1.1.1 + SNI Split lokal aktif · Tembus blokir DNS & DPI ISP"
-            NetworkBypassMode.CUSTOM_PROXY -> "Proxy kustom aktif: ${state.customProxyUrl.take(40)}"
-        }
-
-        bmNetworkBypass.text = when (state.networkMode) {
-            NetworkBypassMode.OFF -> "Anti-Blokir"
-            NetworkBypassMode.ANTI_BLOCK -> "Anti-Blokir ON"
-            NetworkBypassMode.CUSTOM_PROXY -> "Proxy ON"
-        }
-        if (netOn) {
-            bmNetworkBypass.background = makePillBg(Color.parseColor("#1F10B981"), emerald, 8)
-            bmNetworkBypass.setTextColor(emerald)
-        } else {
-            bmNetworkBypass.background = makePillBg(bgSubtle, border, 8)
-            bmNetworkBypass.setTextColor(textMuted)
-        }
-
         renderServiceStatus(state)
         if (downloader.isAvailable && activeTab == 2) {
             renderDownloadHistory()
@@ -1937,24 +1784,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderServiceStatus(state: FxState) {
-        val pal = state.palette
         val bubbleOn = FloatingFxService.isBubbleVisible
         val target = AudioDspManager.getActiveTargetLabel()
+        val emerald = Color.parseColor("#10B981")
+        val border = Color.parseColor("#252932")
+        val bgSubtle = Color.parseColor("#1E2128")
+        val textMain = Color.parseColor("#F4F5F7")
+
         tvMainStatus.text = when {
-            bubbleOn && state.enabled -> "Panel Mengambang Aktif · $target"
-            bubbleOn -> "Panel Mengambang Aktif · Pilih preset untuk mulai efek"
-            state.enabled -> "DSP Aktif · $target"
-            else -> "Tombol pintas di atas Spotify, YouTube, YT Music & TikTok"
+            bubbleOn && state.enabled -> "Panel Mengambang ON · $target"
+            bubbleOn -> "Panel Mengambang ON · Pilih preset di bawah"
+            state.enabled -> target
+            else -> "DSP Global siap · Pilih preset atau geser EQ"
         }
 
         if (bubbleOn) {
-            btnToggleBubble.text = "Sembunyikan Panel Mengambang"
-            btnToggleBubble.background = makePillBg(pal.accentSoftColor, pal.accentColor, 11)
-            btnToggleBubble.setTextColor(pal.accentTextColor)
+            btnQuickFloating.background = makePillBg(Color.parseColor("#2210B981"), emerald, 9)
+            ivQuickFloating.imageTintList = ColorStateList.valueOf(emerald)
+            tvQuickFloating.setTextColor(emerald)
+            tvQuickFloating.text = "Panel ON"
         } else {
-            btnToggleBubble.text = "Tampilkan Panel Mengambang"
-            btnToggleBubble.background = makePillBg(pal.accentColor, pal.accentColor, 11)
-            btnToggleBubble.setTextColor(Color.WHITE)
+            btnQuickFloating.background = makePillBg(bgSubtle, border, 9)
+            ivQuickFloating.imageTintList = ColorStateList.valueOf(textMain)
+            tvQuickFloating.setTextColor(textMain)
+            tvQuickFloating.text = "Panel"
         }
     }
 }

@@ -5,13 +5,13 @@
     android:layout_height="52dp"
     android:background="@drawable/bg_floating_bubble"
     android:elevation="10dp"
-    android:padding="9dp">
+    android:padding="11dp">
 
     <ImageView
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:contentDescription="Tombol Mengambang UraiNada FX"
-        android:src="@drawable/ic_urainada_logo" />
+        android:contentDescription="@string/app_name"
+        android:src="@drawable/ic_urainada_mark" />
 
     <View
         android:id="@+id/bubbleStatusDot"

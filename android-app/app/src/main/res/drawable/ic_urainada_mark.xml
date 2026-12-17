@@ -1,0 +1,19 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="32dp"
+    android:height="32dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+    <!-- Pure transparent D1 strokes (no outer square box) for circular Floating Bubble -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.0"
+        android:strokeLineCap="round"
+        android:pathData="M6,9.5 L6,17.5 C6,22.8 9.2,24.5 11.6,24.5 C14.1,24.5 15.2,22.2 15.6,18.2" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#F59E0B"
+        android:strokeWidth="3.0"
+        android:strokeLineCap="round"
+        android:pathData="M16.4,13.8 C16.8,9.8 17.9,7.5 20.4,7.5 C22.8,7.5 26,9.2 26,14.5 L26,22.5" />
+</vector>

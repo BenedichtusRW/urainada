@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -25,7 +26,6 @@ class FxPanelBinder(
 
     private val tvRateBadge: TextView = root.findViewById(R.id.tvRateBadge)
     private val btnCompare: TextView = root.findViewById(R.id.btnCompareOriginal)
-    private val btnReset: TextView = root.findViewById(R.id.btnResetFx)
 
     private val presetViews: Map<String, TextView> = mapOf(
         "normal" to root.findViewById(R.id.presetNormal),
@@ -194,24 +194,6 @@ class FxPanelBinder(
             FxRepository.update(context) { cur -> cur.copy(bypassed = !cur.bypassed) }
         }
 
-        btnReset.setOnClickListener {
-            FxRepository.update(context) { cur ->
-                cur.copy(
-                    enabled = false,
-                    bypassed = false,
-                    speed = 1.0f,
-                    pitch = 0f,
-                    preservesPitch = true,
-                    bass = 0,
-                    mid = 0,
-                    treble = 0,
-                    reverbWet = 0,
-                    limiterEnabled = true,
-                    volumePct = 100
-                )
-            }
-        }
-
         btnLimiter.setOnClickListener {
             FxRepository.update(context) { cur ->
                 cur.copy(enabled = true, bypassed = false, limiterEnabled = !cur.limiterEnabled)
@@ -290,7 +272,7 @@ class FxPanelBinder(
             val rate = state.effectiveRate()
             val effSt = state.effectivePitchSemitones()
             val stStr = if (effSt > 0f) "+$effSt" else "$effSt"
-            tvRateBadge.text = String.format("%.2fx · %s st", rate, stStr)
+            tvRateBadge.text = String.format(Locale.US, "%.2fx · %s st", rate, stStr)
 
             // Non-destructive Original/FX compare button
             val showCompare = state.enabled && state.hasAnyFx()
@@ -390,7 +372,7 @@ class FxPanelBinder(
             tvPitchLockBadge.setTextColor(if (unlocked) Color.WHITE else textMuted)
 
             sbSpeed.progress = ((state.speed * 100).toInt() - 50).coerceIn(0, 100)
-            tvSpeedVal.text = String.format("%.2fx", state.speed)
+            tvSpeedVal.text = String.format(Locale.US, "%.2fx", state.speed)
             tvSpeedVal.setTextColor(pal.accentTextColor)
 
             sbPitch.progress = ((state.pitch * 2f).toInt() + 12).coerceIn(0, 24)

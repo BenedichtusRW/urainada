@@ -15,7 +15,9 @@ import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.media.audiofx.AudioEffect
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.util.DisplayMetrics
@@ -106,14 +108,23 @@ class FloatingFxService : Service() {
     private var bubbleStatusDot: View? = null
 
     private val sessionReceiver = AudioSessionReceiver()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var receiverRegistered = false
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile
+    private var stopping = false
 
     private val stateListener: (FxState) -> Unit = { state ->
-        AudioDspManager.applyState(state)
-        syncWakeLock(state)
-        updateOverlayVisuals(state)
-        updateNotification(state)
+        if (!stopping) {
+            AudioDspManager.applyState(state)
+            syncWakeLock(state)
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                updateOverlayVisuals(state)
+            } else {
+                mainHandler.post { if (!stopping) updateOverlayVisuals(state) }
+            }
+            updateNotification(state)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -154,8 +165,10 @@ class FloatingFxService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP_ALL -> {
+                stopping = true
                 removeOverlayViews()
                 AudioDspManager.stopAll()
+                FxRepository.update(this) { it.copy(enabled = false, bypassed = false) }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -473,6 +486,7 @@ class FloatingFxService : Service() {
             startActivity(
                 Intent(this, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    putExtra(MainActivity.EXTRA_OPEN_BROWSER, true)
                 }
             )
         }
@@ -481,8 +495,8 @@ class FloatingFxService : Service() {
             dp(336),
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL

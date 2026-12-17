@@ -25,8 +25,6 @@ class DownloadSheetDialog(
     private val context: Context,
     private val analysis: MediaAnalysis,
     private val currentFxState: FxState,
-    private val detectedPhotoCount: Int = 0,
-    private val onOpenPhotos: (() -> Unit)? = null,
     private val onStartDownload: (
         option: FormatOption,
         videoContainer: String,
@@ -130,27 +128,6 @@ class DownloadSheetDialog(
             setOnClickListener { dialog.dismiss() }
         }
         header.addView(titleCol)
-        if (detectedPhotoCount > 0 && onOpenPhotos != null) {
-            val btnPhotos = TextView(context).apply {
-                text = "Foto ($detectedPhotoCount)"
-                setTextColor(pal.accentTextColor)
-                textSize = 10f
-                setTypeface(null, android.graphics.Typeface.BOLD)
-                background = pillBg(pal.accentSoftColor, pal.accentColor, 8)
-                setPadding(dp(8), dp(5), dp(8), dp(5))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    marginStart = dp(6)
-                }
-                setOnClickListener {
-                    dialog.dismiss()
-                    onOpenPhotos.invoke()
-                }
-            }
-            header.addView(btnPhotos)
-        }
         header.addView(btnClose)
         root.addView(header)
 
@@ -208,7 +185,11 @@ class DownloadSheetDialog(
             }
         }
         tabRow.addView(tabAudio)
-        tabRow.addView(tabVideo)
+        if (analysis.videoOptions.isNotEmpty()) {
+            tabRow.addView(tabVideo)
+        } else {
+            tabVideo.visibility = View.GONE
+        }
         body.addView(tabRow)
 
         // Video Container Picker (MP4 / MOV / MKV / WEBM)

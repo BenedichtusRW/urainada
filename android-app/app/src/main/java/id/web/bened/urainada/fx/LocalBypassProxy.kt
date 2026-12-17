@@ -55,7 +55,7 @@ object LocalBypassProxy {
 
         val ss = ServerSocket()
         ss.reuseAddress = true
-        ss.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 64)
+        ss.bind(InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 64)
         serverSocket = ss
         boundPort = ss.localPort
         running = true
@@ -70,7 +70,10 @@ object LocalBypassProxy {
                 } catch (_: Exception) {
                     break
                 }
-                pool.execute { handleClient(client) }
+                val accepted = runCatching { pool.execute { handleClient(client) } }.isSuccess
+                if (!accepted) {
+                    runCatching { client.close() }
+                }
             }
         }.apply {
             name = "UraiNada-AntiBlokir-Accept"
@@ -162,10 +165,12 @@ object LocalBypassProxy {
 
             // Bidirectional stream relay
             val pool = workerPool ?: return
-            val downTask = pool.submit {
-                relayStream(remoteIn, clientOut)
-                runCatching { client.shutdownOutput() }
-            }
+            val downTask = runCatching {
+                pool.submit {
+                    relayStream(remoteIn, clientOut)
+                    runCatching { client.shutdownOutput() }
+                }
+            }.getOrNull() ?: return
             relayStream(clientIn, remoteOut)
             runCatching { remote.shutdownOutput() }
             runCatching { downTask.get() }
@@ -299,10 +304,12 @@ object LocalBypassProxy {
             remoteOut.flush()
 
             val pool = workerPool ?: return
-            val upTask = pool.submit {
-                relayStream(clientIn, remoteOut)
-                runCatching { remote.shutdownOutput() }
-            }
+            val upTask = runCatching {
+                pool.submit {
+                    relayStream(clientIn, remoteOut)
+                    runCatching { remote.shutdownOutput() }
+                }
+            }.getOrNull() ?: return
             relayStream(remoteIn, clientOut)
             runCatching { client.shutdownOutput() }
             runCatching { upTask.cancel(true) }

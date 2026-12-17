@@ -2,6 +2,7 @@ package id.web.bened.urainada.fx
 
 import android.app.Dialog
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
@@ -11,6 +12,7 @@ import android.view.ViewGroup
 import android.view.Window
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.webkit.ProxyConfig
@@ -207,17 +209,34 @@ object NetworkBypassManager {
         header.addView(btnX)
         root.addView(header)
 
+        val dm = context.resources.displayMetrics
+        val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
+            dm.widthPixels > dm.heightPixels
+
+        val scroll = ScrollView(context).apply {
+            val maxH = (dm.heightPixels * if (isLandscape) 0.56f else 0.62f).toInt().coerceAtLeast(dp(160))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                if (isLandscape) maxH else ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(4)
+            }
+        }
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
         val tvDesc = TextView(context).apply {
             text = if (BuildConfig.ENABLE_DOWNLOADER) {
-                "Hanya berlaku di dalam UraiNada Pro (Browser + Mesin Unduh yt-dlp + Unduh Foto). Tidak mengganggu aplikasi lain."
+                "Hanya berlaku di dalam UraiNada Pro (Browser + Mesin Unduh yt-dlp). Tidak mengganggu aplikasi lain."
             } else {
                 "Hanya berlaku di dalam Browser UraiNada Lite. 0 KB beban saat dimatikan, tidak mengganggu aplikasi lain."
             }
             setTextColor(Color.parseColor("#9CA3AF"))
             textSize = 10f
-            setPadding(0, dp(4), 0, dp(10))
+            setPadding(0, dp(2), 0, dp(10))
         }
-        root.addView(tvDesc)
+        body.addView(tvDesc)
 
         val optionCards = LinkedHashMap<NetworkBypassMode, LinearLayout>()
         val optionTitles = LinkedHashMap<NetworkBypassMode, TextView>()
@@ -303,10 +322,12 @@ object NetworkBypassManager {
             card.addView(s)
             optionCards[mode] = card
             optionTitles[mode] = t
-            root.addView(card)
+            body.addView(card)
         }
 
-        root.addView(etCustomProxy)
+        body.addView(etCustomProxy)
+        scroll.addView(body)
+        root.addView(scroll)
 
         val btnSave = TextView(context).apply {
             text = "Terapkan Pengaturan Jaringan"
